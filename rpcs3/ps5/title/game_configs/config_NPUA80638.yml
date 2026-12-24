@@ -1,0 +1,14 @@
+# inFAMOUS 2 (NPUA80638). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for the
+# game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# PS5SX3 TB19.4 (the owner's rule: logs that beat a game's median -> those settings become the game's defaults; perfdefaults report of
+# 2026-10-31, TB13-TB19 sessions, standard PS5s, gameplay seconds only, frame generation on at 60): SPU Block Size Safe with Relaxed ZCULL
+# Sync false, Accurate ZCULL stats true and Strict Rendering Mode false (the testers changed the four together; the config database's file
+# has Mega, true, false, true): median 30 vs 27 fps (+11 %), 77 vs 46 % of the seconds at 28+ fps, 60 vs 170 stutters a minute. Only 3 vs 39
+# consoles and no console that ran both: the weakest of the TB19.4 defaults. Not yet checked on a console that the picture is the same
+# without Strict Rendering Mode: if a report shows it broken, take that line out first.
+Core:
+  SPU Block Size: Safe
+Video:
+  Relaxed ZCULL Sync: false
+  Accurate ZCULL stats: true
+  Strict Rendering Mode: false

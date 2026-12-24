@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+      .cls-2{fill:#323232;stroke:#ffffff;stroke-width:24;stroke-miterlimit:10}
+      .cls-3{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Network">
+    <g id="Network-2" data-name="Network" data-vc-layer="sublayer">
+      <path d="M783.266 540 C783.266 442.299 862.469 363.096 960.17 363.096 C1057.872 363.096 1137.074 442.299 1137.074 540 C1137.074 637.701 1057.872 716.904 960.17 716.904 C862.469 716.904 783.266 637.701 783.266 540 Z" class="cls-1"/>
+      <g id="lines" data-vc-layer="sublayer">
+        <path d="M1135.69 539.84 L784.31 539.84" class="cls-2"/>
+        <path d="M948.985 716.926 C858.984 614.822 861.667 460.943 955.172 362.039" class="cls-3"/>
+        <path d="M970.859 716.926 C1060.86 614.822 1058.178 460.943 964.672 362.039" class="cls-3"/>
+        <path d="M835.245 413.927 C907.031 477.204 1015.218 479.668 1084.755 413.927" class="cls-3"/>
+        <path d="M1084.755 664.857 C1012.969 601.58 904.782 599.116 835.245 664.857" class="cls-3"/>
+      </g>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

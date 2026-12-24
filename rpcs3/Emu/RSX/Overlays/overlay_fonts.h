@@ -72,6 +72,13 @@ namespace rsx
 
 			font(std::string_view ttf_name, f32 size);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5: whether the search that gives the page of `c` its font file finds one. Without one, the first character drawn from that page
+			// ends the thread (initialize_codepage: fmt::throw_exception, and the build has no exceptions to catch), so the HUD that draws in
+			// every game (ps5/video/ps5_hud.cpp) asks first.
+			bool has_font_file(char32_t c) const;
+#endif
+
 			stbtt_aligned_quad get_char(char32_t c, f32& x_advance, f32& y_advance);
 
 			std::vector<vertex> render_text_ex(f32& x_advance, f32& y_advance, const char32_t* text, usz char_limit, u16 max_width, bool wrap);

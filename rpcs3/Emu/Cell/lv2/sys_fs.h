@@ -637,6 +637,13 @@ struct default_sys_fs_container
 	u32 used = 0;
 };
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB18.1: a regular file the emulator removed itself (`local_path` as vfs::get gives it; Emu/System.cpp: Juiced 2's cache copies
+// that an earlier run left cut short, before it boots): the mode cellFsChmod kept for it (config/cellfs_modes.txt) goes with it, as with
+// the game's own unlink.
+void lv2_fs_forget_mode(const std::string& local_path);
+#endif
+
 // Syscalls
 
 error_code sys_fs_test(ppu_thread& ppu, u32 arg1, u32 arg2, vm::ptr<u32> arg3, u32 arg4, vm::ptr<char> buf, u32 buf_size);

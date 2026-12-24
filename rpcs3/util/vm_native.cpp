@@ -1,4 +1,9 @@
 #include "stdafx.h"
+
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5 implementation of util/vm.hpp (direct memory in reserved ranges) is rpcs3/ps5/memory/vm_ps5.cpp.
+#else
+
 #include "util/vm.hpp"
 #include "util/asm.hpp"
 #ifdef _WIN32
@@ -1091,3 +1096,5 @@ namespace utils
 		}
 	}
 } // namespace utils
+
+#endif // RPCS3_PLATFORM_PS5

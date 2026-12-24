@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The linker clang's x86_64-sie-ps5 driver runs. Only compiler checks (CMake's try_compile) link through the
+# driver; the title itself is linked by tools/ps5/link-title.sh.
+exec "${PS5_LLVM_DIR:?PS5_LLVM_DIR is not set}/bin/ld.lld" "$@"

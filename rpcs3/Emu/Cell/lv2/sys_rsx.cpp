@@ -14,6 +14,10 @@
 #include "sys_event.h"
 #include "sys_vm.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_gowa_debug.h"
+#endif
+
 LOG_CHANNEL(sys_rsx);
 
 // Unknown error code returned by sys_rsx_context_attribute
@@ -88,6 +92,258 @@ static void set_rsx_dmactl(rsx::thread* render, u64 get_put)
 	}
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB17.7 (Test Drive Unlimited 2): the trail for the FIFO-empty report (rsx::thread::ps5_report_long_empty_fifo). TDU2's freezes
+// (H-RSXSPIN, TB13.1-TB17.4) end with the FIFO empty, the game's _gcm_intr_thread back in sys_event_queue_receive and every render thread
+// in an lwcond wait, and the log could not tell which wake-up was missing (TB17's held-back USER_CMD parameters and TB17.1's parameter
+// carried with its event did not change the freeze). Kept here, cheaply, for that report: the RSX's last events to the game's interrupt
+// queue other than VBLANK (when each was sent, the FIFO position, GET and PUT then, when and by which thread it was taken), the system
+// calls that thread made for each until it asked for the next event (its handler's lwmutex / lwcond / semaphore calls with their
+// objects), and the last wake-ups any PPU thread gave (lwcond and cond signals, semaphore posts, event flag sets, event port sends).
+// Each such event carries its number in data1 ("PS5Q" | number; upstream sends 0 there), which goes back to 0 as the event is handed
+// over (sys_rsx_ps5_deliver_event), so the game sees what it saw before.
+namespace
+{
+	constexpr u64 ps5_trail_tag = 0x5053'3551ull << 32; // "PS5Q"
+
+	struct ps5_trail_call
+	{
+		u32 code = 0;
+		u32 a0 = 0, a1 = 0, a2 = 0;
+	};
+
+	struct ps5_trail_event
+	{
+		u64 number = 0; // from 1; 0: an empty slot
+		u64 flags = 0;
+		u64 data3 = 0;
+		u64 sent_us = 0;
+		u64 taken_us = 0;
+		u32 pos = 0, get = 0, put = 0;
+		u32 taker = 0;
+		u32 ncalls = 0; // may pass the array's size: the rest are only counted
+		std::array<ps5_trail_call, 8> calls{};
+	};
+
+	struct ps5_wake
+	{
+		u64 us = 0;
+		u32 tid = 0;
+		u32 code = 0;
+		u32 a0 = 0, a1 = 0;
+	};
+
+	struct ps5_trail_t
+	{
+		shared_mutex mutex;
+		std::array<ps5_trail_event, 16> events{};
+		u64 sent = 0; // events numbered so far
+		u64 running = 0; // the event whose handler the interrupt thread runs now (0: none, or a VBLANK's)
+		atomic_t<u32> intr_tid{0}; // the thread that took the last numbered event
+
+		shared_mutex wake_mutex;
+		std::array<ps5_wake, 32> wakes{};
+		u64 wakes_next = 0;
+	};
+
+	ps5_trail_t& ps5_trail()
+	{
+		static ps5_trail_t s_trail;
+		return s_trail;
+	}
+
+	// The RSX thread (or whoever sends): numbers an event other than VBLANK and keeps its circumstances.
+	u64 ps5_trail_sent(rsx::thread& rsx, u64 event_flags, u64 data3)
+	{
+		auto& trail = ps5_trail();
+		std::lock_guard lock(trail.mutex);
+
+		const u64 number = ++trail.sent;
+		auto& ev = trail.events[number % trail.events.size()];
+		ev = {};
+		ev.number = number;
+		ev.flags = event_flags;
+		ev.data3 = data3;
+		ev.sent_us = get_system_time();
+		if (rsx.fifo_ctrl)
+		{
+			ev.pos = rsx.fifo_ctrl->get_pos();
+		}
+
+		if (rsx.ctrl)
+		{
+			ev.get = rsx.ctrl->get.load();
+			ev.put = rsx.ctrl->put.load();
+		}
+
+		return ps5_trail_tag | static_cast<u32>(number);
+	}
+}
+
+void sys_rsx_ps5_note_syscall(ppu_thread& ppu, u64 code)
+{
+	auto& trail = ps5_trail();
+
+	switch (code)
+	{
+	case 87: // sys_event_flag_set
+	case 94: // sys_semaphore_post
+	case 108: // sys_cond_signal
+	case 109: // sys_cond_signal_all
+	case 110: // sys_cond_signal_to
+	case 115: // _sys_lwcond_signal
+	case 116: // _sys_lwcond_signal_all
+	case 138: // sys_event_port_send
+	{
+		std::lock_guard lock(trail.wake_mutex);
+		auto& w = trail.wakes[trail.wakes_next++ % trail.wakes.size()];
+		w.us = get_system_time();
+		w.tid = ppu.id;
+		w.code = static_cast<u32>(code);
+		w.a0 = static_cast<u32>(ppu.gpr[3]);
+		w.a1 = static_cast<u32>(ppu.gpr[4]);
+		break;
+	}
+	default: break;
+	}
+
+	if (trail.intr_tid.load() != ppu.id)
+	{
+		return;
+	}
+
+	std::lock_guard lock(trail.mutex);
+
+	if (!trail.running)
+	{
+		return;
+	}
+
+	auto& ev = trail.events[trail.running % trail.events.size()];
+
+	if (ev.number != trail.running || code == 130 || code == 131) // sys_event_queue_receive / tryreceive: the handler is done
+	{
+		trail.running = 0;
+		return;
+	}
+
+	if (ev.ncalls < ev.calls.size())
+	{
+		ev.calls[ev.ncalls] = {static_cast<u32>(code), static_cast<u32>(ppu.gpr[3]), static_cast<u32>(ppu.gpr[4]), static_cast<u32>(ppu.gpr[5])};
+	}
+
+	ev.ncalls++;
+}
+
+std::vector<std::string> sys_rsx_ps5_trail_lines()
+{
+	std::vector<std::string> lines;
+	auto& trail = ps5_trail();
+	const u64 now = get_system_time();
+
+	const auto ago = [now](u64 us) { return us ? static_cast<double>(static_cast<s64>(now - us)) / 1000. : 0.; };
+
+	const auto thread_name = [](u32 tid) -> std::string
+	{
+		if (const auto ppu = idm::get_unlocked<named_thread<ppu_thread>>(tid))
+		{
+			return fmt::format("PPU[0x%x] %s", tid, *ppu->ppu_tname.load());
+		}
+
+		return fmt::format("thread 0x%x", tid);
+	};
+
+	if (const auto render = rsx::get_current_renderer(); render && render->driver_info)
+	{
+		const auto& info = *vm::_ptr<RsxDriverInfo>(render->driver_info);
+		lines.push_back(fmt::format("PS5: the RSX's interrupt queue 0x%x, handlers 0x%x, userCmdParam 0x%x, flip status 0x%x; its last events other than VBLANK "
+			"(ms before now, newest last):", static_cast<u32>(info.handler_queue), static_cast<u32>(info.handlers), static_cast<u32>(info.userCmdParam),
+			render->flip_status));
+	}
+
+	{
+		std::lock_guard lock(trail.mutex);
+
+		for (u64 i = trail.sent > trail.events.size() ? trail.sent - trail.events.size() + 1 : 1; i && i <= trail.sent; i++)
+		{
+			const auto& ev = trail.events[i % trail.events.size()];
+
+			if (ev.number != i)
+			{
+				continue;
+			}
+
+			std::string what;
+
+			if (ev.flags & SYS_RSX_EVENT_USER_CMD)
+			{
+				fmt::append(what, "USER_CMD 0x%x", static_cast<u32>(ev.data3));
+			}
+			else if (ev.flags & (SYS_RSX_EVENT_FLIP_BASE | SYS_RSX_EVENT_FLIP_BASE << 1))
+			{
+				fmt::append(what, "FLIP");
+			}
+			else if (ev.flags & (SYS_RSX_EVENT_QUEUE_BASE | SYS_RSX_EVENT_QUEUE_BASE << 1))
+			{
+				fmt::append(what, "QUEUE");
+			}
+			else
+			{
+				fmt::append(what, "event");
+			}
+
+			std::string line = fmt::format("PS5:   #%llu %s (flags 0x%llx) sent %.3f at FIFO 0x%x (GET 0x%x, PUT 0x%x); ", ev.number, what, ev.flags, ago(ev.sent_us), ev.pos, ev.get, ev.put);
+
+			if (!ev.taken_us)
+			{
+				line += "not taken";
+			}
+			else
+			{
+				fmt::append(line, "taken %.3f by %s; its calls until the next event:", ago(ev.taken_us), thread_name(ev.taker));
+
+				for (u32 c = 0; c < std::min<u32>(ev.ncalls, ::size32(ev.calls)); c++)
+				{
+					const auto& call = ev.calls[c];
+					fmt::append(line, " %s(0x%x, 0x%x, 0x%x)", ppu_syscall_code{call.code}, call.a0, call.a1, call.a2);
+				}
+
+				if (ev.ncalls > ev.calls.size())
+				{
+					fmt::append(line, " and %u more", ev.ncalls - ::size32(ev.calls));
+				}
+				else if (!ev.ncalls)
+				{
+					line += " none";
+				}
+
+				if (trail.running == ev.number)
+				{
+					line += " (still in its handler)";
+				}
+			}
+
+			lines.push_back(std::move(line));
+		}
+	}
+
+	{
+		std::lock_guard lock(trail.wake_mutex);
+		std::string line = "PS5: the last wake-ups PPU threads gave (ms before now, newest last):";
+
+		for (u64 i = trail.wakes_next > trail.wakes.size() ? trail.wakes_next - trail.wakes.size() : 0; i < trail.wakes_next; i++)
+		{
+			const auto& w = trail.wakes[i % trail.wakes.size()];
+			fmt::append(line, " %.3f %s by %s (0x%x, 0x%x);", ago(w.us), ppu_syscall_code{w.code}, thread_name(w.tid), w.a0, w.a1);
+		}
+
+		lines.push_back(std::move(line));
+	}
+
+	return lines;
+}
+#endif
+
 bool rsx::thread::send_event(u64 data1, u64 event_flags, u64 data3)
 {
 	// Filter event bits, send them only if they are masked by gcm
@@ -100,7 +356,62 @@ bool rsx::thread::send_event(u64 data1, u64 event_flags, u64 data3)
 		return true;
 	}
 
+	// PS5: a VBLANK event never waits for room in the queue. While the game's interrupt thread is inside a long handler, 60 VBLANK events
+	// a second filled the 32-event queue, the VBlank thread then waited for room forever, so the VBLANK count and time stopped; a handler
+	// that waits for the next VBLANK never returned and the RSX thread waited for room for its own USER_CMD / FLIP event (Portal 2 at its
+	// intro and in levels: "RSX queue appears to be stuck", then no flip). The hardware's interrupt does not wait either: the count still
+	// moves on (0xFED updates it before sending) and the handler reads it. A VBLANK event already waiting in the queue stands for the new
+	// one, so the queue keeps room for the RSX's events; a full queue drops it.
+	constexpr u64 vblank_flags = SYS_RSX_EVENT_VBLANK | SYS_RSX_EVENT_SECOND_VBLANK_BASE | SYS_RSX_EVENT_SECOND_VBLANK_BASE * 2;
+	const bool vblank_only = !(event_flags & ~vblank_flags);
+
+	static atomic_t<u64> s_vblank_events_merged{0};
+
+	const auto note_vblank_merged = [](const char* how)
+	{
+		const u64 n = ++s_vblank_events_merged;
+
+		if (n == 1 || (n & (n - 1)) == 0)
+		{
+			sys_rsx.warning("VBLANK event %s: the game's interrupt thread has not taken the previous ones (%llu so far)", how, n);
+		}
+	};
+
+	if (vblank_only)
+	{
+		if (const auto queue = idm::get_unlocked<lv2_obj, lv2_event_queue>(vm::_ref<RsxDriverInfo>(driver_info).handler_queue))
+		{
+			std::lock_guard lock(queue->mutex);
+
+			if (queue->exists && !queue->pq && !queue->sq)
+			{
+				for (const auto& event : queue->events)
+				{
+					if (std::get<2>(event) == event_flags)
+					{
+						note_vblank_merged("merged with one still in the queue");
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// The trail of the FIFO-empty report (above): every event but VBLANK carries its number in data1 until it is handed over.
+	if (!vblank_only && !data1)
+	{
+		data1 = ps5_trail_sent(*this, event_flags, data3);
+	}
+#endif
+
 	auto error = sys_event_port_send(rsx_event_port, data1, event_flags, data3);
+
+	if (vblank_only && error + 0u == CELL_EBUSY)
+	{
+		note_vblank_merged("dropped, the queue is full");
+		return true;
+	}
 
 	while (error + 0u == CELL_EBUSY)
 	{
@@ -204,6 +515,77 @@ void _sys_rsx_drain_event_queue(rsx::thread* rsxthr, u64 event_flags = umax, u64
 	}
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5: each USER_CMD event carries its own parameter, written to driverInfo.userCmdParam when the event reaches the game's interrupt thread.
+//
+// The game's interrupt thread (libgcm_sys's _gcm_intr_thread) reads the parameter of a USER_CMD event from the shared
+// driverInfo.userCmdParam when it handles the event, so a parameter must not be written before the previous USER_CMD's handler has run.
+// Upstream (ff40118b9, 56237b685) makes the RSX thread wait for the queue to empty and, after 1 s, writes the new parameter anyway: the
+// earlier event's handler then runs with the new parameter. Test Drive Unlimited 2 (BLES00884, BLUS30527) hit that 1 s limit on the console
+// and froze right after it (6 reports TB13.1 to TB16.3). TB17 held the parameters back in a backlog sent later by the RSX thread instead;
+// the game froze again at the very moment two of them were held back (TB17, v1.04: USER_CMD 0xffff0002 and 0x0 at 1:20.47, the game's
+// threads all in lwcond waits from 1:20.44 to 1:20.51, the FIFO empty after them), and the backlog put the USER_CMD events behind
+// whatever the RSX sent meanwhile (a FLIP event goes out at once) and behind the commands that follow them in the FIFO.
+//
+// Here the RSX thread neither waits nor holds anything back: the parameter rides in the event itself (data3 = tag | parameter), so the
+// event queue keeps every RSX event in the order the FIFO made them. The lv2 event queue calls sys_rsx_ps5_deliver_event when it hands an
+// event to a PPU thread (sys_event.cpp: send to a waiting thread, receive, tryreceive): for a tagged USER_CMD on the RSX's interrupt
+// queue it writes the parameter to driverInfo.userCmdParam then, when the interrupt thread is back for the next event, which means the
+// previous handler has finished, and gives the game data3 = 0 as before.
+static constexpr u64 ps5_user_cmd_tag = 0x5053'3555ull << 32; // "PS5U"
+
+void sys_rsx_ps5_deliver_event(u32 queue_id, u64& data1, u64 data2, u64& data3, u32 receiver_id)
+{
+	const bool user_cmd = (data3 & 0xffff'ffff'0000'0000ull) == ps5_user_cmd_tag && (data2 & SYS_RSX_EVENT_USER_CMD);
+	const bool numbered = (data1 & 0xffff'ffff'0000'0000ull) == ps5_trail_tag;
+
+	if (!user_cmd && !numbered)
+	{
+		return;
+	}
+
+	const auto render = rsx::get_current_renderer();
+
+	if (!render || !render->driver_info)
+	{
+		return;
+	}
+
+	auto& driverInfo = *vm::_ptr<RsxDriverInfo>(render->driver_info);
+
+	if (driverInfo.handler_queue != queue_id)
+	{
+		return;
+	}
+
+	if (numbered)
+	{
+		// The trail: this event was taken now by receiver_id, whose next system calls (until it asks for another event) are its handler's.
+		auto& trail = ps5_trail();
+		std::lock_guard lock(trail.mutex);
+
+		const u32 number = static_cast<u32>(data1);
+		auto& ev = trail.events[number % trail.events.size()];
+
+		if (static_cast<u32>(ev.number) == number && ev.number)
+		{
+			ev.taken_us = get_system_time();
+			ev.taker = receiver_id;
+			trail.running = ev.number;
+			trail.intr_tid.store(receiver_id);
+		}
+
+		data1 = 0;
+	}
+
+	if (user_cmd)
+	{
+		driverInfo.userCmdParam = static_cast<u32>(data3);
+		data3 = 0;
+	}
+}
+#endif
+
 error_code sys_rsx_device_open(cpu_thread& cpu)
 {
 	cpu.state += cpu_flag::wait;
@@ -267,6 +649,15 @@ error_code sys_rsx_memory_allocate(cpu_thread& cpu, vm::ptr<u32> mem_handle, vm:
 
 		*mem_addr = rsx::constants::local_mem_base;
 		*mem_handle = 0x5a5a5a5b;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug).
+		if (ps5::gowa_debug::on()) [[unlikely]]
+		{
+			ps5::gowa_debug::on_event(ps5::gowa_debug::ev::rsx_mem_alloc, mem_size, rsx::constants::local_mem_base, 0x5a5a5a5b);
+		}
+#endif
+
 		return CELL_OK;
 	}
 
@@ -282,6 +673,14 @@ error_code sys_rsx_memory_free(cpu_thread& cpu, u32 mem_handle)
 	cpu.state += cpu_flag::wait;
 
 	sys_rsx.warning("sys_rsx_memory_free(mem_handle=0x%x)", mem_handle);
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug).
+	if (ps5::gowa_debug::on()) [[unlikely]]
+	{
+		ps5::gowa_debug::on_event(ps5::gowa_debug::ev::rsx_mem_free, mem_handle);
+	}
+#endif
 
 	if (!vm::check_addr(rsx::constants::local_mem_base))
 	{
@@ -998,6 +1397,17 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 		// NOTE: Hardware tests show that back-to-back user_cmd events execute in-order.
 		// The invocation is non-blocking but also very quick to fire.
 		const auto intr_cause = static_cast<u32>(a4);
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5: see sys_rsx_ps5_deliver_event above. No wait: the parameter goes with the event and is written when the interrupt thread
+		// takes it. Without a USER_CMD handler send_event drops the event, so the parameter is written at once as before.
+		if (!(static_cast<u64>(driverInfo.handlers) & SYS_RSX_EVENT_USER_CMD))
+		{
+			driverInfo.userCmdParam = intr_cause;
+		}
+
+		render->send_event(0, SYS_RSX_EVENT_USER_CMD, ps5_user_cmd_tag | intr_cause);
+		break;
+#endif
 		if (intr_cause != driverInfo.userCmdParam)
 		{
 			// Drain the event queue to make sure any previous callbacks have fired.

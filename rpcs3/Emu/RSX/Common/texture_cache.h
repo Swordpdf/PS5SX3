@@ -12,6 +12,10 @@
 
 #include <unordered_map>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h"
+#endif
+
 #define RSX_GCM_FORMAT_IGNORED 0
 
 namespace rsx
@@ -155,6 +159,12 @@ namespace rsx
 			bool do_not_cache = false;
 			bool force_bg_load = false;
 
+			// width/height describe the destination image, which is resolution-scaled for framebuffer sources.
+			// Guest memory can only be interpreted with the dimensions that match 'pitch', so they are kept here
+			// whenever the destination was scaled. Zero means the destination matches the guest layout.
+			u16 guest_width = 0;
+			u16 guest_height = 0;
+
 			using section_array_type = rsx::simple_array<copy_region_descriptor>;
 
 			deferred_subresource() = default;
@@ -258,6 +268,28 @@ namespace rsx
 				bool force_bg_load = false)
 			{
 				return make_gather(deferred_request_command::mipmap_gather, attr, std::move(sections), remap, force_bg_load);
+			}
+
+			void set_guest_dimensions(u16 w, u16 h)
+			{
+				guest_width = w;
+				guest_height = h;
+			}
+
+			bool is_scaled() const
+			{
+				return guest_width && (guest_width != width || guest_height != height);
+			}
+
+			image_section_attributes_t guest_attributes() const
+			{
+				image_section_attributes_t attrs = *this;
+				if (guest_width)
+				{
+					attrs.width = guest_width;
+					attrs.height = guest_height;
+				}
+				return attrs;
 			}
 
 			void add_copy_region(
@@ -839,6 +871,10 @@ namespace rsx
 				on_data_transfer_completed();
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// ps5sx3-tod-rsx round 6 (a measurement): the cause rides along to the readback counters (VKTextureCache.h imp_flush).
+			ps5::rsxfast::t_rb_cause = 4u | (data.cause.is_read() ? 1u : 0u) | (data.cause.deferred_flush() ? 2u : 0u);
+#endif
 			for (auto &surface : data.sections_to_flush)
 			{
 				surface->flush();
@@ -1257,6 +1293,13 @@ namespace rsx
 					// HACK: When being superseded by an fbo, we preserve other overlapped flushables unless the start addresses match
 					// If region is committed as fbo, all non-flushable data is removed but all flushables in the region must be preserved if possible
 					(overlaps_fault_range && tex.is_flushable() && cause.skip_fbos() && tex.get_section_base() != fault_range_in.start)
+#ifdef RPCS3_PLATFORM_PS5
+					// ps5sx3-tod-rsx round 7 "rtkeep" (ps5/video/ps5_rsx_fast.h): a flushable section that is the committed render target's own
+					// image is preserved too, at the same start address: nothing supersedes it, and the write-back would wait for the GPU
+					|| (overlaps_fault_range && tex.is_flushable() && cause.skip_fbos() && ps5::rsxfast::t_commit_image &&
+						tex.ps5_image_id() == ps5::rsxfast::t_commit_image && ps5::rsxfast::on(ps5::rsxfast::rtkeep) &&
+						(ps5::rsxfast::stats().rk_kept++, true))
+#endif
 					)
 				{
 					// False positive
@@ -1734,7 +1777,26 @@ namespace rsx
 				{
 					// NOTE: Write flag set to remove all other overlapping regions (e.g shader_read or blit_src)
 					// NOTE: This step can potentially invalidate the newly created src image as well.
+#ifdef RPCS3_PLATFORM_PS5
+					const u64 ps5_rb0 = ps5::rsxfast::t_rb_count, ps5_rw0 = ps5::rsxfast::t_rb_wait_ns;
+#endif
 					cache->invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::cause_is_write | invalidation_cause::cause_uses_strict_data_bounds, {}, std::forward<Args>(extras)...);
+#ifdef RPCS3_PLATFORM_PS5
+					if (ps5::rsxfast::t_rb_count != ps5_rb0)
+					{
+						auto b = ps5::rsxfast::t_blit;
+						b.site = 1;
+						b.area_x1 = dst_area.x1;
+						b.area_y1 = dst_area.y1;
+						b.area_x2 = dst_area.x2;
+						b.area_y2 = dst_area.y2;
+						b.dims_w = dst_dimensions.width;
+						b.dims_h = dst_dimensions.height;
+						b.range_start = rsx_range.start;
+						b.range_length = rsx_range.length();
+						ps5::rsxfast::note_blit_writeback(b, ps5::rsxfast::t_rb_count - ps5_rb0, ps5::rsxfast::t_rb_wait_ns - ps5_rw0);
+					}
+#endif
 
 					bool force_dma_load = false;
 					if ((dst_w * dst_bpp) != dst.pitch)
@@ -3068,6 +3130,22 @@ namespace rsx
 
 			image_section_attributes_t attributes{};
 			texture_cache_search_options options{};
+
+			// PS5SX3 TB25: rsx::get_address() throws on a main memory offset that is not IO-mapped, which ended the game (TB24.1: 2 reports,
+			// Zuma's Revenge while it quit, Guitar Hero: Warriors of Rock with an offset of 0x39b48b00, past any IO mapping). There is no
+			// memory to sample: the texture is treated as unbound (an empty descriptor), as with the invalid dimensions below.
+			if (tex.location() == CELL_GCM_LOCATION_MAIN && rsx::get_current_renderer()->iomap_table.get_addr(tex.offset()) == umax)
+			{
+				static atomic_t<u32> s_unmapped = 0;
+
+				if (s_unmapped++ < 10)
+				{
+					rsx_log.error("Texture at IO offset 0x%x is not mapped: it is not sampled", tex.offset());
+				}
+
+				return {};
+			}
+
 			attributes.address = rsx::get_address(tex.offset(), tex.location());
 			attributes.gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 			attributes.bpp = get_format_block_size_in_bytes(attributes.gcm_format);
@@ -3159,7 +3237,9 @@ namespace rsx
 			// Validation
 			if (!attributes.width || !attributes.height || !attributes.depth)
 			{
-				rsx_log.warning("Image at address 0x%x has invalid dimensions. Type=%d, Dims=%dx%dx%d",
+				// PS5: trace, not warning. Fallout: New Vegas binds a 1D texture of width 0 again and again: 48,850 lines (5.5 of a 13.5 MB RPCS3.log)
+				// in one 18-minute TB17 session, which pushed the rest out of the report's capped copy of the log.
+				rsx_log.trace("Image at address 0x%x has invalid dimensions. Type=%d, Dims=%dx%dx%d",
 					attributes.address, static_cast<s32>(extended_dimension),
 					attributes.width, attributes.height, attributes.depth);
 				return {};
@@ -3296,6 +3376,7 @@ namespace rsx
 
 					if (use_upscaling)
 					{
+						result.external_subresource_desc.set_guest_dimensions(attributes.width, attributes.height);
 						result.external_subresource_desc.width = mip0.dst_w;
 						result.external_subresource_desc.height = mip0.dst_h;
 					}
@@ -3489,6 +3570,33 @@ namespace rsx
 			const auto src_payload_length = (src.pitch * (src_h - 1) + (src_w * src_bpp));
 			const auto dst_payload_length = (dst.pitch * (dst_h - 1) + (dst_w * dst_bpp));
 			const auto dst_range = address_range32::start_length(dst_address, dst_payload_length);
+
+#ifdef RPCS3_PLATFORM_PS5
+			// ps5sx3-tod-rsx round 6b (a measurement): this blit, for the two write-back places below (ps5/video/ps5_rsx_fast.h).
+			{
+				auto& b = ps5::rsxfast::t_blit;
+				b = {};
+				b.dst_address = dst_address;
+				b.dst_pitch = dst.pitch;
+				b.dst_w = dst_w;
+				b.dst_h = dst_h;
+				b.dst_max_w = dst.width;
+				b.dst_max_h = dst.height;
+				b.dst_bpp = dst_bpp;
+				b.dst_offset_x = dst.offset_x;
+				b.dst_offset_y = dst.offset_y;
+				b.src_address = src_address;
+				b.src_pitch = src.pitch;
+				b.src_w = src_w;
+				b.src_h = src_h;
+				b.src_bpp = src_bpp;
+				b.scale_x_1000 = static_cast<u32>(scale_x * 1000.f + 0.5f);
+				b.scale_y_1000 = static_cast<u32>(scale_y * 1000.f + 0.5f);
+				b.src_rt = src_is_render_target;
+				b.dst_rt = dst_is_render_target;
+				b.null_region = use_null_region;
+			}
+#endif
 
 			if (!use_null_region && !dst_is_render_target)
 			{
@@ -3726,12 +3834,37 @@ namespace rsx
 					// Forced write-back if we actually need to upload.
 					if (require_range_flush && !skip_data_load)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						const u64 ps5_rb0 = ps5::rsxfast::t_rb_count, ps5_rw0 = ps5::rsxfast::t_rb_wait_ns;
+#endif
 						invalidate_range_impl_base(
 							cmd,
 							dst_subres.surface->get_memory_range(),
 							invalidation_cause::cause_is_write | invalidation_cause::cause_uses_strict_data_bounds,
 							{},
 							std::forward<Args>(extras)...);
+#ifdef RPCS3_PLATFORM_PS5
+						if (ps5::rsxfast::t_rb_count != ps5_rb0)
+						{
+							const auto surface_range = dst_subres.surface->get_memory_range();
+							auto b = ps5::rsxfast::t_blit;
+							b.site = 2;
+							b.dst_rt = dst_is_render_target;
+							b.area_x1 = dst_area.x1;
+							b.area_y1 = dst_area.y1;
+							b.area_x2 = dst_area.x2;
+							b.area_y2 = dst_area.y2;
+							b.dims_w = dst_dimensions.width;
+							b.dims_h = dst_dimensions.height;
+							b.range_start = surface_range.start;
+							b.range_length = surface_range.length();
+							b.surface_w = dst_subres.surface->template get_surface_width<rsx::surface_metrics::pixels>();
+							b.surface_h = dst_subres.surface->template get_surface_height<rsx::surface_metrics::pixels>();
+							b.surface_pitch = dst_subres.surface->get_rsx_pitch();
+							b.skip_load = skip_data_load;
+							ps5::rsxfast::note_blit_writeback(b, ps5::rsxfast::t_rb_count - ps5_rb0, ps5::rsxfast::t_rb_wait_ns - ps5_rw0);
+						}
+#endif
 					}
 
 					// All blit targets must be protected, regardless of WCB/RCB settings

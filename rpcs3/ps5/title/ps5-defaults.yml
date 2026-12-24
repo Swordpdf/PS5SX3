@@ -1,0 +1,1148 @@
+# PS5SX3: the settings the title ships for the PS5 section of ps5.yml, most of them for one game (TB8).
+# Your own rpcs3/config/ps5.yml goes over this file key by key: a key you set there wins. Three add up instead:
+#   Freeze and SPU Approximate Programs (your entries are added to these) and Title Steps (a game you name gets your steps).
+#   "SPU Approximate Programs Shipped: false" in your ps5.yml leaves this file's SPU Approximate Programs out (yours alone are used).
+#   TB15.3: except for the games "Title Steps Required" names (GTA IV's): their steps and SPU programs here win over your file.
+# GTA IV EU's density, blur and draw-distance values are no longer Freeze entries here: they are cheats the title ships (cheats/ next to
+# eboot.bin), on by default, which the home menu's Cheats turns off (docs/PS5_CHEATS.md, "Shipped cheats").
+# This file is replaced at every update: put your own settings in rpcs3/config/ps5.yml, not here.
+# Made by tools from the test console's own files (TB1's ps5.yml and the GTA IV EU settings), not typed; TB9: the SPU program list filtered
+# by a tool (the one-digit prefixes kept only for the executable they were measured on, see below).
+PS5:
+  # TB8: frame generation's Auto (Settings > Display > Frame generation; the default while your ps5.yml does not set Frame Generation) leaves
+  # it off on a display below 100 Hz for these games: on three or more testers' consoles each they run at a real 59.8 frames a second without
+  # it (the same or better 1% lows, no more crashes), where frame generation holds them at 30 real frames. From the testers' session logs, by
+  # rps5s3-agent/tuning/best_settings.py (PROPOSALS.md); the list grows as the logs show more games. Your own key replaces the list whole.
+  # Mortal Kombat Komplete Edition; Tekken Tag Tournament 2; Tekken 6; Minecraft; Top Spin 4; Soulcalibur IV; Guitar Hero III.
+  # (TB13.2-TB15 also listed Splatterhouse, BLUS30335 and BLES01120, for its recommended "60 FPS" patch's fixed 1/60 s step. TB15.1 turns
+  # that patch off by default (tools/ps5/patch-policy.yml, `reported`: at 47-50 real fps the game ran at about 80% speed), so the game runs
+  # at its native 30 and frame generation is allowed for it again.)
+  # TB13.2: PlayStation All-Stars Battle Royale (US, EU, the kiosk demo): 29.9 real fps with it on a 59.94 Hz display (16 sessions), 59.8 without
+  # (9): the game ran at half speed. (TB13.2-TB17.x: Auto also turned it off in the run for any game it held at 30 that would run at 60, and for
+  # a frame-rate patch; this list spared these games the first 20 s at half speed. TB18's Auto starts a game it does not list without it and
+  # turns it on only once the game runs at 30 or less by itself; these games it leaves off for the whole run.)
+  # TB14.3, from TB14.1-TB14.2's logs (Auto turned it off by itself in every run, never on again): Pro Evolution Soccer 2013 (BLES01709: 4
+  # runs on 3 consoles, a real 59.8 without it) and God of War: Origins Collection (BCUS98289 and its demo NPUA70173: 7 runs on 5 consoles,
+  # 53.6-59.8 with the first 20 s at 30 counted in).
+  # TB16.2: Kingdom Hearts HD 1.5 ReMIX (BLUS31212, BLES01897): with frame generation pacing it, its "60 FPS" patch made the game
+  # logic run ahead of its flips and voice audio (a TB16 tester: dialogue and races too fast; same console, frame generation off: normal).
+  # TB18 (proposal): Dragon Ball Z Budokai HD Collection (BLUS30966; BLES01658, the EU disc: 13 sessions in the reports, 8 consoles). The game
+  # counts its time in frames (a TB17.4 tester: at 50 fps the ultimate attacks' voice and music run ahead of the picture; a TB17 console
+  # with the frame limit Off: 60-71 fps in light scenes). Frame generation held it at 29.9 real fps on a 59.94 Hz display in 11 sessions on 7
+  # consoles (TB3-TB17.4: half speed); without it 49.3-56.4 (median 53.2, 12 sessions, 8 consoles). Below rule 8's 57, but Auto already
+  # turned it off after 20 s in all 8 runs TB15.2-TB17.4 that left it to Auto (6 consoles; in one of them again 20 s after the collection's
+  # menu started Budokai). Without the list TB18's Auto would start it off and measure it (on after 30 s at 31.5 fps or less by itself):
+  # the list keeps it off for the whole run.
+  # TB18, from TB17.x's reports: games Auto held at ~30 on a 60 Hz display that run at ~60 without it (most of their seconds at 55 fps or
+  # more in the sessions without frame generation, frame-rate patches left out): Rock Band 3 (BLUS30463: 17 of 17 sessions, 9 consoles),
+  # Rock Band 2 (BLUS30147: 5 of 5, 2 consoles), Fight Night Round 4 (BLUS30285: 4 of 5, 2 consoles; BLES00538: 2 of 3), Jak and Daxter
+  # Collection (BCUS98281: 2 of 2, 2 consoles), Metal Gear Rising: Revengeance (BLUS31045: 3 of 3, 2 consoles), and two more of the games
+  # above: PlayStation All-Stars Battle Royale's US download (NPUA80316) and God of War Collection: Volume II (BCES01277, the EU Origins
+  # Collection: 4 of 4). (TB18's Auto also starts every other game off and measures it; the list spares these even the first seconds.)
+  # TB18 (proposal): Tales of Graces f (BLES01617, BLUS30903, NPUB31133; BLJS10093, the JP disc; NPJB90302, the JP trial). It runs its field
+  # and cut scenes at 30 and its battles, skits and menus at 60, its logic counted in frames; RPCS3's config database gives it the frame
+  # limit PS3 Native (game_configs_wiki: not BLJS10093, which the copy the folder was made from does not list), under which each part runs
+  # at its speed. On a display below 100 Hz frame generation holds the game at 30: on the field that costs nothing, but a battle then runs at
+  # half speed until Auto's check finds it at 60 (10 s), and 30 s of field turn frame generation on again (simulated, battles of 25 s: 104
+  # of 250 s of battle at half speed in 15 minutes). Off, the field runs at its 30 without frame generation and the battles at 60. At 100 Hz
+  # and more it stays on: there the hold lets the battles run at 60. A TB16.2 tester saw the field at double speed at Auto (before PS3
+  # Native); whether PS3 Native keeps the battles at 60 on the console is not known yet (upstream RPCS3 #19929 reports them held at 30 since
+  # PR #18830, which this build has).
+  # TB18.1 (proposal): Need for Speed ProStreet (BLUS30066; BLES00175, BLES00176, BLES00177; BLJM60059; the demos NPEB90042, NPJB90068,
+  # NPUB90033). Frame generation held it at ~30 on a 60 Hz display in 19 sessions on 9 consoles (TB3-TB16.3, frame limit Auto, 60 or Off).
+  # Without it, and without the Accurate SPU DMA and Cache Line Stores its file had from TB16.1 to TB18 (game_configs, TB18.1), it runs its
+  # races at 60: two PS5s at 100% (TB14.2, TB15.2) and a PS5 Pro at 150% (TB18), medians of 59.7-59.9 fps in the race seconds, 84-97% of
+  # them at 57 or more. The owner, with that PS5 Pro's files: "locked 60, no frame generation". TB18's Auto would turn it off for the run
+  # after 20 s at ~60, but 30 s at 30 or less before that (a film, a load) would turn it on until a later check: the list spares the game
+  # the measuring.
+  # TB18.10 (proposal; the owner: "can we optimize it so it runs steady 60?"): Ratchet & Clank Future: Tools of Destruction (BCUS98127,
+  # BCES00052; the downloads NPUA80965, NPEA00452; BCJS30014, the JP disc). The testers' reports TB3-TB18.8, base PS5 (Pro apart), the
+  # game's play seconds only (the RSX thread at 0.3 cores or more, no compile, 20 s after the first frame: its films and menus run at 60
+  # with the RSX thread nearly idle and are left out), sessions with 60 or more of them: with frame generation on a 59.94 Hz display, 17
+  # consoles, held at 29.1-29.9 on 16 (0% of the seconds at 58 or more); without it, 23 consoles, 46% of the seconds at 58 or more on the
+  # median console (per-console medians 14.1-60.8 fps, median 56.8). One console on TB18.2, Settings > Display On: 29.9; the game's own
+  # Off in the same build: a median of 59.8, 96% of 496 s at 58 or more. TB18's Auto starts it off, but 20 of 68 sessions without it (7
+  # of 26 consoles) had 30 s in a row at 31.5 fps or less (its heaviest scenes; upstream RPCS3 #12058 and #19525 report the flamethrower's
+  # dips), which would turn it on until a later check: the list spares the game that. At 100 Hz and more Auto keeps it on as before (6 consoles:
+  # 29% of the play seconds at 58 or more on the median console; there it holds the game at 39.91 or 29.92 when it falls behind; one
+  # console ran 120 Hz without it: not enough to change that yet).
+  # PS5SX3 TB19.2 (a precaution, the owner: testers report heavy flashing in Blur): Blur (BLES00759, BLUS30295, BLJM60244 and the demos
+  # NPEB90250, NPUB90428). Its flashing came with TB18's Read Color Buffers and Handle RSX Memory Tiling (game_configs, off again in
+  # TB19.2), not with frame generation: frame generation ran in more of TB16-TB17.4's Blur sessions than of TB18-TB19.1's. But the game runs
+  # at 30 or below (FG Auto turned it on in most runs) and frame generation's x2 holds it at 29.92, cuts to three refreshes a frame below
+  # 30 (14-23 game fps in races: "frames of three refreshes, not two") and turns itself off and on for its checks every 2-4 minutes: on a
+  # game with photosensitivity complaints it stays off unless the player chooses On (the game's own row or Settings > Display).
+  Frame Generation Auto Off: "BLUS30902 BLES01702 BLJS10187 BLUS31002 NPEB01140 BLES00635 BLUS30359 BLES01976 BLUS31426 BLES00668 BLUS30427 BLES00296 BLUS30160 BLES00134 BLUS30074 BCUS98472 BCES01435 NPUA70232 BLES01709 BCUS98289 NPUA70173 BLUS31212 BLES01897 BLUS30966 BLES01658 BLUS30463 BLUS30147 BLUS30285 BLES00538 BCUS98281 BLUS31045 NPUA80316 BCES01277 BLES01617 BLUS30903 NPUB31133 BLJS10093 NPJB90302 BLUS30066 BLES00175 BLES00176 BLES00177 BLJM60059 NPEB90042 NPJB90068 NPUB90033 BCUS98127 BCES00052 NPUA80965 NPEA00452 BCJS30014 BLES00759 BLUS30295 BLJM60244 NPEB90250 NPUB90428"
+  # TB18: frame generation is off for these games whatever is chosen (the game's own row in Game Settings, Settings > Display, ps5.yml's
+  # Frame Generation, Auto): their frames stop for good with it (ps5/launcher/ps5_launcher_framegen.h). Frostbite 2 and 3 games: at a load
+  # the RSX waits for GCM label 67 ("nv406e::semaphore_acquire has timed out. semaphore_address=0x60300430 (0x90300430), expected 0x6,
+  # value 0x5 (0x5 at the start, 0 change(s) while waiting)"), the main thread sleeps in a loop and no frame comes again. In the testers'
+  # reports TB3-TB17.4 that time-out is in 26 reports, every one in a session that started with frame generation on, and in none of the 30
+  # Frostbite sessions that started with it off (more ran with it on until Auto turned it off in the run).
+  # Battlefield 3 (01.09, its recommended 60 FPS patch on): 12 of 12 freezes at the intro's load (about 500 frames in: "ClientLoad"
+  # starts, 1 s later the time-out) with it on, on 4 consoles in TB6-TB17.4; 0 in 21 sessions with it off; one console in TB17.4 played
+  # 7153 frames with it off (Auto: the patch) and froze twice at the intro minutes later with the game's own row On. Battlefield Hardline:
+  # 6 of the 7 sessions with frames froze on the same label (TB6-TB17.3; all with it on). Army of TWO The Devil's Cartel 6 of 60 with it
+  # on, 0 of 5 off; Medal of Honor Warfighter 1 of 23 sessions with it on (none off), Need for Speed Rivals 1 of 15 on (0 of 2 off): the
+  # same engine's label, but too few sessions to be sure: left out for now (TB18 review: the evidence holds for Battlefield 3; Hardline
+  # follows the same label in 6 of 7; the other three are thin, and before TB8 frame generation was on for every game).
+  # Battlefield 3: BLES01275 BLUS30762 NPEB00723 NPUB30742 NPJB00202 BLAS50380 BLJM60384 NPHB00491 (the RPCS3 wiki's IDs); Hardline:
+  # BLES02039 BLUS31440. Your own key in ps5.yml replaces the list whole.
+  # 2026-10-27 (TB18 proposal): Need for Speed: The Run (BLES01298 BLUS30757 NPUB30664), Frostbite 2 too: its first load (the "ClientLoad"
+  # thread, 329-801 frames in, where Battlefield 3 stops) stopped in 47 of the 47 sessions that reached it with frame generation on
+  # (TB14.1-TB17.4, 18 consoles, all on by Auto; at frame limit 30, 60, Auto and PS3 Native alike: on a 60 Hz display it holds the game at
+  # 30); with it off at frame limit 60 3 of 3 went through (3 consoles). Its own stop is an empty FIFO (last label 0x60300400 = 2) with the
+  # main thread in a sys_timer_usleep loop, not Battlefield 3's label 67. Displays of 100 Hz and more: untested (the 3 sessions at 120 Hz
+  # had frame limit 30); off as a precaution.
+  Frame Generation Off Required: "BLES01275 BLUS30762 NPEB00723 NPUB30742 NPJB00202 BLAS50380 BLJM60384 NPHB00491 BLES02039 BLUS31440 BLES01298 BLUS30757 NPUB30664 NPEB00851"
+  # TB18 (proposal): frame generation is off for these games on a display below 100 Hz whatever is chosen (the game's own row, Settings >
+  # Display, ps5.yml's Frame Generation, Auto): they run at 60 without it and count their time in frames, so its hold at 30 real frames
+  # halves the game's speed, not only its frames (ps5/launcher/ps5_launcher_framegen.h). PlayStation All-Stars Battle Royale (US, EU, the
+  # kiosk demo), the testers' reports TB3-TB17.4, sessions of a minute or more at 59.94 Hz: a median of 29.9 real fps in 59 sessions on 20
+  # consoles with it, 59.8 in 52 sessions on 23 without; a TB17.4 tester: "x0.5 playback". Auto left it off since TB13.2 (Auto Off above),
+  # but an On for every game still ran it at 29.9 in 3 sessions on 2 consoles after that. At 119.88 Hz it keeps 60 with it (a median of
+  # 59.8 in 9 sessions on 5 consoles): not touched there. Its US download NPUA80316 too (in Auto Off above since TB18): 5 sessions on 3
+  # consoles at 59.94 Hz, all started with it: 22.1 and 25.2 real fps on average in TB5's two (with it to the end); in TB14.2's one and
+  # TB17's two Auto turned it off in the first minute (52.9, 58.7 and 59.1 on average). Your own key in ps5.yml replaces the list whole.
+  Frame Generation Off Required Below 100 Hz: "BCUS98472 BCES01435 NPUA70232 NPUA80316"
+  # TB20 (AI-assisted, the owner: "fg on for gow a"): Auto keeps frame generation on for these games at any display rate, and the run never
+  # turns it off for them (a frame-rate patch ends Auto's part with it off below 100 Hz otherwise; ps5_launcher_framegen.h). God of War:
+  # Ascension, every release (TB21: its 1.12 runs at the shipped 30 again, RPCS3's Unlock FPS is off by default; with that patch turned on
+  # on the Patches page the list still keeps frame generation on). The
+  # game's own row in Game Settings, Settings > Display's On or Off and your ps5.yml's Frame Generation still win. Your own key replaces the
+  # list whole ("" for none).
+  Frame Generation Auto On: "BCES01741 BCES01742 BCUS98232 BCAS25016 BCJS37008 NPEA00445 NPUA80918 NPHA80258"
+  # Faster SPU float maths (Approximate) for the SPU programs measured safe on the test console: GTA IV's audio and jobs (52 programs, the
+  # same in every version), and Call of Duty: Modern Warfare 2. The one-digit prefixes 8 to f (half of all of a game's programs) only for
+  # the executable they were measured on, GTA IV EU (NPEB00882 01.09 and BLES00229 01.08 run one executable): the US NPUB30702 01.06 with
+  # them crashed twice on one console in TB8, a minute in (its render thread read 0x586721d3): the other versions get the 52 programs only.
+  # TB15.3: BLES00258 and BLJM60093 too (GTA IV discs the testers' reports name): TB1's list named the 52 for every game.
+  # TB20 (AI-assisted, the owner: "make those the defaults"): God of War: Ascension, every release: its programs by the prefixes 0 to d and
+  # twelve named hot ones (seven of them starting e or f) with Approximate floats, the game's other e and f programs Accurate: with all of
+  # its programs Approximate (RPCS3's default, what the testers ran up to TB19.9) one cold e or f program broke the picture in the owner's
+  # bench (artifacts, a frozen frame). Its shipped configuration files set SPU XFloat Accuracy to Accurate for that. 21.8 -> 44 fps in the
+  # bench's heavy spot against all Accurate (PS5 Pro, 2026-11-03).
+  SPU Approximate Programs: "NPEB00882:a8238f820a6a NPEB00882:a57933d73eed NPEB00882:6e73385d08ed NPEB00882:28b8f7abf249 NPEB00882:fe1ce683bdbf NPEB00882:d7695493d88e NPEB00882:db7845451186 NPEB00882:26c0ebc5ad26 NPEB00882:7bf372eef840 NPEB00882:3a97f8051021 NPEB00882:633f71a253e5 NPEB00882:a0d61ffb7154 NPEB00882:45d7c1b10429 NPEB00882:8034cf80bd1d NPEB00882:7c4eae67bcff NPEB00882:6790c7b3d317 NPEB00882:35ab43e0dd97 NPEB00882:50044df9fb44 NPEB00882:17f9bc940911 NPEB00882:8feb201631c1 NPEB00882:f8e974f66bba NPEB00882:72ffa7326254 NPEB00882:a244435de037 NPEB00882:30c22ab16c30 NPEB00882:55554bf12872 NPEB00882:40640e05257e NPEB00882:5cf6dc5c4922 NPEB00882:d159f2fe10f5 NPEB00882:cc611a79a724 NPEB00882:a24ac1772f1c NPEB00882:967490d1d8b2 NPEB00882:704e1e75505d NPEB00882:c79a1c133684 NPEB00882:3900da0bb5e0 NPEB00882:ab6f950b1f03 NPEB00882:ae558cc62e4a NPEB00882:99374a00f44d NPEB00882:e91a56c8380b NPEB00882:51342d04010b NPEB00882:b375006db3fb NPEB00882:32802c06399a NPEB00882:772ee4150d33 NPEB00882:4c6854842b15 NPEB00882:1d1bc89232ba NPEB00882:613448b4767d NPEB00882:5a847e70dd63 NPEB00882:6db929f9b517 NPEB00882:3eca5767857d NPEB00882:f80d0a246c5a NPEB00882:5f1a3e748d8f NPEB00882:ffb5df62bdb8 NPEB00882:c8812943a89e NPEB00882:8 NPEB00882:9 NPEB00882:a NPEB00882:b NPEB00882:c NPEB00882:d NPEB00882:e NPEB00882:f BLES00229:a8238f820a6a BLES00229:a57933d73eed BLES00229:6e73385d08ed BLES00229:28b8f7abf249 BLES00229:fe1ce683bdbf BLES00229:d7695493d88e BLES00229:db7845451186 BLES00229:26c0ebc5ad26 BLES00229:7bf372eef840 BLES00229:3a97f8051021 BLES00229:633f71a253e5 BLES00229:a0d61ffb7154 BLES00229:45d7c1b10429 BLES00229:8034cf80bd1d BLES00229:7c4eae67bcff BLES00229:6790c7b3d317 BLES00229:35ab43e0dd97 BLES00229:50044df9fb44 BLES00229:17f9bc940911 BLES00229:8feb201631c1 BLES00229:f8e974f66bba BLES00229:72ffa7326254 BLES00229:a244435de037 BLES00229:30c22ab16c30 BLES00229:55554bf12872 BLES00229:40640e05257e BLES00229:5cf6dc5c4922 BLES00229:d159f2fe10f5 BLES00229:cc611a79a724 BLES00229:a24ac1772f1c BLES00229:967490d1d8b2 BLES00229:704e1e75505d BLES00229:c79a1c133684 BLES00229:3900da0bb5e0 BLES00229:ab6f950b1f03 BLES00229:ae558cc62e4a BLES00229:99374a00f44d BLES00229:e91a56c8380b BLES00229:51342d04010b BLES00229:b375006db3fb BLES00229:32802c06399a BLES00229:772ee4150d33 BLES00229:4c6854842b15 BLES00229:1d1bc89232ba BLES00229:613448b4767d BLES00229:5a847e70dd63 BLES00229:6db929f9b517 BLES00229:3eca5767857d BLES00229:f80d0a246c5a BLES00229:5f1a3e748d8f BLES00229:ffb5df62bdb8 BLES00229:c8812943a89e BLES00229:8 BLES00229:9 BLES00229:a BLES00229:b BLES00229:c BLES00229:d BLES00229:e BLES00229:f BLES01128:a8238f820a6a BLES01128:a57933d73eed BLES01128:6e73385d08ed BLES01128:28b8f7abf249 BLES01128:fe1ce683bdbf BLES01128:d7695493d88e BLES01128:db7845451186 BLES01128:26c0ebc5ad26 BLES01128:7bf372eef840 BLES01128:3a97f8051021 BLES01128:633f71a253e5 BLES01128:a0d61ffb7154 BLES01128:45d7c1b10429 BLES01128:8034cf80bd1d BLES01128:7c4eae67bcff BLES01128:6790c7b3d317 BLES01128:35ab43e0dd97 BLES01128:50044df9fb44 BLES01128:17f9bc940911 BLES01128:8feb201631c1 BLES01128:f8e974f66bba BLES01128:72ffa7326254 BLES01128:a244435de037 BLES01128:30c22ab16c30 BLES01128:55554bf12872 BLES01128:40640e05257e BLES01128:5cf6dc5c4922 BLES01128:d159f2fe10f5 BLES01128:cc611a79a724 BLES01128:a24ac1772f1c BLES01128:967490d1d8b2 BLES01128:704e1e75505d BLES01128:c79a1c133684 BLES01128:3900da0bb5e0 BLES01128:ab6f950b1f03 BLES01128:ae558cc62e4a BLES01128:99374a00f44d BLES01128:e91a56c8380b BLES01128:51342d04010b BLES01128:b375006db3fb BLES01128:32802c06399a BLES01128:772ee4150d33 BLES01128:4c6854842b15 BLES01128:1d1bc89232ba BLES01128:613448b4767d BLES01128:5a847e70dd63 BLES01128:6db929f9b517 BLES01128:3eca5767857d BLES01128:f80d0a246c5a BLES01128:5f1a3e748d8f BLES01128:ffb5df62bdb8 BLES01128:c8812943a89e BLUS30127:a8238f820a6a BLUS30127:a57933d73eed BLUS30127:6e73385d08ed BLUS30127:28b8f7abf249 BLUS30127:fe1ce683bdbf BLUS30127:d7695493d88e BLUS30127:db7845451186 BLUS30127:26c0ebc5ad26 BLUS30127:7bf372eef840 BLUS30127:3a97f8051021 BLUS30127:633f71a253e5 BLUS30127:a0d61ffb7154 BLUS30127:45d7c1b10429 BLUS30127:8034cf80bd1d BLUS30127:7c4eae67bcff BLUS30127:6790c7b3d317 BLUS30127:35ab43e0dd97 BLUS30127:50044df9fb44 BLUS30127:17f9bc940911 BLUS30127:8feb201631c1 BLUS30127:f8e974f66bba BLUS30127:72ffa7326254 BLUS30127:a244435de037 BLUS30127:30c22ab16c30 BLUS30127:55554bf12872 BLUS30127:40640e05257e BLUS30127:5cf6dc5c4922 BLUS30127:d159f2fe10f5 BLUS30127:cc611a79a724 BLUS30127:a24ac1772f1c BLUS30127:967490d1d8b2 BLUS30127:704e1e75505d BLUS30127:c79a1c133684 BLUS30127:3900da0bb5e0 BLUS30127:ab6f950b1f03 BLUS30127:ae558cc62e4a BLUS30127:99374a00f44d BLUS30127:e91a56c8380b BLUS30127:51342d04010b BLUS30127:b375006db3fb BLUS30127:32802c06399a BLUS30127:772ee4150d33 BLUS30127:4c6854842b15 BLUS30127:1d1bc89232ba BLUS30127:613448b4767d BLUS30127:5a847e70dd63 BLUS30127:6db929f9b517 BLUS30127:3eca5767857d BLUS30127:f80d0a246c5a BLUS30127:5f1a3e748d8f BLUS30127:ffb5df62bdb8 BLUS30127:c8812943a89e NPUB30702:a8238f820a6a NPUB30702:a57933d73eed NPUB30702:6e73385d08ed NPUB30702:28b8f7abf249 NPUB30702:fe1ce683bdbf NPUB30702:d7695493d88e NPUB30702:db7845451186 NPUB30702:26c0ebc5ad26 NPUB30702:7bf372eef840 NPUB30702:3a97f8051021 NPUB30702:633f71a253e5 NPUB30702:a0d61ffb7154 NPUB30702:45d7c1b10429 NPUB30702:8034cf80bd1d NPUB30702:7c4eae67bcff NPUB30702:6790c7b3d317 NPUB30702:35ab43e0dd97 NPUB30702:50044df9fb44 NPUB30702:17f9bc940911 NPUB30702:8feb201631c1 NPUB30702:f8e974f66bba NPUB30702:72ffa7326254 NPUB30702:a244435de037 NPUB30702:30c22ab16c30 NPUB30702:55554bf12872 NPUB30702:40640e05257e NPUB30702:5cf6dc5c4922 NPUB30702:d159f2fe10f5 NPUB30702:cc611a79a724 NPUB30702:a24ac1772f1c NPUB30702:967490d1d8b2 NPUB30702:704e1e75505d NPUB30702:c79a1c133684 NPUB30702:3900da0bb5e0 NPUB30702:ab6f950b1f03 NPUB30702:ae558cc62e4a NPUB30702:99374a00f44d NPUB30702:e91a56c8380b NPUB30702:51342d04010b NPUB30702:b375006db3fb NPUB30702:32802c06399a NPUB30702:772ee4150d33 NPUB30702:4c6854842b15 NPUB30702:1d1bc89232ba NPUB30702:613448b4767d NPUB30702:5a847e70dd63 NPUB30702:6db929f9b517 NPUB30702:3eca5767857d NPUB30702:f80d0a246c5a NPUB30702:5f1a3e748d8f NPUB30702:ffb5df62bdb8 NPUB30702:c8812943a89e BLUS30682:a8238f820a6a BLUS30682:a57933d73eed BLUS30682:6e73385d08ed BLUS30682:28b8f7abf249 BLUS30682:fe1ce683bdbf BLUS30682:d7695493d88e BLUS30682:db7845451186 BLUS30682:26c0ebc5ad26 BLUS30682:7bf372eef840 BLUS30682:3a97f8051021 BLUS30682:633f71a253e5 BLUS30682:a0d61ffb7154 BLUS30682:45d7c1b10429 BLUS30682:8034cf80bd1d BLUS30682:7c4eae67bcff BLUS30682:6790c7b3d317 BLUS30682:35ab43e0dd97 BLUS30682:50044df9fb44 BLUS30682:17f9bc940911 BLUS30682:8feb201631c1 BLUS30682:f8e974f66bba BLUS30682:72ffa7326254 BLUS30682:a244435de037 BLUS30682:30c22ab16c30 BLUS30682:55554bf12872 BLUS30682:40640e05257e BLUS30682:5cf6dc5c4922 BLUS30682:d159f2fe10f5 BLUS30682:cc611a79a724 BLUS30682:a24ac1772f1c BLUS30682:967490d1d8b2 BLUS30682:704e1e75505d BLUS30682:c79a1c133684 BLUS30682:3900da0bb5e0 BLUS30682:ab6f950b1f03 BLUS30682:ae558cc62e4a BLUS30682:99374a00f44d BLUS30682:e91a56c8380b BLUS30682:51342d04010b BLUS30682:b375006db3fb BLUS30682:32802c06399a BLUS30682:772ee4150d33 BLUS30682:4c6854842b15 BLUS30682:1d1bc89232ba BLUS30682:613448b4767d BLUS30682:5a847e70dd63 BLUS30682:6db929f9b517 BLUS30682:3eca5767857d BLUS30682:f80d0a246c5a BLUS30682:5f1a3e748d8f BLUS30682:ffb5df62bdb8 BLUS30682:c8812943a89e BLJM60088:a8238f820a6a BLJM60088:a57933d73eed BLJM60088:6e73385d08ed BLJM60088:28b8f7abf249 BLJM60088:fe1ce683bdbf BLJM60088:d7695493d88e BLJM60088:db7845451186 BLJM60088:26c0ebc5ad26 BLJM60088:7bf372eef840 BLJM60088:3a97f8051021 BLJM60088:633f71a253e5 BLJM60088:a0d61ffb7154 BLJM60088:45d7c1b10429 BLJM60088:8034cf80bd1d BLJM60088:7c4eae67bcff BLJM60088:6790c7b3d317 BLJM60088:35ab43e0dd97 BLJM60088:50044df9fb44 BLJM60088:17f9bc940911 BLJM60088:8feb201631c1 BLJM60088:f8e974f66bba BLJM60088:72ffa7326254 BLJM60088:a244435de037 BLJM60088:30c22ab16c30 BLJM60088:55554bf12872 BLJM60088:40640e05257e BLJM60088:5cf6dc5c4922 BLJM60088:d159f2fe10f5 BLJM60088:cc611a79a724 BLJM60088:a24ac1772f1c BLJM60088:967490d1d8b2 BLJM60088:704e1e75505d BLJM60088:c79a1c133684 BLJM60088:3900da0bb5e0 BLJM60088:ab6f950b1f03 BLJM60088:ae558cc62e4a BLJM60088:99374a00f44d BLJM60088:e91a56c8380b BLJM60088:51342d04010b BLJM60088:b375006db3fb BLJM60088:32802c06399a BLJM60088:772ee4150d33 BLJM60088:4c6854842b15 BLJM60088:1d1bc89232ba BLJM60088:613448b4767d BLJM60088:5a847e70dd63 BLJM60088:6db929f9b517 BLJM60088:3eca5767857d BLJM60088:f80d0a246c5a BLJM60088:5f1a3e748d8f BLJM60088:ffb5df62bdb8 BLJM60088:c8812943a89e BLES00258:a8238f820a6a BLES00258:a57933d73eed BLES00258:6e73385d08ed BLES00258:28b8f7abf249 BLES00258:fe1ce683bdbf BLES00258:d7695493d88e BLES00258:db7845451186 BLES00258:26c0ebc5ad26 BLES00258:7bf372eef840 BLES00258:3a97f8051021 BLES00258:633f71a253e5 BLES00258:a0d61ffb7154 BLES00258:45d7c1b10429 BLES00258:8034cf80bd1d BLES00258:7c4eae67bcff BLES00258:6790c7b3d317 BLES00258:35ab43e0dd97 BLES00258:50044df9fb44 BLES00258:17f9bc940911 BLES00258:8feb201631c1 BLES00258:f8e974f66bba BLES00258:72ffa7326254 BLES00258:a244435de037 BLES00258:30c22ab16c30 BLES00258:55554bf12872 BLES00258:40640e05257e BLES00258:5cf6dc5c4922 BLES00258:d159f2fe10f5 BLES00258:cc611a79a724 BLES00258:a24ac1772f1c BLES00258:967490d1d8b2 BLES00258:704e1e75505d BLES00258:c79a1c133684 BLES00258:3900da0bb5e0 BLES00258:ab6f950b1f03 BLES00258:ae558cc62e4a BLES00258:99374a00f44d BLES00258:e91a56c8380b BLES00258:51342d04010b BLES00258:b375006db3fb BLES00258:32802c06399a BLES00258:772ee4150d33 BLES00258:4c6854842b15 BLES00258:1d1bc89232ba BLES00258:613448b4767d BLES00258:5a847e70dd63 BLES00258:6db929f9b517 BLES00258:3eca5767857d BLES00258:f80d0a246c5a BLES00258:5f1a3e748d8f BLES00258:ffb5df62bdb8 BLES00258:c8812943a89e BLJM60093:a8238f820a6a BLJM60093:a57933d73eed BLJM60093:6e73385d08ed BLJM60093:28b8f7abf249 BLJM60093:fe1ce683bdbf BLJM60093:d7695493d88e BLJM60093:db7845451186 BLJM60093:26c0ebc5ad26 BLJM60093:7bf372eef840 BLJM60093:3a97f8051021 BLJM60093:633f71a253e5 BLJM60093:a0d61ffb7154 BLJM60093:45d7c1b10429 BLJM60093:8034cf80bd1d BLJM60093:7c4eae67bcff BLJM60093:6790c7b3d317 BLJM60093:35ab43e0dd97 BLJM60093:50044df9fb44 BLJM60093:17f9bc940911 BLJM60093:8feb201631c1 BLJM60093:f8e974f66bba BLJM60093:72ffa7326254 BLJM60093:a244435de037 BLJM60093:30c22ab16c30 BLJM60093:55554bf12872 BLJM60093:40640e05257e BLJM60093:5cf6dc5c4922 BLJM60093:d159f2fe10f5 BLJM60093:cc611a79a724 BLJM60093:a24ac1772f1c BLJM60093:967490d1d8b2 BLJM60093:704e1e75505d BLJM60093:c79a1c133684 BLJM60093:3900da0bb5e0 BLJM60093:ab6f950b1f03 BLJM60093:ae558cc62e4a BLJM60093:99374a00f44d BLJM60093:e91a56c8380b BLJM60093:51342d04010b BLJM60093:b375006db3fb BLJM60093:32802c06399a BLJM60093:772ee4150d33 BLJM60093:4c6854842b15 BLJM60093:1d1bc89232ba BLJM60093:613448b4767d BLJM60093:5a847e70dd63 BLJM60093:6db929f9b517 BLJM60093:3eca5767857d BLJM60093:f80d0a246c5a BLJM60093:5f1a3e748d8f BLJM60093:ffb5df62bdb8 BLJM60093:c8812943a89e BLUS30377:0 BLUS30377:1 BLUS30377:2 BLUS30377:3 BLUS30377:4 BLUS30377:5 BLUS30377:6 BLUS30377:7 BLUS30377:8 BLUS30377:9 BLUS30377:a BLUS30377:b BLUS30377:c BLUS30377:d BLUS30377:e BLUS30377:f BCES01741:d7cec6081f45 BCES01741:00e66a5799ca BCES01741:7b8b1bddd109 BCES01741:c4bc16cd08e2 BCES01741:08dcb3ebda71 BCES01741:eb37727fd6cb BCES01741:0 BCES01741:1 BCES01741:2 BCES01741:3 BCES01741:4 BCES01741:5 BCES01741:6 BCES01741:7 BCES01741:8 BCES01741:9 BCES01741:a BCES01741:b BCES01741:c BCES01741:d BCES01741:f8e072f6cb3a BCES01741:f3a65c591feb BCES01741:f11905e07da3 BCES01741:f0f3d6f79a8b BCES01741:fd77e0fff88c BCES01741:ebb8abd00541 BCES01742:d7cec6081f45 BCES01742:00e66a5799ca BCES01742:7b8b1bddd109 BCES01742:c4bc16cd08e2 BCES01742:08dcb3ebda71 BCES01742:eb37727fd6cb BCES01742:0 BCES01742:1 BCES01742:2 BCES01742:3 BCES01742:4 BCES01742:5 BCES01742:6 BCES01742:7 BCES01742:8 BCES01742:9 BCES01742:a BCES01742:b BCES01742:c BCES01742:d BCES01742:f8e072f6cb3a BCES01742:f3a65c591feb BCES01742:f11905e07da3 BCES01742:f0f3d6f79a8b BCES01742:fd77e0fff88c BCES01742:ebb8abd00541 BCUS98232:d7cec6081f45 BCUS98232:00e66a5799ca BCUS98232:7b8b1bddd109 BCUS98232:c4bc16cd08e2 BCUS98232:08dcb3ebda71 BCUS98232:eb37727fd6cb BCUS98232:0 BCUS98232:1 BCUS98232:2 BCUS98232:3 BCUS98232:4 BCUS98232:5 BCUS98232:6 BCUS98232:7 BCUS98232:8 BCUS98232:9 BCUS98232:a BCUS98232:b BCUS98232:c BCUS98232:d BCUS98232:f8e072f6cb3a BCUS98232:f3a65c591feb BCUS98232:f11905e07da3 BCUS98232:f0f3d6f79a8b BCUS98232:fd77e0fff88c BCUS98232:ebb8abd00541 BCAS25016:d7cec6081f45 BCAS25016:00e66a5799ca BCAS25016:7b8b1bddd109 BCAS25016:c4bc16cd08e2 BCAS25016:08dcb3ebda71 BCAS25016:eb37727fd6cb BCAS25016:0 BCAS25016:1 BCAS25016:2 BCAS25016:3 BCAS25016:4 BCAS25016:5 BCAS25016:6 BCAS25016:7 BCAS25016:8 BCAS25016:9 BCAS25016:a BCAS25016:b BCAS25016:c BCAS25016:d BCAS25016:f8e072f6cb3a BCAS25016:f3a65c591feb BCAS25016:f11905e07da3 BCAS25016:f0f3d6f79a8b BCAS25016:fd77e0fff88c BCAS25016:ebb8abd00541 BCJS37008:d7cec6081f45 BCJS37008:00e66a5799ca BCJS37008:7b8b1bddd109 BCJS37008:c4bc16cd08e2 BCJS37008:08dcb3ebda71 BCJS37008:eb37727fd6cb BCJS37008:0 BCJS37008:1 BCJS37008:2 BCJS37008:3 BCJS37008:4 BCJS37008:5 BCJS37008:6 BCJS37008:7 BCJS37008:8 BCJS37008:9 BCJS37008:a BCJS37008:b BCJS37008:c BCJS37008:d BCJS37008:f8e072f6cb3a BCJS37008:f3a65c591feb BCJS37008:f11905e07da3 BCJS37008:f0f3d6f79a8b BCJS37008:fd77e0fff88c BCJS37008:ebb8abd00541 NPEA00445:d7cec6081f45 NPEA00445:00e66a5799ca NPEA00445:7b8b1bddd109 NPEA00445:c4bc16cd08e2 NPEA00445:08dcb3ebda71 NPEA00445:eb37727fd6cb NPEA00445:0 NPEA00445:1 NPEA00445:2 NPEA00445:3 NPEA00445:4 NPEA00445:5 NPEA00445:6 NPEA00445:7 NPEA00445:8 NPEA00445:9 NPEA00445:a NPEA00445:b NPEA00445:c NPEA00445:d NPEA00445:f8e072f6cb3a NPEA00445:f3a65c591feb NPEA00445:f11905e07da3 NPEA00445:f0f3d6f79a8b NPEA00445:fd77e0fff88c NPEA00445:ebb8abd00541 NPUA80918:d7cec6081f45 NPUA80918:00e66a5799ca NPUA80918:7b8b1bddd109 NPUA80918:c4bc16cd08e2 NPUA80918:08dcb3ebda71 NPUA80918:eb37727fd6cb NPUA80918:0 NPUA80918:1 NPUA80918:2 NPUA80918:3 NPUA80918:4 NPUA80918:5 NPUA80918:6 NPUA80918:7 NPUA80918:8 NPUA80918:9 NPUA80918:a NPUA80918:b NPUA80918:c NPUA80918:d NPUA80918:f8e072f6cb3a NPUA80918:f3a65c591feb NPUA80918:f11905e07da3 NPUA80918:f0f3d6f79a8b NPUA80918:fd77e0fff88c NPUA80918:ebb8abd00541 NPHA80258:d7cec6081f45 NPHA80258:00e66a5799ca NPHA80258:7b8b1bddd109 NPHA80258:c4bc16cd08e2 NPHA80258:08dcb3ebda71 NPHA80258:eb37727fd6cb NPHA80258:0 NPHA80258:1 NPHA80258:2 NPHA80258:3 NPHA80258:4 NPHA80258:5 NPHA80258:6 NPHA80258:7 NPHA80258:8 NPHA80258:9 NPHA80258:a NPHA80258:b NPHA80258:c NPHA80258:d NPHA80258:f8e072f6cb3a NPHA80258:f3a65c591feb NPHA80258:f11905e07da3 NPHA80258:f0f3d6f79a8b NPHA80258:fd77e0fff88c NPHA80258:ebb8abd00541"
+  # TB20 (AI-assisted): RPCS3's Relaxed floats (no zero masks or clamps; FREST/FRSQEST + FI as the host's estimates) for the busiest SPU
+  # programs of two games, measured on the owner's PS5 Pro and looked at in motion: God of War: Ascension's five (46.7 -> 47.7 fps in its
+  # bench spot; a62205e4329d stays out: textures popped in and out with it Relaxed), GTA IV's ten (39.4 -> 40.65 fps in a busy street,
+  # EU 1.09; the other releases get the seven of them all GTA IV releases compile Approximate). Relaxed comes after Inaccurate and before
+  # Approximate and Accurate. Your own list adds to this one; "SPU Approximate Programs Shipped: false" leaves both shipped lists out.
+  SPU Relaxed Programs: "BCES01741:d7cec6081f45 BCES01741:7b8b1bddd109 BCES01741:00e66a5799ca BCES01741:c4bc16cd08e2 BCES01741:08dcb3ebda71 BCES01742:d7cec6081f45 BCES01742:7b8b1bddd109 BCES01742:00e66a5799ca BCES01742:c4bc16cd08e2 BCES01742:08dcb3ebda71 BCUS98232:d7cec6081f45 BCUS98232:7b8b1bddd109 BCUS98232:00e66a5799ca BCUS98232:c4bc16cd08e2 BCUS98232:08dcb3ebda71 BCAS25016:d7cec6081f45 BCAS25016:7b8b1bddd109 BCAS25016:00e66a5799ca BCAS25016:c4bc16cd08e2 BCAS25016:08dcb3ebda71 BCJS37008:d7cec6081f45 BCJS37008:7b8b1bddd109 BCJS37008:00e66a5799ca BCJS37008:c4bc16cd08e2 BCJS37008:08dcb3ebda71 NPEA00445:d7cec6081f45 NPEA00445:7b8b1bddd109 NPEA00445:00e66a5799ca NPEA00445:c4bc16cd08e2 NPEA00445:08dcb3ebda71 NPUA80918:d7cec6081f45 NPUA80918:7b8b1bddd109 NPUA80918:00e66a5799ca NPUA80918:c4bc16cd08e2 NPUA80918:08dcb3ebda71 NPHA80258:d7cec6081f45 NPHA80258:7b8b1bddd109 NPHA80258:00e66a5799ca NPHA80258:c4bc16cd08e2 NPHA80258:08dcb3ebda71 NPEB00882:4c6854842b15 NPEB00882:a24ac1772f1c NPEB00882:d5b9a7cf62ce NPEB00882:9325828e567e NPEB00882:772ee4150d33 NPEB00882:fe1ce683bdbf NPEB00882:cc3db7191880 NPEB00882:967490d1d8b2 NPEB00882:d7695493d88e NPEB00882:28b8f7abf249 BLES00229:4c6854842b15 BLES00229:a24ac1772f1c BLES00229:d5b9a7cf62ce BLES00229:9325828e567e BLES00229:772ee4150d33 BLES00229:fe1ce683bdbf BLES00229:cc3db7191880 BLES00229:967490d1d8b2 BLES00229:d7695493d88e BLES00229:28b8f7abf249 BLES01128:4c6854842b15 BLES01128:a24ac1772f1c BLES01128:772ee4150d33 BLES01128:fe1ce683bdbf BLES01128:967490d1d8b2 BLES01128:d7695493d88e BLES01128:28b8f7abf249 BLUS30127:4c6854842b15 BLUS30127:a24ac1772f1c BLUS30127:772ee4150d33 BLUS30127:fe1ce683bdbf BLUS30127:967490d1d8b2 BLUS30127:d7695493d88e BLUS30127:28b8f7abf249 NPUB30702:4c6854842b15 NPUB30702:a24ac1772f1c NPUB30702:772ee4150d33 NPUB30702:fe1ce683bdbf NPUB30702:967490d1d8b2 NPUB30702:d7695493d88e NPUB30702:28b8f7abf249 BLUS30682:4c6854842b15 BLUS30682:a24ac1772f1c BLUS30682:772ee4150d33 BLUS30682:fe1ce683bdbf BLUS30682:967490d1d8b2 BLUS30682:d7695493d88e BLUS30682:28b8f7abf249 BLJM60088:4c6854842b15 BLJM60088:a24ac1772f1c BLJM60088:772ee4150d33 BLJM60088:fe1ce683bdbf BLJM60088:967490d1d8b2 BLJM60088:d7695493d88e BLJM60088:28b8f7abf249 BLES00258:4c6854842b15 BLES00258:a24ac1772f1c BLES00258:772ee4150d33 BLES00258:fe1ce683bdbf BLES00258:967490d1d8b2 BLES00258:d7695493d88e BLES00258:28b8f7abf249 BLJM60093:4c6854842b15 BLJM60093:a24ac1772f1c BLJM60093:772ee4150d33 BLJM60093:fe1ce683bdbf BLJM60093:967490d1d8b2 BLJM60093:d7695493d88e BLJM60093:28b8f7abf249"
+  # TB20 (AI-assisted): God of War: Ascension's SPURS control and job-queue lines its own PPU code writes with plain stores: with "SPU
+  # Reservation Commit: CAS16" (its Title Steps below) they stay on RPCS3's lock from the start, so no one-block commit can miss such a store
+  # (the owner's bench runs with them: no "another block moved" at all). Your own list adds to this one.
+  SPU Reservation Lock Lines: "BCES01741:0x009b5100 BCES01741:0x00a63500 BCES01741:0x00a0b700 BCES01741:0x009abe00 BCES01741:0x31634000 BCES01741:0x30b1ae00 BCES01741:0x31070180 BCES01742:0x009b5100 BCES01742:0x00a63500 BCES01742:0x00a0b700 BCES01742:0x009abe00 BCES01742:0x31634000 BCES01742:0x30b1ae00 BCES01742:0x31070180 BCUS98232:0x009b5100 BCUS98232:0x00a63500 BCUS98232:0x00a0b700 BCUS98232:0x009abe00 BCUS98232:0x31634000 BCUS98232:0x30b1ae00 BCUS98232:0x31070180 BCAS25016:0x009b5100 BCAS25016:0x00a63500 BCAS25016:0x00a0b700 BCAS25016:0x009abe00 BCAS25016:0x31634000 BCAS25016:0x30b1ae00 BCAS25016:0x31070180 BCJS37008:0x009b5100 BCJS37008:0x00a63500 BCJS37008:0x00a0b700 BCJS37008:0x009abe00 BCJS37008:0x31634000 BCJS37008:0x30b1ae00 BCJS37008:0x31070180 NPEA00445:0x009b5100 NPEA00445:0x00a63500 NPEA00445:0x00a0b700 NPEA00445:0x009abe00 NPEA00445:0x31634000 NPEA00445:0x30b1ae00 NPEA00445:0x31070180 NPUA80918:0x009b5100 NPUA80918:0x00a63500 NPUA80918:0x00a0b700 NPUA80918:0x009abe00 NPUA80918:0x31634000 NPUA80918:0x30b1ae00 NPUA80918:0x31070180 NPHA80258:0x009b5100 NPHA80258:0x00a63500 NPHA80258:0x00a0b700 NPHA80258:0x009abe00 NPHA80258:0x31634000 NPHA80258:0x30b1ae00 NPHA80258:0x31070180"
+  # PS5SX3 TB15.3 (the owner: "force my settings from tb1 for gta iv"): these games' Title Steps go over the person's ps5.yml (their own
+  # steps for them, their SPU Approximate Programs Shipped: false for these games' programs), the way a "# required" setting of a game's
+  # configuration file does (ps5_yml_defaults.h). GTA IV's and Episodes from Liberty City's title IDs.
+  Title Steps Required: "NPEB00882 BLES00229 BLES01128 BLUS30127 NPUB30702 BLUS30682 BLJM60088 BLES00258 BLJM60093 NPUB30704 BLUS30524 BLES00887 NPEB00907"
+  # TB18.1: these games get no pad input (no button pressed, the sticks centred) from their first pad read until their first DRM check
+  # (sceNpDrmIsAvailable or sceNpDrmIsAvailable2), 15 s at the most (ps5/input/ps5_input_guard.h). Tales of Xillia (BLUS31006, NPUB31136,
+  # BLES01815, NPEB01310, BLJS10120) and Tales of Xillia 2 (BLUS31397, NPUB31443, BLES01962, NPEB01858, BLJS10188), the IDs of RPCS3's
+  # compatibility list and patch database: a button pressed while their first logo (Bandai Namco's) is shown stops them for good on a white
+  # or grey screen; a press on the second logo is fine (upstream RPCS3 #12465, open, a regression of the savestates change #10478). In the
+  # testers' logs (TB1-TB17.1) the game starts reading its pad after its second save data check, and in the runs that went on its DLC check
+  # (sceNpDrmIsAvailable for /000/TLFILE.EDAT and on; Xillia 2: /101/ and on) came 5.7 to 10.1 s after that check; in a run that stopped,
+  # Options was pressed 0.7 s after the game began to read its pad and the DLC check never came. The home menu (L1 + R1 + touch pad) and the
+  # overlays still get the pad; a game booted from a savestate is not held back. Your own key in ps5.yml replaces the list whole ("" for none).
+  Input Guard Until DRM Check: "BLUS31006 NPUB31136 BLES01815 NPEB01310 BLJS10120 BLUS31397 NPUB31443 BLES01962 NPEB01858 BLJS10188"
+  # TB18.9: these games make their folders (mkdir) and their renames that may not replace the target themselves, as up to TB18, not through
+  # the PS5SX3 Helper (Settings' Helper File Writes; ps5/platform/ps5_title_folder_writes.h). TB18.1 sent those calls to the helper, and on
+  # some consoles the title then did not see what the helper had made (Guitar Hero III's and Fight Night's save crashes). PlayStation Home
+  # (NPIA00005) makes and renames folders all through its space cache downloads (USRDIR/CACHE_*); the owner: "roll back to tb17 settings for
+  # home - we have broken it", then "why dont we change the save with the helper for all games": "all" is every game (TB17's way for all of
+  # them; a folder or rename the title makes itself takes up to a second once it has written ~1.3 GiB in a session, as up to TB18). Renames
+  # that replace their target and the files' writes still go through the helper. Each boot says so in the PS5 log ("[FS] <title ID>: folders
+  # and renames made by the title itself"). Your own key in ps5.yml replaces it: title IDs for only those games, "" for none.
+  Title Folder Writes: "all"
+  # TB19.5: these games get upstream RPCS3 #19606 with #19820 (FIFO GET is the RSX's read pointer: the end of the block the Atomic FIFO read
+  # ahead, which stops at jumps, calls and returns); every other game keeps GET as the execution position (ps5/platform/ps5_fifo_get.h).
+  # Need for Speed: The Run (BLES01298, BLUS30757, NPUB30664; TB25: NPEB00851, EU PSN, 13 "Dead FIFO" crash reports TB15.2-TB24.1):
+  # every tester session ended within about six minutes in a "Dead FIFO" error,
+  # with Write and Read Color Buffers off too (TB19.5-TB20 with this on: its Dead FIFO crashes went from about 25-30% of sessions to 9-14%).
+  # TB22, the games upstream's testers say #19606 fixed and that our reports show in trouble: Harry Potter and the Deathly Hallows - Part 1
+  # (BLES00931, BLUS30575; upstream #15327 "now reaches gameplay"; TB20: Dead FIFO crashes) and LittleBigPlanet (BCES00141, BCES00611,
+  # BCUS98148, BCUS98208, BCAS20078, NPEA00241, NPUA80472; upstream #14564, its water levels' semaphore_acquire time-outs, closed by #19606).
+  # Each boot says so in the PS5 log ("[RSX] <title ID>: FIFO GET = read pointer"). Your own key in ps5.yml replaces it: title IDs for only
+  # those games, "all" for every game, "" for none.
+  FIFO GET Read Pointer Games: "BLES01298 BLUS30757 NPUB30664 NPEB00851 BLES00931 BLUS30575 BCES00141 BCES00611 BCUS98148 BCUS98208 BCAS20078 NPEA00241 NPUA80472"
+  # PS5SX3 TB19: the games whose main PPU thread gets a CPU of its own by default ("Dedicated PPU core": CPU 12, every other thread the
+  # placement moves kept off it; ps5/launcher/ps5_launcher_switches.h). Empty until the testers' A/B logs (the session log's "dedicated PPU
+  # core on (CPU 12)" against "off") show which games gain. A game's own row in Game Settings, your ps5.yml's "Dedicated PPU Core: true/false"
+  # and Settings > Display Settings' On go before it; a game with Title Steps (below) keeps those. Your own key replaces the list whole.
+  Dedicated PPU Core Games: ""
+  # PS5SX3 TB19: the games that get RPCS3's Multithreaded RSX by default (vertex and texture uploads on its "RSX Offloader" thread, off
+  # rsx::thread; ps5/launcher/ps5_launcher_switches.h). Empty until the testers' A/B logs (the session log's "multithreaded RSX on (...)"
+  # against "off (...)") show which games gain: off in every configuration seen so far, and the title's GTA IV/V notes measured it worse on
+  # the PS5. A game's own row in Game Settings, your ps5.yml's "Multithreaded RSX: true/false" and Settings > Display Settings' On go before
+  # it; a configuration file of the game's that sets "Video: Multithreaded RSX" wins over all. Your own key replaces the list whole.
+  # PS5SX3 TB22 (AI-assisted, the owner: "Yes, add them", 2026-11-16): Ratchet & Clank Future: Tools of Destruction, every release
+  # (BCUS98127, BCES00052, the downloads NPUA80965 and NPEA00452, BCJS30014, the JP disc). Its RSX thread sets the frame (~5,870 draws a
+  # frame): on the owner's PS5 Pro at 4K in a Metropolis fight (the goptimize bench, frame profiler on) 46.0 -> 47.3 fps with it, the
+  # same both runs, its vertex copies 1.96 -> 1.17 ms of the RSX thread a frame. The testers' logs (TB1-TB21): no crash or hang tied to
+  # it in 37 sessions on 13 consoles. Its RSX Offloader gets a core of its own in the game's Title Steps (below).
+  # PS5SX3 TB22 (AI-assisted, the owner: "Yes, all three", 2026-11-17): Ratchet & Clank Future: A Crack in Time, every release
+  # (BCUS98124, BCES00511, BCES00748, the downloads NPEA00453 and NPUA80966): the same engine, its RSX thread sets the frame too; its
+  # goptimize bench (the owner's PS5 Pro, 4K) ran with it on in every arm, and its early submits ("esidle", Title Steps below) wait
+  # for the RSX Offloader to be idle.
+  # PS5SX3 TB22 (AI-assisted, the owner 2026-11-20): Ratchet & Clank Future: Quest for Booty, every release (NPUA80145, BCES00301,
+  # BCAS20052, NPEA00088, NPEA00106, NPJA00033): Tools of Destruction's engine and its defaults (Title Steps below); measured on
+  # NPUA80145 only.
+  # PS5SX3 TB23 (AI-assisted, the R&C chat's bench 2026-11-21): Ratchet & Clank: Into the Nexus, every release (BCES01908, BCES01949,
+  # BCUS99245, the downloads NPEA00457 and NPUA80908): A Crack in Time's engine; on the owner's PS5 Pro at 4K the box-smash save's
+  # worst second 50.6/50.8 fps without it against 54.8/54.9 with it (BCES01908; the others untested).
+  Multithreaded RSX Games: "BCUS98127 BCES00052 NPUA80965 NPEA00452 BCJS30014 BCUS98124 BCES00511 BCES00748 NPEA00453 NPUA80966 NPUA80145 BCES00301 BCAS20052 NPEA00088 NPEA00106 NPJA00033 BCES01908 BCES01949 BCUS99245 NPEA00457 NPUA80908"
+  # PS5SX3 TB19.6: when the renderer runs out of video memory (an allocation the driver refuses, VK_ERROR_OUT_OF_DEVICE_MEMORY or, on the
+  # PS5, VK_ERROR_INITIALIZATION_FAILED), the title gives back what it can and tries again before it stops the game: unused textures and
+  # render targets (RPCS3's own), the descriptor pools of pipelines idle for half a second, and frame generation's images: frame generation
+  # then stays off for the rest of that game, with a notification ("Frame generation turned off: the game ran out of video memory"). false
+  # in your ps5.yml keeps frame generation on through that (the rest still happens).
+  Frame Generation Off On Low Memory: true
+  Title Steps:
+    # TB20 (AI-assisted, the owner: "Include it"): RPCS3's SPU commit of one-block PUTLLCs by CMPXCHG16B ("SPU Reservation Commit: CAS16"),
+    # required with the rest: 37.1 -> 39.3 fps in the owner's GTA IV bench street (+6%, EU 1.09, PS5 Pro). Its [RSV] line every 60 s says in
+    # the reports how often a commit had to go back to the lock (3 and 12 'another block moved' in two 90 s bench runs, all in one SPU
+    # program, 71fff3ce7971: two 64-byte entries sharing a line).
+    # GTA IV, every version (Episodes from Liberty City too, which runs GTA IV's executable): test build 1's PS5 settings, required (below). At
+    # the start: the main PPU thread alone on the last whole core (SPU Placement: Spread Main, +9.5% in a busy street on the test console),
+    # TB1's "Worker" rule (it names the compile workers RSX.W1-16 (shaders), SPUW.N (SPU LLVM) and PPUW.M.N (PPU LLVM): TB16;
+    # before, it named none of them), TB1's RSX fast paths, fast clock
+    # and precise sleeps off (TB16.5: frame generation is no longer forced: Auto turns it on for GTA IV as TB1 had it, but a player's Off and
+    # method on Settings > Display win: two TB16.3 testers had it on over their Off, FSR3 over MihawkGen); from 60 s in the main, RSX and the game's render threads
+    # on cores of their own (the test console's settings). The RSX fast paths, fast clock and sleeps are set back when the game is over
+    # (ps5_main.cpp).
+    # (TB1's Sleep Way Auto, Audio SPU Core Off and Thread Priorities Console 600/767 are the title's own defaults: not set here, a step's
+    # Sleep Way Auto would measure the sleeps again while the game boots.)
+    # TB1's Large Pages: true and Audio Grain Frames: 256 are start-up settings no step can set (the title's are false and 512).
+    NPEB00882:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLES00229:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLES01128:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLUS30127:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    NPUB30702:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLUS30682:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLJM60088:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLES00258:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLJM60093:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    NPUB30704:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLUS30524:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    BLES00887:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    NPEB00907:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+            SPU Placement: Spread Main
+            Thread CPUs:
+              "Worker": 0x1fff
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain"
+            Fast Clock: true
+            Precise Usleep: false
+            Precise Audio Waits: false
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x400
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+              "RenderThread": 0x800
+            Other Threads CPUs: 0xaa
+    # Call of Duty: Modern Warfare 2 (BLUS30377): its SPU threads on six cores, the main thread on CPU 11 after 60 s (TB1's).
+    BLUS30377:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x800
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+            Other Threads CPUs: 0xaa
+    # TB18 proposal (2026-10-27): the same steps for Modern Warfare 2's other releases (BLES00683, BLES00684, BLES00687, BLUS30429), which ran
+    # without them. Testers' logs TB16-TB17.4, base PS5, resolution scale 100, gameplay seconds only (menus and loading screens left
+    # out), sessions not held at 30: BLUS30377 with the steps 55.7 fps (median of 6 consoles' medians, 43.4-59.3), the other releases
+    # without them 39.8 (10 consoles, 16.9-57.2); the first 150 s of play of each session alike (57.5 against 41.3). No console ran
+    # both, and BLUS30377 also has Approximate SPU floats for all its programs (not given to the others yet), so which of the two
+    # makes the difference is not known: TB18's logs from the consoles that ran these releases in TB16 will tell.
+    BLES00683:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x800
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+            Other Threads CPUs: 0xaa
+    # Modern Warfare 2 (BLES00684): the same steps (above).
+    BLES00684:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x800
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+            Other Threads CPUs: 0xaa
+    # Modern Warfare 2 (BLES00687): the same steps (above).
+    BLES00687:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x800
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+            Other Threads CPUs: 0xaa
+    # Modern Warfare 2 (BLUS30429): the same steps (above).
+    BLUS30429:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x800
+              "Worker": 0x1fff
+              "rsx::thread": 0x1000
+            Other Threads CPUs: 0xaa
+    # TB20 (AI-assisted): with RPCS3's SPU commit of one-block PUTLLCs by CMPXCHG16B ("SPU Reservation Commit: CAS16", the lock lines above):
+    # 45.6 -> 46.9 fps in the owner's bench spot (5 pairs, +2.8-3.0%, PS5 Pro, Accurate SPU Reservations on); its [RSV] line every 60 s
+    # says in the reports how often the commits went back to the lock.
+    # God of War: Ascension, every version (TB18.8, the owner: "make his the default"): a tester's measured steps (PS5 Pro, BCUS98232
+    # 01.12). The game is SPU-bound: seconds with all six SPU threads busy ran at 25.5 fps, 71 % of them under 29, without placement;
+    # each SPU thread on a core of its own: 27.5 fps, 48 %; then main_thread alone on CPU 12 (the CPU without a sibling; it shared its
+    # core with an SPU thread 88 % of the time): 27.8 fps, 42 % at full SPU load, ahead at every load. From 60 s in (after the start-up
+    # compile): main_thread on 12, rsx::thread on 11, the compile workers on every CPU, the rest on 1, 3, 5, 7.
+    BCUS98232:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (BCES01741): the same steps (above).
+    BCES01741:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (BCES01742): the same steps (above).
+    BCES01742:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (BCAS25016): the same steps (above).
+    BCAS25016:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (BCJS37008): the same steps (above).
+    BCJS37008:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (NPEA00445): the same steps (above).
+    NPEA00445:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (NPUA80918): the same steps (above).
+    NPUA80918:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # God of War: Ascension (NPHA80258): the same steps (above).
+    NPHA80258:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+            SPU Reservation Commit: CAS16
+            SPU Reservation Stats Seconds: 60
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x800
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # PS5SX3 TB19.7 (the owner: yes, 2026-11-01): Blur, the US and EU discs (1.00 and 1.02 share the steps): a tester's CPU placement from
+    # their debugging session (TB19.6's optional Blur profile; cpuwatch session 20261031-191332). At the start each SPU kernel on a whole core
+    # of its own (SPU Placement: Spread); from 60 s in the main PPU thread alone on CPU 12 (on CPU 11 it shared a core with SPU kernel 5 98 %
+    # of the time, both at 0.97-0.98 load), the RSX thread on CPU 9 (empty beside SPU kernel 4), the compile workers on every CPU, the rest on
+    # CPUs 1, 3, 5, 7. The profile's graphics settings (Read Color Buffers, memory tiling) stay optional: they flashed in TB19.
+    BLUS30295:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x200
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # Blur (BLES00759, the EU disc): the same steps (above).
+    BLES00759:
+      - After Seconds: 0
+        Set:
+          PS5:
+            SPU Placement: Spread
+      - After Seconds: 60
+        Set:
+          PS5:
+            Thread CPUs:
+              "main_thread": 0x1000
+              "rsx::thread": 0x200
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xaa
+    # PS5SX3 TB22 (AI-assisted, the owner: "Yes, add them", 2026-11-16): Ratchet & Clank Future: Tools of Destruction, the US download
+    # (NPUA80965; every release below). Its RSX thread sets the frame: ~5,870 draws a frame, 98% busy, while the GPU works 17% of a frame
+    # at 4K and the SPUs ~1.2 cores. From the start RSX fast paths, with "decode" (the FIFO words read inline: +1.5% here), and the fast
+    # clock; from 45 s in (the threads are there by then; a thread named later gets its rule or the others' CPUs) the RSX thread alone on
+    # CPU 10 (11 empty), the RSX Offloader of Multithreaded RSX (Multithreaded RSX Games, above) alone on CPU 8 (9 empty), the main PPU
+    # thread (it spins on the RSX's progress with the game's Freeze Fix) on CPU 12, the compile workers on every CPU, the rest on CPUs 0-7:
+    # without the pins the console's scheduler put the spinning main thread or offloader beside the RSX thread. The owner's PS5 Pro, 4K,
+    # a Metropolis fight (goptimize savestate, frame profiler on, 2 runs each): 43.65 fps -> 46.0 (the fast paths) -> 47.3 (Multithreaded
+    # RSX) -> 48.0 (decode) -> 50.65 (the pins); 44.0 -> 51.4 with the frame profiler off, as in play. RSX FIFO Fast added 0.8% more and
+    # stays out (Dead FIFOs in GoW's long play); Relaxed ZCULL Sync cost 18% and Disable ZCull Occlusion Queries hid Ratchet: neither.
+    # Base PS5: untested (the same 13 CPUs for a title).
+    # TB22 later (AI-assisted, the owner: "Yes, all three", 2026-11-17; the R&C chat's branch ps5sx3-tod-rsx, rounds 1-4): the RSX
+    # Fast Paths words vring (a vertex ring big enough for vkeep to hit: 0 hits before), thash (the small-texture check hashed in four
+    # lanes) and fphint (the fragment program hint kept over a state change): 52.0 -> 56.7 (vring) -> 58.1 fps in the bench fight; then
+    # tstream (the transform constants streamed to the GPU ring) and fmulti (the RSX thread runs the next FIFO packet itself): the game
+    # is at its 60 cap by then, so measured as the RSX thread's busy time a frame: tstream 16.55 -> 16.25 ms, fmulti 16.20 -> 15.83 ms
+    # (3 runs each, -1.7% and -2.3%). The owner's play on the Pro (11-20): locked 60 at 4K everywhere. Not set here: ps5.yml "Large
+    # Heap" (+1 fps, 58.4 -> 59.4; a start-up key, no step can set it), Resolution Scale 300 (the Pro's 4K), Lossless frame generation.
+    NPUA80965:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Tools of Destruction (BCUS98127, the US disc): the same steps (above).
+    BCUS98127:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Tools of Destruction (BCES00052, the EU disc): the same steps (above).
+    BCES00052:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Tools of Destruction (NPEA00452, the EU download): the same steps (above).
+    NPEA00452:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Tools of Destruction (BCJS30014, the JP disc): the same steps (above).
+    BCJS30014:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # PS5SX3 TB22 (AI-assisted, the owner: "Yes, all three", 2026-11-17; the R&C chat's branch ps5sx3-tod-rsx, rounds 1-7): Ratchet &
+    # Clank Future: A Crack in Time, the US disc (BCUS98124; every release below). Tools of Destruction's engine and the same limit: the
+    # RSX thread sets the frame. On top of ToD's steps (above), two more things held it back: ~9 texture-cache readbacks a frame, and the
+    # console driver's submit, which blocks while the GPU is busy, so the RSX thread waited for the GPU. "esubmit" sends the command
+    # buffer every 32 draws ("RSX Early Submit Draws") so the GPU works while the RSX thread records, "esidle" only while the RSX
+    # Offloader is idle (the RSX thread never queues behind the blocking submit), and "rtkeep" keeps the bound depth target that the
+    # game's commits wrote back to itself (texture_cache.h's same-start-address rule): readbacks 30,600 -> 1 a run. The owner's PS5
+    # Pro, 4K (300%), the goptimize spot 1_1 (frame profiler on, 2 runs or more each, ps5.yml Large Heap on in every arm): 46.8 fps with
+    # ToD's words -> 47.95 (+ vring thash fphint tstream fmulti) -> 54.95 (+ esubmit esidle) -> 59.7, locked 60 (+ rtkeep). The owner
+    # checked the picture of each in play. Per game: esubmit/esidle cost ToD 59.6 -> 55.1 fps; rtkeep is for a game whose bound target
+    # is read back at its own commit. 2026-11-20 evening (the owner: "these are our defaults for these two games"; branch
+    # ps5sx3-acit-fix 31ee6eae0): "aaflat" binds the dust's 4x square AA target as its 2x2 sample grid with one sample (the PS3
+    # memory layout), so the dust and the scene are one surface: in a box explosion copies 240 -> 17 Mpx a frame, slow frames 40 -> 5.
+    # "pitchkeep" fixes the white smoke boxes over fires (upstream #11205: VK convert_pitch is a TODO, so Read Color Buffers reloads
+    # white guest memory): a surface rebound with another pitch gets the other view's bytes in the PS3 layout, one draw, each side at
+    # its own resolution scale. Native 4K with Lossless: save 1_4 (fires) 54.9 with pitchkeep's first version -> 59.9 game fps, save
+    # 1_6 53.8 -> 59.8 with Minimum Scalable Dimension 360; the owner checked the picture. The game's file keeps 100% (upstream
+    # #19466) and gets Minimum Scalable Dimension 360 (game_configs), which needs both words: without them it cuts the box
+    # explosions' dust cloud and draws lines over the smoke. Base PS5: untested.
+    # PS5SX3 TB23 (AI-assisted; the owner picked "ACiT base-PS5 memory", 2026-11-21): + "rtcap" (R&C Into the Nexus's word, below):
+    # at each frame end the surface cache is held to its budget (unused render targets dropped), where it otherwise shrinks only when
+    # less than 1 GB of direct memory is free. The testers' base-PS5 reports (TB21/TB22, 16 sessions on 7 consoles): two stopped on
+    # "Out of video memory" with render targets at 3.5 GB (300 %) and 2.5-3.0 GB (200 %); the allocation that failed was one block
+    # of 320-900 MiB, larger than the largest free one (220-490 MiB). rtcap keeps the targets from growing past the budget; a
+    # big block on fragmented memory it cannot help (Emu/RSX/VK/vkutils/data_heap.cpp now logs each ring's growth to tell which).
+    BCUS98124:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C A Crack in Time (BCES00511, the EU disc): the same steps (above).
+    BCES00511:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C A Crack in Time (BCES00748, the EU disc, a later print): the same steps (above).
+    BCES00748:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C A Crack in Time (NPEA00453, the EU download): the same steps (above).
+    NPEA00453:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C A Crack in Time (NPUA80966, the US download): the same steps (above).
+    NPUA80966:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # PS5SX3 TB22 (AI-assisted, the owner 2026-11-20: "no need to bench more, just tell main chat that those are our defaults now for
+    # this game"): Ratchet & Clank Future: Quest for Booty (NPUA80145, the US download; every release below), Tools of Destruction's
+    # engine: exactly ToD's steps (above). The owner's PS5 Pro, 4K (300%) with Lossless frame generation, the heavy spot of their save:
+    # 58.0 and 59.0 fps with the launcher's settings (two runs) -> 59.8 with these (one run; Lossless holds it at 59.9), RSX busy
+    # 0.88-0.91 -> 0.53 of a frame (the headroom); the owner played it and called it perfect. The other releases (BCES00301, BCAS20052, NPEA00088, NPEA00106, NPJA00033: one executable for the five)
+    # and the base PS5 are untested.
+    NPUA80145:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Quest for Booty (BCES00301): the same steps (above).
+    BCES00301:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Quest for Booty (BCAS20052): the same steps (above).
+    BCAS20052:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Quest for Booty (NPEA00088): the same steps (above).
+    NPEA00088:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Quest for Booty (NPEA00106): the same steps (above).
+    NPEA00106:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Quest for Booty (NPJA00033): the same steps (above).
+    NPJA00033:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti"
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # PS5SX3 TB23 (AI-assisted; the R&C chat's goptimize bench and handover, 2026-11-21): Ratchet & Clank: Into the Nexus (BCES01908,
+    # the EU disc, 01.01; every release below), A Crack in Time's engine: its words + "rtcap" (RSX Fast Paths bit 27: at each frame end
+    # the surface cache is held to its budget, the least recently used unbound render targets dropped; without it the targets climbed
+    # to 5.5-6.5 GB and frame generation turned off for want of video memory). The owner's PS5 Pro, 4K + Lossless, the box-smash save:
+    # the smash second 47-49 fps, the rest of the spot 59.8-60; one session dropped 636 targets (4,151 MiB) at 18,797 frame ends over
+    # the budget, no picture problem seen. Early Submit Draws 16 or 64 were no better than 32. Minimum Scalable Dimension 360
+    # (game_configs) as in A Crack in Time, with Core Accurate SPU Reservations false + SPU Block Size Mega (the smash second
+    # 45 -> 47-49; the owner played it with both, 2026-11-21). + "zrkeep" (RSX Fast Paths bit 28): a read-only depth read (the
+    # box-smash dust) keeps the render pass after a depth write: render-pass ends a smash frame 282-295 -> 141, the smash second
+    # 47.3/47.8 -> 52.8/51.7 fps, the owner: "picture looks fine in nexus". Frame generation is left to the person, as for the
+    # other R&C games (measured with Lossless, which the clean-licence build of 2026-12-04 no longer has: FSR 3). The other releases
+    # and the base PS5 are untested.
+    BCES01908:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap zrkeep"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Into the Nexus (BCES01949, the EU disc, another print): the same steps (above).
+    BCES01949:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap zrkeep"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Into the Nexus (BCUS99245, the US disc): the same steps (above).
+    BCUS99245:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap zrkeep"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Into the Nexus (NPEA00457, the EU download): the same steps (above).
+    NPEA00457:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap zrkeep"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff
+    # R&C Into the Nexus (NPUA80908, the US download): the same steps (above).
+    NPUA80908:
+      - After Seconds: 0
+        Set:
+          PS5:
+            RSX Fast Paths: "fifo dynstate views indices vcache prefetch ibind vkeep chain decode vring thash fphint tstream fmulti esubmit esidle rtkeep aaflat pitchkeep rtcap zrkeep"
+            RSX Early Submit Draws: 32
+            Fast Clock: true
+      - After Seconds: 45
+        Set:
+          PS5:
+            Thread CPUs:
+              "rsx::thread": 0x400
+              "RSX Offloader": 0x100
+              "main_thread": 0x1000
+              "Worker": 0x1fff
+            Other Threads CPUs: 0xff

@@ -79,7 +79,9 @@ namespace vk
 			auto& queue = found->second;
 			for (const auto& e : queue)
 			{
-				if (e->attachments[0]->info.image == attachment)
+				// PS5SX3: framebuffers without attachments (framebufferless draws, upstream PR #19775) share these buckets when their
+				// size matches, e.g. 1280x720 at 300% and a 3840x2160 swapchain: attachments[0] would read past an empty vector.
+				if (!e->attachments.empty() && e->attachments[0]->info.image == attachment)
 				{
 					return e.get();
 				}

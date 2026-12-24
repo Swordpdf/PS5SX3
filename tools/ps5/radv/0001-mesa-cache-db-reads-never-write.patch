@@ -1,0 +1,62 @@
+--- a/src/util/mesa_cache_db.c
++++ b/src/util/mesa_cache_db.c
+@@ -157,6 +157,38 @@
+    simple_mtx_unlock(&db->flock_mtx);
+ }
+ 
++/* PS5SX3 (TB7): a reader of an owned database (the RSX thread, a compile thread) waits at most 20 ms for the lock, which a write of a
++ * new entry, a compaction or the close holds while it does file I/O; after that the entry counts as missing and the caller compiles
++ * the shader. On the PS5 such a write, when the file system did not finish it, held the RSX thread here for 8 s and more (PS5SX3 TB5
++ * and TB6 hang reports). simple_mtx has no trylock: this is its fast path (the futex word from 0 to 1) or the mutex's own. */
++static bool
++mesa_db_trylock_mtx(simple_mtx_t *mtx)
++{
++#if UTIL_FUTEX_SUPPORTED
++   return p_atomic_cmpxchg(&mtx->val, 0, 1) == 0;
++#else
++   _simple_mtx_init_with_once(mtx);
++   return mtx_trylock(&mtx->mtx) == thrd_success;
++#endif
++}
++
++static bool
++mesa_db_lock_for_read(struct mesa_cache_db *db)
++{
++   if (!db->owned)
++      return mesa_db_lock(db);
++
++   const int64_t give_up = os_time_get_nano() + 20 * 1000 * 1000;
++
++   while (!mesa_db_trylock_mtx(&db->flock_mtx)) {
++      if (os_time_get_nano() >= give_up)
++         return false;
++      os_time_sleep(50);
++   }
++
++   return true;
++}
++
+ static uint64_t to_mesa_cache_db_hash(const uint8_t *cache_key_160bit)
+ {
+    uint64_t hash = 0;
+@@ -904,7 +936,7 @@
+    struct mesa_index_db_hash_entry *hash_entry;
+    void *data = NULL;
+ 
+-   if (!mesa_db_lock(db))
++   if (!mesa_db_lock_for_read(db))
+       return NULL;
+ 
+    if (!db->alive)
+@@ -942,8 +974,9 @@
+          hash_entry->time_dirty = true;
+          db->dirty_times++;
+       }
+-      if (db->dirty_times >= 256 && !mesa_db_write_times(db))
+-         goto fail_fatal;
++      /* PS5SX3 (TB7): no longer written from here every 256 hits (256 seeks, reads and writes of the index file under the lock, on
++       * the thread that reads: the RSX thread at times): the times reach the index file before a compaction (mesa_db_compact
++       * writes them first, as it sorts by them) and when the database closes. */
+    } else {
+       if (!mesa_db_seek(db->index.file, hash_entry->index_db_file_offset) ||
+           !mesa_db_read(db->index.file, &index_entry) ||

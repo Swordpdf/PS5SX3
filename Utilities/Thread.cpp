@@ -45,6 +45,12 @@ DYNAMIC_IMPORT_RENAME("Kernel32.dll", SetThreadDescriptionImport, "SetThreadDesc
 #include <pthread_np.h>
 #define cpu_set_t cpuset_t
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/threading/ps5_thread.h"
+#include "ps5/memory/vm_ps5.h"
+#include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_frameprof.h"
+#endif
 #include <errno.h>
 #include <signal.h>
 #ifndef __OpenBSD__
@@ -1548,9 +1554,28 @@ namespace rsx
 	extern std::function<bool(u32 addr, bool is_writing)> g_access_violation_handler;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the console protects memory in units of 16 KiB, RPCS3's RSX side in 4 KiB pages. ps5::mem::resolve_fault offers each 4 KiB page
+// next to a faulting one to this, so that the RSX side (texture cache, ZCULL) can let go of what it protected there.
+static bool ps5_release_neighbour(void*, u64 host_page, bool is_write)
+{
+	const u64 guest = host_page - reinterpret_cast<u64>(vm::g_base_addr);
+
+	if (guest > 0xffff'ffffull || !rsx::g_access_violation_handler || !vm::check_addr(static_cast<u32>(guest)))
+	{
+		return false;
+	}
+
+	return rsx::g_access_violation_handler(static_cast<u32>(guest), is_write);
+}
+#endif
+
 bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t* context) noexcept
 {
 	g_tls_fault_all++;
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::add(ps5::frameprof::event::guest_fault); // m57
+#endif
 
 	const auto cpu = get_current_cpu_thread();
 
@@ -1607,16 +1632,125 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: an access to guest memory that RPCS3's tables allow, that the RSX handlers did not claim, and that the console refused: another
+	// thread was changing the protection at that moment, or the 16 KiB the console protects holds a page the RSX side protected next to this one
+	// (see ps5::mem::resolve_fault in rpcs3/ps5/memory/vm_ps5.h). On other platforms the retry below passes; here the title's own code cannot be
+	// decoded or stepped over, so this has to make the access pass or the thread ends. It runs before the instruction is decoded.
+	if (!is_exec && addr < RAW_SPU_BASE_ADDR && vm::check_addr(addr, is_writing ? vm::page_writable : vm::page_readable))
+	{
+		bool state_changed = false;
+
+		if (cpu)
+		{
+			state_changed = vm::temporary_unlock(*cpu);
+		}
+
+		const auto outcome = ps5::mem::resolve_fault(reinterpret_cast<u64>(vm::g_base_addr) + addr, is_writing, ps5_release_neighbour, nullptr);
+
+		if (state_changed && (cpu->state += cpu_flag::temp, cpu->test_stopped()))
+		{
+			//
+		}
+
+		if (outcome == ps5::mem::fault_outcome::retry)
+		{
+			return true;
+		}
+	}
+#endif
+
 #if defined(ARCH_X64)
 	const u8* const code = reinterpret_cast<u8*>(RIP(context));
 
-	x64_op_t op;
-	x64_reg_t reg;
-	usz d_size;
-	usz i_size;
+#ifdef RPCS3_PLATFORM_PS5
+	// The title's own code is execute-only on the PS5: an access from it (the interpreters, HLE functions) cannot be
+	// decoded, and reading the instruction here would fault inside the handler. JIT code is readable. m48: so is not the console's
+	// libraries' code (libSceLibcInternal's memcpy, called by the RSX thread with a guest pointer, faulted, and decoding it killed the title).
+	//
+	// PS5SX3 TB7: the instruction is only needed for the RawSPU registers (0xE0000000 up). An SPU thread's access from RPCS3's own MFC code
+	// (process_mfc_cmd, do_putllc's deliberate write fault, do_dma_transfer) to guest memory that RPCS3's page table says is not there goes
+	// on, undecoded, to RPCS3's own handling below: the game's page fault notification if it asked for one, else the SPU branch, which on
+	// the PS5 waits up to 10 s for the emulation to stop and then maps a page there so that the thread can end. TB5 and TB6: Test Drive
+	// Unlimited 2, Atelier Rorona and OutRun Online Arcade unmap the memory their SPURS instance is in while they leave, the SPURS
+	// kernels' next GETLLAR or PUTLLC faulted there, and each kernel thread ended in a thread fault report: a "crash" report, and seconds
+	// more before the emulation stopped. Everything else here still ends the thread at once, as before.
+	//
+	// PS5SX3 TB12: the same for a PPU thread whose access falls in an area the game asked page fault notifications for
+	// (sys_mmapper_enable_page_fault_notification). Gran Turismo 6 reserves 0x60000000 that way and maps each 64 KiB page of its heap
+	// when its handler thread gets the fault event; cellSaveDataAutoLoad2 with a save present clears the game's buffer (setBuf->buf, at the
+	// start of a page not mapped yet) with memset from libSceLibcInternal, and that ended the thread here: the game crashed at once
+	// whenever it had save data. RPCS3's own handling below sends the event, waits for the game to map the page and retries the write,
+	// as it does for the JIT's accesses and on other platforms.
+	bool ps5_no_decode = false;
+
+	if (ps5::mem::is_unreadable_code(code))
+	{
+		const bool guest_unmapped = !is_exec && addr < RAW_SPU_BASE_ADDR && cpu && !vm::check_addr(addr, is_writing ? vm::page_writable : vm::page_readable);
+		const bool spu_guest_access = guest_unmapped && cpu->get_class() == thread_class::spu;
+		bool ppu_page_fault_area = false;
+
+		if (guest_unmapped && cpu->get_class() == thread_class::ppu)
+		{
+			// As RPCS3's own page fault handling below does before it looks the area up: vm::get takes the memory lock
+			vm::temporary_unlock(*cpu);
+
+			if (const auto mem = vm::get(vm::any, addr))
+			{
+				auto& pf_entries = g_fxo->get<page_fault_notification_entries>();
+				reader_lock lock(pf_entries.mutex);
+
+				for (const auto& entry : pf_entries.entries)
+				{
+					if (entry.start_addr == mem->addr)
+					{
+						ppu_page_fault_area = true;
+						break;
+					}
+				}
+			}
+		}
+
+		if (ppu_page_fault_area)
+		{
+			// Not an error: the game's own design (RPCS3's handling below logs "Page_fault ..." as a warning, as for the JIT's accesses)
+			sig_log.notice("Access violation at 0x%x (%s) by %s code at %p, in an area the game takes page fault notifications for: the game is told",
+				addr, is_writing ? "write" : "read", ps5::mem::is_title_code(code) ? "the title's own" : "a system library's", code);
+		}
+		else
+		{
+			sig_log.error("Access violation at 0x%x (%s) by %s code at %p: its instruction cannot be read on the PS5%s", addr, is_writing ? "write" : "read",
+				ps5::mem::is_title_code(code) ? "the title's own" : "a system library's", code,
+				spu_guest_access ? "; an SPU thread's access to memory the game does not have: RPCS3's own handling goes on (the thread waits up to 10 s for the emulation to stop)" : "");
+
+			if (!is_exec)
+			{
+				ps5::mem::log_fault_report(reinterpret_cast<u64>(vm::g_base_addr) + addr, is_writing);
+			}
+
+			if (!spu_guest_access)
+			{
+				return false;
+			}
+		}
+
+		ps5_no_decode = true;
+	}
+#endif
+
+	x64_op_t op = X64OP_NONE;
+	x64_reg_t reg = X64_NOT_SET;
+	usz d_size = 0;
+	usz i_size = 0;
 
 	// decode single x64 instruction that causes memory access
-	decode_x64_reg_op(code, op, reg, d_size, i_size);
+#ifdef RPCS3_PLATFORM_PS5
+	// Not when the code cannot be read (above): the access then is not to the RawSPU registers, and nothing below needs the instruction.
+	if (!ps5_no_decode)
+#endif
+	{
+		decode_x64_reg_op(code, op, reg, d_size, i_size);
+	}
 
 	auto report_opcode = [=]()
 	{
@@ -2035,6 +2169,24 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 			return true;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (after TB17.5): falloc fails on a page that is already there. Another thread that faulted on the same page may have mapped it
+		// between the checks above and falloc: then the page is there and this thread can go on. TB15.2 and TB17.3 OutRun Online Arcade,
+		// TB17 Test Drive Unlimited 2: the game frees the memory its SPURS instance is in while it leaves, all five SPURS kernels fault on
+		// the same address and wait in the SPU branch below for the emulation to stop, wake together, one of them maps the page, and the
+		// one whose falloc came second ended in a fatal line and a thread fault report (a "crash" report) at the very end of the exit.
+		if (vm::check_addr(addr, required_page_perms))
+		{
+			if (added_flag)
+			{
+				cpu->check_state();
+			}
+
+			g_tls_access_violation_recovered = addr;
+			return true;
+		}
+#endif
+
 		if (added_flag)
 		{
 			cpu->check_state();
@@ -2192,6 +2344,31 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 				vm_log.always()("[%s] Access violation %s location 0x%x (%s)", cpu->get_name(), is_writing ? "writing" : "reading", addr, (is_writing && vm::check_addr(addr)) ? "read-only memory" : "unmapped memory");
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB7: not a hold without end (cpu_flag::dbg_pause until the emulation stops), where TB6 ended the thread with a fatal
+			// error: a game that faults this way while it plays would freeze instead. The thread waits up to 10 s for the emulation to stop
+			// (a game that freed the memory its SPURS kernels poll is leaving: the graceful exit gives it about 6 s), then a page is mapped
+			// there so that the thread can end; otherwise it ends as before.
+			for (const u64 until = get_system_time() + 10'000'000; !cpu->is_stopped() && get_system_time() < until;)
+			{
+				thread_ctrl::wait_for(10'000);
+			}
+
+			if (!cpu->is_stopped())
+			{
+				vm_log.fatal("[%s] Access violation %s location 0x%x: the emulation did not stop within 10 s", cpu->get_name(), is_writing ? "writing" : "reading", addr);
+				return false;
+			}
+
+			if (hack_alloc())
+			{
+				return true;
+			}
+
+			// TB7 to TB17.5 said "did not stop within 10 s" here too: the OutRun and TDU2 exits above logged it 0.1 s after the stop.
+			vm_log.fatal("[%s] Access violation %s location 0x%x: the emulation stopped, but no page could be mapped there", cpu->get_name(), is_writing ? "writing" : "reading", addr);
+			return false;
+#else
 			// TODO:
 			// RawSPU: Send appropriate interrupt
 			// SPUThread: Send sys_spu exception event
@@ -2203,6 +2380,7 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 			}
 
 			return true;
+#endif
 		}
 		else
 		{
@@ -2616,6 +2794,12 @@ static void signal_handler(int /*sig*/, siginfo_t* info, void* uct) noexcept
 
 	append_thread_name(msg);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the registers, the stack and what the addresses in the registers are (rpcs3/ps5/logging/ps5_crash.cpp), before the fault
+	// is logged: a thread that dies here does not stop the emulator, and the report is what shows why.
+	ps5::log::report_thread_fault(info, uct);
+#endif
+
 #ifdef __APPLE__
 	thread_local bool s_tls_is_attempting_recovery = false;
 	thread_local bool s_tls_last_cause_is_executing = false;
@@ -2837,17 +3021,30 @@ void thread_base::initialize(void (*error_cb)())
 		}
 		else if (attempts > 1)
 		{
-			g_tls_wait_fail += attempts - 1;
+			// One for each pass of a wait after its first (the thread woke and still had to wait): "spur" in "SIG: Thread time".
+			// It was += attempts - 1, which this callback gets once a pass, so a wait of n passes counted n(n-1)/2: an SPU thread's
+			// timed reservation wait (100 us passes, the one-time wait callback) of 0.13 s counted ~85,000 (TB15.2's "1,000,000
+			// spurious wake-ups a second" in Midnight Club LA, against ~1,500 context switches a second).
+			g_tls_wait_fail++;
 		}
 
 		return true;
 	});
+
+#ifdef RPCS3_PLATFORM_PS5
+	// The program's own list of its threads (the console gives a title none): this thread is in it from here to finalize()
+	ps5::thread::note_started();
+#endif
 
 	set_name(thread_ctrl::get_name_cached());
 }
 
 void thread_base::set_name(std::string name)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::thread::note_name(name.c_str());
+#endif
+
 #ifdef _WIN32
 	if (SetThreadDescriptionImport)
 	{
@@ -2978,6 +3175,12 @@ u64 thread_base::finalize(thread_state result_state) noexcept
 
 thread_base::native_entry thread_base::finalize(u64 _self) noexcept
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// Out of the program's thread list before the thread ends (nobody may ask the clock of a thread that is gone); every way out
+	// of a thread_base thread passes here: the normal end, emergency_exit and silent_exit (which call it with umax)
+	ps5::thread::note_ending();
+#endif
+
 	g_tls_fault_all = 0;
 	g_tls_fault_rsx = 0;
 	g_tls_fault_spu = 0;
@@ -3830,7 +4033,10 @@ u64 thread_ctrl::get_affinity_mask(thread_class group)
 
 void thread_ctrl::set_native_priority(int priority)
 {
-#ifdef _WIN32
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the console numbers its priorities the other way round from POSIX; ps5_thread.h says which way applies.
+	ps5::thread::set_native_priority(priority);
+#elif defined(_WIN32)
 	HANDLE _this_thread = GetCurrentThread();
 	INT native_priority = THREAD_PRIORITY_NORMAL;
 
@@ -3900,6 +4106,12 @@ void thread_ctrl::set_thread_affinity_mask(u64 mask)
 	thread_affinity_policy_data_t policy = { static_cast<integer_t>(std::countr_zero(mask)) };
 	thread_port_t mach_thread = pthread_mach_thread_np(pthread_self());
 	thread_policy_set(mach_thread, THREAD_AFFINITY_POLICY, reinterpret_cast<thread_policy_t>(&policy), !mask ? 0 : 1);
+#elif defined(RPCS3_PLATFORM_PS5)
+	// The console refuses cpuset_t affinity calls (ERANGE); it takes a 64-bit mask.
+	if (!ps5::thread::set_affinity(!mask ? process_affinity_mask : mask))
+	{
+		sig_log.error("Failed to set thread affinity 0x%x.", mask);
+	}
 #elif !defined(ANDROID) && (defined(__linux__) || defined(__DragonFly__) || defined(__FreeBSD__))
 	if (!mask)
 	{
@@ -3947,6 +4159,14 @@ u64 thread_ctrl::get_thread_affinity_mask()
 			SetThreadAffinityMask(GetCurrentThread(), result);
 		}
 
+		return result;
+	}
+
+	sig_log.error("Failed to get thread affinity mask.");
+	return 0;
+#elif defined(RPCS3_PLATFORM_PS5)
+	if (const u64 result = ps5::thread::get_affinity())
+	{
 		return result;
 	}
 

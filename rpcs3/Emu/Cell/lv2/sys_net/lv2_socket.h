@@ -65,6 +65,7 @@ public:
 	std::unique_lock<shared_mutex> lock();
 
 	void set_lv2_id(u32 id);
+	s32 get_lv2_id() const { return lv2_id; } // (PS5SX3 TB23: the network thread asks np_dnshook by it)
 	bs_t<poll_t> get_events() const;
 	void set_poll_event(bs_t<poll_t> event);
 	void poll_queue(shared_ptr<ppu_thread> ppu, bs_t<poll_t> event, std::function<bool(bs_t<poll_t>)> poll_cb);
@@ -77,6 +78,10 @@ public:
 	lv2_ip_protocol get_protocol() const;
 	std::size_t get_queue_size() const;
 	socket_type get_socket() const;
+#ifdef RPCS3_PLATFORM_PS5
+	// The port of the last successful bind (0 when the socket was never bound); see sys_net_bnet_connect
+	u16 get_bound_port() const;
+#endif
 #ifdef _WIN32
 	bool is_connecting() const;
 	void set_connecting(bool is_connecting);

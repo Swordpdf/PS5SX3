@@ -1,0 +1,16 @@
+# Dante's Inferno (BLUS30405). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced. None of it is required.
+# PS5SX3 TB9, TB14.1 (2), TB15.2, TB16.3, TB17 (3): eight runs on BLUS30405 01.04 (4 consoles) ended the same way: all four
+# "ears_job_ps3CellSpursKernel" SPU threads (EA's EARS audio jobs) DMA PUT into guest addresses near zero within 20 ms of each other
+# ("Access violation writing location 0x0", then 0xe663, 0x107cc, 0x500d7: one 16 KiB block at 0, the rest small unaligned pieces at
+# base 0 + an offset), so the jobs were handed a NULL output pointer. Not a PS5 mapping limit: the guest pages are the null page and the
+# read-only text segment. Where the log reaches back, it is 1.7-1.8 s after the game closed and reopened its audio port at a level load
+# (5 of 15 such reopen cycles in those logs); the "Unlock FPS" patch is not it (TB9's run had no patch, at 30 fps). Upstream RPCS3 has no
+# report of it. The same EA engines on the PS5 hand their SPU jobs bad data in Need for Speed ProStreet and Undercover
+# (config_BLES00175.yml, config_BLES00450.yml), and these two settings got ProStreet past its first race. Not yet run with them for
+# this game: if a report shows the ears_job access violations again with them on, take them out again.
+Core:
+  # The PPU's writes of a job's data and the SPU's reads of it (DMA) as whole 128-byte lines, as on the PS3.
+  # TB17.2: Accurate SPU DMA taken out again: on TB17 NFS Undercover fell from 40-55 fps (TB16.x) to 20-28 fps with it (a tester:
+  # "20 fps and lagging like crazy"); it makes every SPU transfer a locked 128-byte one. Only the cheaper cache line stores stay.
+  Accurate Cache Line Stores: true

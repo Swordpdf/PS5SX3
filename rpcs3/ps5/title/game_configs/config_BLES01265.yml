@@ -1,0 +1,16 @@
+# Alice: Madness Returns (BLES01265). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
+# The game's RSX command stream waits (NV406E semaphore acquire) on GCM label 248 (0x60300F80) for value+1; without accurate RSX
+# reservation access the label can stay one short for good: "semaphore_acquire has timed out. semaphore_address=0x60300F80, expected N,
+# value N-1, 0 change(s) while waiting", then the FIFO runs empty, every PPU thread waits and no frame is flipped again.
+# Upstream RPCS3 #8499 (this game, this label): fixed by "Accurate RSX reservation access"; RPCS3's config database recommends it with
+# Write Color Buffers (game_configs_wiki), but those go when the game's "Recommended settings" switch is off.
+# Console reports, both Alice serials: the 0x60300F80 time-out shows up only with the two settings off (TB5 one console 2 sessions,
+# TB17 another console 3 hangs at 1-20 minutes, recommended settings off for the game; the same console ran it 6473 s on TB14 with them
+# on); not in any of the other Alice reports (TB3-TB17, all with them on: those show only the unrelated 0x60300FE0 time-out).
+# TB17.1: the reservation setting is required ("# required"): it stays when the recommended settings are off.
+Core:
+  Accurate RSX reservation access: true  # required
+Video:
+  # The config database's other setting for the game; not required (no report ties the hang to it alone).
+  Write Color Buffers: true

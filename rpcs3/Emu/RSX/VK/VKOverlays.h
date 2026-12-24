@@ -243,6 +243,20 @@ namespace vk
 			bool stereo_enabled, VkRenderPass render_pass);
 	};
 
+#ifdef RPCS3_PLATFORM_PS5
+	// 2026-11-20 "pitchkeep" v5 (VKRenderTargets.h ps5_pitch_inherit): a surface's bytes into another pitch's view of the same memory
+	struct ps5_pitch_remap_pass : public overlay_pass
+	{
+		s32 params[8] = {};
+
+		ps5_pitch_remap_pass();
+
+		std::vector<vk::glsl::program_input> get_fragment_inputs() override;
+
+		void update_uniforms(vk::command_buffer& cmd, vk::glsl::program* program) override;
+	};
+#endif
+
 	// TODO: Replace with a proper manager
 	extern std::unordered_map<u32, std::unique_ptr<vk::overlay_pass>> g_overlay_passes;
 

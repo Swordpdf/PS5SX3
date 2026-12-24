@@ -74,6 +74,349 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
 }
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5's per-program SPU float accuracy and the SPU profile's table of programs (rpcs3/ps5/platform/ps5_spu_prof.h).
+extern xfloat_accuracy ps5_spu_xfloat(u64 hash_start, u32 entry, xfloat_accuracy configured);
+extern void ps5_spu_compiled(u64 hash_start, u32 entry, u32 size, u32 xfloat);
+// m34: whether an insertion at a variable index is compiled as a compare and a blend (ps5.yml "SPU Insert Lowering"), and the count of them.
+extern bool ps5_spu_insert_select();
+extern void ps5_spu_insert_rewritten(u64 count);
+// m42: the LLVM function passes to run after RPCS3's own (ps5.yml "SPU Extra Passes"; empty: none), and the count of functions they ran on.
+extern const std::string& ps5_spu_extra_passes();
+extern void ps5_spu_extra_passes_ran(u64 functions);
+// m42: whether a quadword load, insertion and store back becomes the element's own store (ps5.yml "SPU Narrow Stores"), and the count.
+extern bool ps5_spu_narrow_stores();
+extern void ps5_spu_narrowed(u64 count);
+// m42: the IR of each compiled program, when boot.txt's "spu-compile" asks for it (ir=<file>); nothing otherwise.
+extern void ps5_spu_ir_dump(const std::string& text);
+// m35: whether returns in Safe mode go straight back into the program at the return address (ps5.yml "SPU Fast Returns").
+extern bool ps5_spu_fast_returns();
+// m36: whether programs with Approximate or Inaccurate floats count the infinities and NaNs their float instructions make (ps5.yml
+// "SPU Float Check"), and the counter of one instruction.
+extern bool ps5_spu_float_check();
+extern u64* ps5_spu_float_slot(u64 hash_start, u32 entry, u32 pos, const char* op);
+
+namespace
+{
+	// RPCS3-PS5 (m34): an insertelement into a 128-bit integer vector at a variable index (the SPU's CBD/CHD/CWD/CDD masks, SHUFB with
+	// such a mask, byte and word stores into a quadword) becomes select(splat(index) == <0, 1, ..., n-1>, splat(element), vector).
+	// Without AVX-512, LLVM's x86 backend lowers the insertelement through the stack: the vector is stored, the element is stored at the
+	// index's offset, and the vector is loaded back, which a narrow store followed by a wide load turns into a store-forwarding stall
+	// (about 12 cycles on Zen 2). The host profile of GTA IV's busiest SPU programs had 28% of their samples at those reloads. A compare
+	// and a blend stay in registers. Floating-point vectors are left alone: LLVM already selects for them.
+	u64 ps5_rewrite_dynamic_inserts(llvm::Function& f)
+	{
+		std::vector<llvm::InsertElementInst*> found;
+
+		for (auto& bb : f)
+		{
+			for (auto& inst : bb)
+			{
+				if (auto ie = llvm::dyn_cast<llvm::InsertElementInst>(&inst); ie && !llvm::isa<llvm::Constant>(ie->getOperand(2)))
+				{
+					found.push_back(ie);
+				}
+			}
+		}
+
+		u64 count = 0;
+
+		for (llvm::InsertElementInst* ie : found)
+		{
+			const auto vt = llvm::dyn_cast<llvm::FixedVectorType>(ie->getType());
+
+			if (!vt || !vt->getElementType()->isIntegerTy())
+			{
+				continue;
+			}
+
+			const auto et = llvm::cast<llvm::IntegerType>(vt->getElementType());
+			const u32 bits = et->getBitWidth();
+			const u32 n = vt->getNumElements();
+
+			if ((bits != 8 && bits != 16 && bits != 32 && bits != 64) || n * bits != 128)
+			{
+				continue;
+			}
+
+			llvm::IRBuilder<> ir(ie);
+			std::vector<llvm::Constant*> lanes;
+
+			for (u32 k = 0; k < n; k++)
+			{
+				lanes.push_back(llvm::ConstantInt::get(et, k));
+			}
+
+			// An index beyond the vector makes the insertelement poison; the truncated index may then pick a lane, which is as good.
+			llvm::Value* const index = ir.CreateVectorSplat(n, ir.CreateZExtOrTrunc(ie->getOperand(2), et));
+			llvm::Value* const mask = ir.CreateICmpEQ(index, llvm::ConstantVector::get(lanes));
+			llvm::Value* const value = ir.CreateVectorSplat(n, ie->getOperand(1));
+			llvm::Value* const result = ir.CreateSelect(mask, value, ie->getOperand(0));
+			ie->replaceAllUsesWith(result);
+			ie->eraseFromParent();
+			count++;
+		}
+
+		return count;
+	}
+
+	// RPCS3-PS5 (m42): ps5.yml "SPU Narrow Stores". An SPU program stores a byte, halfword, word or doubleword with four instructions: it
+	// loads the quadword (LQD), makes an insertion mask (CBD/CHD/CWD/CDD), inserts the value (SHUFB) and stores the quadword back (STQD).
+	// RPCS3 compiles that literally: a 16-byte load and byte swap, the insertion (m34's compare and blend, or LLVM's trip through the stack),
+	// a byte swap and a 16-byte store. In a loop that stores to consecutive addresses (GTA IV's byte copies), each iteration's load waits
+	// for the store before it to forward, so the loop runs at the speed of that chain. When nothing between the load and the store (in
+	// the same block) can write memory, the store changes only the element, so it can be just that element's store: the value byte
+	// swapped (the local storage is big-endian) at the quadword's address plus (n - 1 - index) * size (the registers' lanes are in reverse
+	// order). Several insertions into the one quadword become several narrow stores, in order. The load stays only if something else
+	// uses it.
+	bool ps5_is_reverse16(llvm::Value* v, llvm::Value*& source)
+	{
+		const auto sv = llvm::dyn_cast<llvm::ShuffleVectorInst>(v);
+
+		if (!sv || sv->getType() != llvm::FixedVectorType::get(llvm::Type::getInt8Ty(v->getContext()), 16) ||
+			sv->getOperand(0)->getType() != sv->getType())
+		{
+			return false;
+		}
+
+		const llvm::ArrayRef<int> mask = sv->getShuffleMask();
+
+		for (int i = 0; i < 16; i++)
+		{
+			if (mask[i] != 15 - i)
+			{
+				return false;
+			}
+		}
+
+		source = sv->getOperand(0);
+		return true;
+	}
+
+	llvm::Value* ps5_peel_bitcasts(llvm::Value* v)
+	{
+		while (const auto bc = llvm::dyn_cast<llvm::BitCastInst>(v))
+		{
+			v = bc->getOperand(0);
+		}
+
+		return v;
+	}
+
+	u64 ps5_narrow_ls_stores(llvm::Function& f)
+	{
+		std::vector<llvm::StoreInst*> stores;
+
+		for (auto& bb : f)
+		{
+			for (auto& inst : bb)
+			{
+				if (const auto st = llvm::dyn_cast<llvm::StoreInst>(&inst); st && st->isSimple())
+				{
+					stores.push_back(st);
+				}
+			}
+		}
+
+		u64 count = 0;
+
+		for (llvm::StoreInst* st : stores)
+		{
+			llvm::Value* inner = nullptr;
+
+			if (!ps5_is_reverse16(st->getValueOperand(), inner))
+			{
+				continue;
+			}
+
+			// The insertions, outermost first, down to the byte swap of a load from the same address.
+			std::vector<llvm::InsertElementInst*> inserts;
+			llvm::Value* v = ps5_peel_bitcasts(inner);
+
+			while (const auto ie = llvm::dyn_cast<llvm::InsertElementInst>(v))
+			{
+				inserts.push_back(ie);
+				v = ps5_peel_bitcasts(ie->getOperand(0));
+
+				if (inserts.size() > 4)
+				{
+					break;
+				}
+			}
+
+			llvm::Value* loaded = nullptr;
+
+			if (inserts.empty() || inserts.size() > 4 || !ps5_is_reverse16(v, loaded))
+			{
+				continue;
+			}
+
+			const auto ld = llvm::dyn_cast<llvm::LoadInst>(loaded);
+
+			if (!ld || !ld->isSimple() || ld->getPointerOperand() != st->getPointerOperand() || ld->getParent() != st->getParent())
+			{
+				continue;
+			}
+
+			// The load comes first, and nothing between it and the store writes memory.
+			bool clean = true;
+			bool reached = false;
+
+			for (auto it = ld->getIterator(); it != st->getParent()->end(); ++it)
+			{
+				if (&*it == st)
+				{
+					reached = true;
+					break;
+				}
+
+				if (&*it != ld && it->mayWriteToMemory())
+				{
+					clean = false;
+					break;
+				}
+			}
+
+			if (!clean || !reached)
+			{
+				continue;
+			}
+
+			// Every insertion is into a 128-bit vector of 8, 16, 32 or 64-bit integers or floats.
+			bool fits = true;
+
+			for (llvm::InsertElementInst* ie : inserts)
+			{
+				const auto vt = llvm::dyn_cast<llvm::FixedVectorType>(ie->getType());
+				const u32 bits = vt ? vt->getElementType()->getPrimitiveSizeInBits().getFixedValue() : 0;
+
+				if (!vt || (bits != 8 && bits != 16 && bits != 32 && bits != 64) || bits * vt->getNumElements() != 128)
+				{
+					fits = false;
+				}
+			}
+
+			if (!fits)
+			{
+				continue;
+			}
+
+			llvm::IRBuilder<> ir(st);
+			llvm::Value* const base = st->getPointerOperand();
+
+			// The innermost insertion is the oldest: store in that order, so that a later insertion into the same lane wins.
+			for (auto it = inserts.rbegin(); it != inserts.rend(); ++it)
+			{
+				llvm::InsertElementInst* ie = *it;
+				const auto vt = llvm::cast<llvm::FixedVectorType>(ie->getType());
+				const u32 n = vt->getNumElements();
+				const u32 bits = 128 / n;
+				const auto it_type = llvm::IntegerType::get(st->getContext(), bits);
+
+				llvm::Value* index = ir.CreateZExtOrTrunc(ie->getOperand(2), ir.getInt64Ty());
+				index = ir.CreateAnd(index, ir.getInt64(n - 1));
+				llvm::Value* const offset = ir.CreateMul(ir.CreateSub(ir.getInt64(n - 1), index), ir.getInt64(bits / 8));
+				llvm::Value* const ptr = ir.CreateGEP(ir.getInt8Ty(), base, offset);
+
+				llvm::Value* value = ie->getOperand(1);
+
+				if (value->getType() != it_type)
+				{
+					value = ir.CreateBitCast(value, it_type);
+				}
+
+				if (bits > 8)
+				{
+					value = ir.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, value);
+				}
+
+				llvm::StoreInst* const narrow = ir.CreateAlignedStore(value, ptr, llvm::Align(bits / 8));
+				narrow->copyMetadata(*st);
+			}
+
+			st->eraseFromParent();
+			count++;
+		}
+
+		return count;
+	}
+
+	// RPCS3-PS5 (m42): ps5.yml "SPU Extra Passes", LLVM function passes in LLVM's textual pipeline syntax ("instcombine,vector-combine"),
+	// run on every function of the program after RPCS3's five (EarlyCSE, SimplifyCFG, DSE, LICM, ADCE) and before m34's rewrite. RPCS3's
+	// pass builder has no target machine, so its passes cost with LLVM's generic model; this one gets the JIT's (znver2 on the console),
+	// which the passes that weigh costs (VectorCombine, InstCombine's shuffle folds) need. Returns the functions it ran on, 0 when the
+	// pipeline does not parse (said once in the log).
+	u64 ps5_run_extra_passes(llvm::Module& module, const std::string& pipeline, llvm::TargetMachine* tm)
+	{
+		llvm::LoopAnalysisManager lam;
+		llvm::FunctionAnalysisManager fam;
+		llvm::CGSCCAnalysisManager cgam;
+		llvm::ModuleAnalysisManager mam;
+		llvm::PassBuilder pb(tm);
+		pb.registerModuleAnalyses(mam);
+		pb.registerCGSCCAnalyses(cgam);
+		pb.registerFunctionAnalyses(fam);
+		pb.registerLoopAnalyses(lam);
+		pb.crossRegisterProxies(lam, fam, cgam, mam);
+
+		llvm::FunctionPassManager fpm;
+
+		// InstCombine checks that one run of it reached a fixed point and stops the process with a fatal error when it did not (it did
+		// not on GTA IV's sixth program): a plain "instcombine" becomes "instcombine<no-verify-fixpoint>" ("aggressive-instcombine" is
+		// another pass and stays).
+		std::string text;
+
+		for (usz at = 0; at < pipeline.size();)
+		{
+			const usz found = pipeline.find("instcombine", at);
+
+			if (found == umax)
+			{
+				text += pipeline.substr(at);
+				break;
+			}
+
+			const usz end = found + 11;
+			const bool word_start = found == 0 || pipeline[found - 1] == ',' || pipeline[found - 1] == '(' || pipeline[found - 1] == ' ';
+			text += pipeline.substr(at, end - at);
+
+			if (word_start && (end == pipeline.size() || pipeline[end] != '<'))
+			{
+				text += "<no-verify-fixpoint>";
+			}
+
+			at = end;
+		}
+
+		if (llvm::Error error = pb.parsePassPipeline(fpm, text))
+		{
+			static atomic_t<bool> s_said{false};
+			const std::string why = llvm::toString(std::move(error));
+
+			if (!s_said.exchange(true))
+			{
+				spu_log.error("PS5: ps5.yml \"SPU Extra Passes\" '%s' (as LLVM got it: '%s') is not a pipeline of function passes LLVM knows (%s); none run", pipeline, text, why);
+			}
+
+			return 0;
+		}
+
+		u64 count = 0;
+
+		for (auto& f : module)
+		{
+			if (!f.isDeclaration())
+			{
+				fpm.run(f, fam);
+				count++;
+			}
+		}
+
+		return count;
+	}
+}
+#endif
+
 class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 {
 	// JIT Instance
@@ -88,11 +431,20 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 	// Current function chunk entry point
 	u32 m_entry = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// m36: the type of the instruction being compiled (set before its function runs)
+	spu_itype::type m_ps5_itype{};
+#endif
+
 	// Main entry point offset
 	u32 m_base = 0;
 
 	// Module name
 	std::string m_hash;
+
+	// The SPU XFloat Accuracy of the function being compiled: the configuration's, or on the PS5 the program's own (ps5.yml "SPU Approximate
+	// Programs" and "SPU Accurate Programs", rpcs3/ps5/platform/ps5_spu_prof.h)
+	xfloat_accuracy m_xfloat = g_cfg.core.spu_xfloat_accuracy;
 
 	// Patchpoint unique id
 	u32 m_pp_id = 0;
@@ -972,6 +1324,65 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// m36 (ps5.yml "SPU Float Check"): in a program compiled with Approximate or Inaccurate floats, the result of a float instruction
+	// counts in a counter of its own when a lane holds an infinity or a NaN. The real SPU has neither (its single-precision floats
+	// saturate and read every bit pattern as a number), so such a value is where the host's floats and the SPU's part: in GTA IV the
+	// suspect behind vertices that spike off for a frame. A diagnostic: it changes the compiled code (a test and a branch per float
+	// instruction), and is off by default.
+	void ps5_check_float(llvm::Value* value, const char* forced_name = nullptr)
+	{
+		if (m_interp_magn || m_xfloat == xfloat_accuracy::accurate || !value || value->getType() != get_type<f32[4]>() || !ps5_spu_float_check())
+		{
+			return;
+		}
+
+		if (m_block && m_block->block_wide_reg_store_elimination)
+		{
+			// Not inside RPCS3's single-block reduced loops (their compile keeps the block's code in one piece)
+			return;
+		}
+
+		const char* name = forced_name;
+
+		switch (forced_name ? spu_itype::UNK : m_ps5_itype)
+		{
+		case spu_itype::UNK: if (forced_name) break; return;
+		case spu_itype::FA: name = "fa"; break;
+		case spu_itype::FS: name = "fs"; break;
+		case spu_itype::FM: name = "fm"; break;
+		case spu_itype::FMA: name = "fma"; break;
+		case spu_itype::FNMS: name = "fnms"; break;
+		case spu_itype::FMS: name = "fms"; break;
+		case spu_itype::FI: name = "fi"; break;
+		case spu_itype::FREST: name = "frest"; break;
+		case spu_itype::FRSQEST: name = "frsqest"; break;
+		case spu_itype::FRDS: name = "frds"; break;
+		default: return;
+		}
+
+		u64* const slot = ps5_spu_float_slot(m_hash_start, m_base, m_pos, name);
+
+		if (!slot)
+		{
+			return;
+		}
+
+		// |x| == +inf, unordered: an infinity or a NaN in a lane
+		const auto absv = m_ir->CreateUnaryIntrinsic(llvm::Intrinsic::fabs, value);
+		const auto bad = m_ir->CreateFCmpUEQ(absv, llvm::ConstantFP::getInfinity(get_type<f32[4]>()));
+		const auto any = m_ir->CreateOrReduce(bad);
+		const auto count = llvm::BasicBlock::Create(m_context, "", m_function);
+		const auto next = llvm::BasicBlock::Create(m_context, "", m_function);
+		m_ir->CreateCondBr(any, count, next, m_md_unlikely);
+		m_ir->SetInsertPoint(count);
+		const auto ptr = m_ir->CreateIntToPtr(m_ir->getInt64(reinterpret_cast<u64>(slot)), m_ir->getPtrTy());
+		m_ir->CreateStore(m_ir->CreateAdd(m_ir->CreateLoad(get_type<u64>(), ptr), m_ir->getInt64(1)), ptr);
+		m_ir->CreateBr(next);
+		m_ir->SetInsertPoint(next);
+	}
+#endif
+
 	void set_reg_fixed(u32 index, llvm::Value* value, bool fixup = true)
 	{
 		llvm::StoreInst* dummy{};
@@ -1046,6 +1457,10 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 	{
 		// Process expression
 		const auto value = expr.eval(m_ir);
+
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_check_float(value);
+#endif
 
 		// Test for special case
 		const bool is_xfloat = value->getType() == get_type<f64[4]>();
@@ -1719,6 +2134,12 @@ public:
 			m_hash_start = hash_start;
 		}
 
+		m_xfloat = g_cfg.core.spu_xfloat_accuracy;
+#ifdef RPCS3_PLATFORM_PS5
+		m_xfloat = ps5_spu_xfloat(m_hash_start, func.entry_point, m_xfloat);
+		ps5_spu_compiled(m_hash_start, func.entry_point, ::size32(func.data) * 4, static_cast<u32>(m_xfloat));
+#endif
+
 #ifdef ARCH_ARM64
 		m_use_tbl2 = !g_spu_llvm_compile_context || g_spu_llvm_compile_context->use_tbl2;
 
@@ -1785,6 +2206,9 @@ public:
 
 		// Add entry function (contains only state/code check)
 		const auto main_func = llvm::cast<llvm::Function>(m_module->getOrInsertFunction(m_hash, get_ftype<void, u8*, u8*, u64>()).getCallee());
+#ifdef RPCS3_PLATFORM_PS5
+		llvm::Function* ps5_entry_chunk_fn = nullptr;
+#endif
 		const auto main_arg2 = main_func->getArg(2);
 		main_func->setCallingConv(CallingConv::GHC);
 		set_function(main_func);
@@ -2471,6 +2895,10 @@ public:
 
 		// Call the entry function chunk
 		const auto entry_chunk = add_function(m_pos);
+#ifdef RPCS3_PLATFORM_PS5
+		// m35: its address goes to the program's item (fast returns enter it directly)
+		ps5_entry_chunk_fn = entry_chunk->chunk;
+#endif
 		const auto entry_call = m_ir->CreateCall(entry_chunk->chunk, {m_thread, m_lsptr, m_base_pc});
 		entry_call->setCallingConv(entry_chunk->chunk->getCallingConv());
 
@@ -2623,7 +3051,7 @@ public:
 						if (src > 0x40000)
 						{
 							// Use the xfloat hint to create 256-bit (4x double) PHI
-							llvm::Type* type = g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate && bb.reg_maybe_xf.test_unsafe(i) ? get_type<f64[4]>() : get_reg_type(i);
+							llvm::Type* type = m_xfloat == xfloat_accuracy::accurate && bb.reg_maybe_xf.test_unsafe(i) ? get_type<f64[4]>() : get_reg_type(i);
 
 							const auto _phi = m_ir->CreatePHI(type, ::size32(bb.preds), fmt::format("phi0x%05x_r%u", baddr, i));
 							m_block->phi[i] = _phi;
@@ -3034,7 +3462,7 @@ public:
 				{
 					for (u32 i = 0; i < s_reg_max; i++)
 					{
-						llvm::Type* type = g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate && bb.reg_maybe_xf.test_unsafe(i) ? get_type<f64[4]>() : get_reg_type(i);
+						llvm::Type* type = m_xfloat == xfloat_accuracy::accurate && bb.reg_maybe_xf.test_unsafe(i) ? get_type<f64[4]>() : get_reg_type(i);
 
 						if (i < m_reduced_loop_info->loop_dicts.size() && (m_reduced_loop_info->loop_dicts.test(i) || m_reduced_loop_info->loop_writes.test(i)))
 						{
@@ -3234,6 +3662,9 @@ public:
 					}
 
 					// Execute recompiler function (TODO)
+#ifdef RPCS3_PLATFORM_PS5
+					m_ps5_itype = g_spu_itype.decode(op);
+#endif
 					(this->*decode(op))({op});
 
 					if (reg_rt < 128 && itype & spu_itype::pure && reg_rt != reg_access[0] && reg_rt != reg_access[1] && reg_rt != reg_access[2])
@@ -3295,6 +3726,9 @@ public:
 					}
 
 					// Execute recompiler function (TODO)
+#ifdef RPCS3_PLATFORM_PS5
+					m_ps5_itype = g_spu_itype.decode(op);
+#endif
 					(this->*decode(op))({op});
 				}
 
@@ -3875,6 +4309,43 @@ public:
 			fpm.run(*f, fam);
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// m42: the element stores (ps5.yml "SPU Narrow Stores"), on RPCS3's insertelements before the passes below change their shape.
+		if (ps5_spu_narrow_stores())
+		{
+			u64 narrowed = 0;
+
+			for (auto& f : *m_module)
+			{
+				if (!f.isDeclaration())
+				{
+					narrowed += ps5_narrow_ls_stores(f);
+				}
+			}
+
+			ps5_spu_narrowed(narrowed);
+		}
+
+		// m42: more of LLVM's function passes (ps5.yml "SPU Extra Passes"), before m34's rewrite so that it sees what they leave.
+		if (const std::string& extra = ps5_spu_extra_passes(); !extra.empty())
+		{
+			ps5_spu_extra_passes_ran(ps5_run_extra_passes(*m_module, extra, m_jit.get_engine().getTargetMachine()));
+		}
+
+		// m34: after the optimisations, so that RPCS3's own patterns (SHUFB's match of an insertion mask) have seen the insertelements.
+		if (ps5_spu_insert_select())
+		{
+			u64 rewritten = 0;
+
+			for (auto& f : *m_module)
+			{
+				rewritten += ps5_rewrite_dynamic_inserts(f);
+			}
+
+			ps5_spu_insert_rewritten(rewritten);
+		}
+#endif
+
 		if (m_test_state->use_empty())
 		{
 			m_test_state->eraseFromParent();
@@ -3901,6 +4372,11 @@ public:
 		fmt::append(llvm_log, "LLVM IR at 0x%x:\n", func.entry_point);
 		out << *_module; // print IR
 		out << "\n\n";
+#ifdef RPCS3_PLATFORM_PS5
+		// m42: boot.txt "spu-compile ... ir=<file>" keeps the IR of each program it compiles (ps5_spu_compile.h)
+		out.flush();
+		ps5_spu_ir_dump(llvm_log);
+#endif
 
 		if (verifyModule(*_module, &out))
 		{
@@ -4000,6 +4476,14 @@ public:
 		// Register function pointer
 		const spu_function_t fn = reinterpret_cast<spu_function_t>(m_jit.get_engine().getPointerToFunction(main_func));
 
+#ifdef RPCS3_PLATFORM_PS5
+		// m35: the entry chunk (RuntimeDyld keeps the object's local symbols too), before the program can be found
+		if (ps5_entry_chunk_fn && ps5_entry_chunk_fn->getReturnType() == get_type<void>())
+		{
+			add_loc->entry_chunk = reinterpret_cast<spu_function_t>(m_jit.get_engine().getPointerToFunction(ps5_entry_chunk_fn));
+		}
+#endif
+
 		// Install unconditionally, possibly replacing existing one from spu_fast
 		add_loc->compiled = fn;
 
@@ -4082,6 +4566,8 @@ public:
 	spu_function_t compile_interpreter()
 	{
 		using namespace llvm;
+
+		m_xfloat = g_cfg.core.spu_xfloat_accuracy;
 
 		m_engine->clearAllGlobalMappings();
 
@@ -8098,7 +8584,7 @@ public:
 
 	void FCGT(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) > get_vr<f64[4]>(op.rb))));
 			return;
@@ -8194,7 +8680,7 @@ public:
 
 	void FCMGT(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) > fabs(get_vr<f64[4]>(op.rb)))));
 			return;
@@ -8240,7 +8726,7 @@ public:
 				return eval(sext<s32[4]>(mai > mbi));
 			}
 
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 				return eval(sext<s32[4]>(fcmp_uno(ma > mb) & (mai > mbi)));
 			}
@@ -8261,7 +8747,7 @@ public:
 
 	void FA(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, get_vr<f64[4]>(op.ra) + get_vr<f64[4]>(op.rb));
 			return;
@@ -8280,7 +8766,7 @@ public:
 
 	void FS(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, get_vr<f64[4]>(op.ra) - get_vr<f64[4]>(op.rb));
 			return;
@@ -8288,7 +8774,7 @@ public:
 
 		const auto fs = [&](value_t<f32[4]> a, value_t<f32[4]> b)
 		{
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 				const auto bc = clamp_smax(b, op.rb); // for #4478
 				return eval(a - bc);
@@ -8310,7 +8796,7 @@ public:
 
 	void FM(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, get_vr<f64[4]>(op.ra) * get_vr<f64[4]>(op.rb));
 			return;
@@ -8327,7 +8813,7 @@ public:
 			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(2))->getZExtValue() != 0;
 			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
 
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 				if (a.value == b.value || (a_notnan && b_notnan))
 				{
@@ -8369,7 +8855,7 @@ public:
 
 		// This causes issues in LBP 1(first platform on first temple level doesn't come down when grabbed)
 		// Presumably 1/x might result in Zero/NaN when a/x doesn't
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed)
+		if (m_xfloat == xfloat_accuracy::relaxed)
 		{
 			auto full_fm_accurate = [&](const auto& a, const auto& div)
 			{
@@ -8411,7 +8897,7 @@ public:
 
 	void FESD(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			const auto r = zshuffle(get_vr<f64[4]>(op.ra), 1, 3);
 			const auto d = bitcast<s64[2]>(r);
@@ -8441,7 +8927,7 @@ public:
 
 	void FRDS(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			const auto r = get_vr<f64[2]>(op.ra);
 			const auto d = bitcast<s64[2]>(r);
@@ -8472,7 +8958,7 @@ public:
 
 	void FCEQ(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, sext<s32[4]>(fcmp_ord(get_vr<f64[4]>(op.ra) == get_vr<f64[4]>(op.rb))));
 			return;
@@ -8500,7 +8986,7 @@ public:
 				return eval(sext<s32[4]>(bitcast<s32[4]>(a) == bitcast<s32[4]>(b)));
 			}
 
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 				return eval(sext<s32[4]>(fcmp_ord(a == b)) | sext<s32[4]>(bitcast<s32[4]>(a) == bitcast<s32[4]>(b)));
 			}
@@ -8521,7 +9007,7 @@ public:
 
 	void FCMEQ(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			set_vr(op.rt, sext<s32[4]>(fcmp_ord(fabs(get_vr<f64[4]>(op.ra)) == fabs(get_vr<f64[4]>(op.rb)))));
 			return;
@@ -8552,7 +9038,7 @@ public:
 				return eval(sext<s32[4]>(bitcast<s32[4]>(fa) == bitcast<s32[4]>(fb)));
 			}
 
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 				return eval(sext<s32[4]>(fcmp_ord(fa == fb)) | sext<s32[4]>(bitcast<s32[4]>(fa) == bitcast<s32[4]>(fb)));
 			}
@@ -8612,7 +9098,7 @@ public:
 	void FNMS(spu_opcode_t op)
 	{
 		// See FMA.
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			const auto [a, b, c] = get_vrs<f64[4]>(op.ra, op.rb, op.rc);
 			set_vr(op.rt4, fmuladd(-a, b, c));
@@ -8654,7 +9140,7 @@ public:
 	void FMA(spu_opcode_t op)
 	{
 		// Hardware FMA produces the same result as multiple + add on the limited double range (xfloat).
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			const auto [a, b, c] = get_vrs<f64[4]>(op.ra, op.rb, op.rc);
 			set_vr(op.rt4, fmuladd(a, b, c));
@@ -8677,7 +9163,7 @@ public:
 			const bool a_notnan = a_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(3))->getZExtValue() != 0;
 			const bool b_notnan = b_known.isKnownNeverNaN() || llvm::cast<llvm::ConstantInt>(ci->getOperand(4))->getZExtValue() != 0;
 
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 				if (a.value == b.value || (a_notnan && b_notnan))
 				{
@@ -8901,7 +9387,7 @@ public:
 			return;
 
 		// NFS Most Wanted doesn't like this
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed)
+		if (m_xfloat == xfloat_accuracy::relaxed)
 		{
 			// Those patterns are not safe vs non optimization as inaccuracy from spu_re will spread with early fm before the accuracy is improved
 
@@ -8971,7 +9457,7 @@ public:
 	void FMS(spu_opcode_t op)
 	{
 		// See FMA.
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			const auto [a, b, c] = get_vrs<f64[4]>(op.ra, op.rb, op.rc);
 			set_vr(op.rt4, fmuladd(a, b, -c));
@@ -8984,7 +9470,7 @@ public:
 			const auto b = value<f32[4]>(ci->getOperand(1));
 			const auto c = value<f32[4]>(ci->getOperand(2));
 
-			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
+			if (m_xfloat == xfloat_accuracy::approximate)
 			{
 #ifdef ARCH_ARM64
 				if (m_use_sve2_128)
@@ -9061,7 +9547,7 @@ public:
 
 		const auto [a, b] = get_vrs<f32[4]>(op.ra, op.rb);
 
-		switch (g_cfg.core.spu_xfloat_accuracy)
+		switch (m_xfloat)
 		{
 		case xfloat_accuracy::approximate:
 		{
@@ -9159,7 +9645,7 @@ public:
 		}
 
 		// Do not pattern match for accurate
-		if(g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate || g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed)
+		if(m_xfloat == xfloat_accuracy::approximate || m_xfloat == xfloat_accuracy::relaxed)
 		{
 			if (const auto [ok, mb] = match_expr(b, frest(match<f32[4]>())); ok && mb.eq(a))
 			{
@@ -9177,7 +9663,7 @@ public:
 		}
 
 		const auto r = eval(fi(a, b));
-		if (!m_interp_magn && g_cfg.core.spu_xfloat_accuracy != xfloat_accuracy::accurate)
+		if (!m_interp_magn && m_xfloat != xfloat_accuracy::accurate)
 			spu_log.todo("[%s:0x%05x] Unmatched spu_fi found", m_hash, m_pos);
 
 		set_vr(op.rt, r);
@@ -9185,7 +9671,7 @@ public:
 
 	void CFLTS(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			value_t<f64[4]> a = get_vr<f64[4]>(op.ra);
 			value_t<f64[4]> s;
@@ -9269,7 +9755,7 @@ public:
 
 	void CFLTU(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			value_t<f64[4]> a = get_vr<f64[4]>(op.ra);
 			value_t<f64[4]> s;
@@ -9354,7 +9840,7 @@ public:
 
 	void CSFLT(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			value_t<s32[4]> a = get_vr<s32[4]>(op.ra);
 			value_t<f64[4]> r;
@@ -9394,7 +9880,7 @@ public:
 
 	void CUFLT(spu_opcode_t op)
 	{
-		if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (m_xfloat == xfloat_accuracy::accurate)
 		{
 			value_t<s32[4]> a = get_vr<s32[4]>(op.ra);
 			value_t<f64[4]> r;
@@ -9434,6 +9920,23 @@ public:
 
 	void make_store_ls(value_t<u64> addr, value_t<u8[16]> data)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// m36: a float vector stored to the local storage (where data leaves the SPU's registers, toward a DMA)
+		{
+			llvm::Value* src = data.value;
+
+			while (const auto bc = llvm::dyn_cast<llvm::BitCastInst>(src))
+			{
+				src = bc->getOperand(0);
+			}
+
+			if (src->getType() == get_type<f32[4]>())
+			{
+				ps5_check_float(src, "stq");
+			}
+		}
+#endif
+
 		const auto bswapped = byteswap(data);
 		spu_mem_attr(m_ir->CreateStore(bswapped.eval(m_ir), _ptr(m_lsptr, addr.value)));
 	}
@@ -9746,7 +10249,14 @@ public:
 		// Load stack addr if necessary
 		value_t<u32> sp;
 
-		if (ret && g_cfg.core.spu_block_size != spu_block_size_type::safe)
+#ifdef RPCS3_PLATFORM_PS5
+		// m35: a return in Safe mode checks the stack mirror (set_link) for the call site's return patch point
+		const bool ps5_fast_ret = ret && m_finfo && !m_finfo->fn && g_cfg.core.spu_block_size == spu_block_size_type::safe && ps5_spu_fast_returns();
+#else
+		constexpr bool ps5_fast_ret = false;
+#endif
+
+		if ((ret && g_cfg.core.spu_block_size != spu_block_size_type::safe) || ps5_fast_ret)
 		{
 			if (op.opcode)
 			{
@@ -9773,6 +10283,27 @@ public:
 		}
 
 		m_ir->CreateStore(addr.value, spu_ptr(&spu_thread::pc));
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_fast_ret)
+		{
+			// m35: the branch goes where the latest call at this stack depth said it would return to: to that call site's return patch
+			// point (spu_runtime::make_return_patchpoint), with the return address as the base PC. The patch point enters the program
+			// at the return address directly while its first 16 bytes are what they were when it was bound, and goes to the
+			// dispatcher otherwise. The entry is used up, as RPCS3's Mega-mode returns use theirs.
+			const auto stack0 = eval(zext<u64>(sp & 0x3fff0) + ::offset32(&spu_thread::stack_mirror));
+			const auto stack1 = eval(stack0 + 8);
+			const auto link = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, stack1.value));
+			const auto fail = llvm::BasicBlock::Create(m_context, "", m_function);
+			const auto done = llvm::BasicBlock::Create(m_context, "", m_function);
+			m_ir->CreateCondBr(m_ir->CreateICmpEQ(m_ir->CreateZExt(addr.value, get_type<u64>()), link), done, fail);
+			m_ir->SetInsertPoint(done);
+			const auto stub = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, stack0.value));
+			m_ir->CreateStore(splat<u64[2]>(-1).eval(m_ir), _ptr(m_thread, stack0.value));
+			tail_chunk({m_finfo->chunk->getFunctionType(), m_ir->CreateIntToPtr(stub, m_ir->getPtrTy())}, addr.value);
+			m_ir->SetInsertPoint(fail);
+		}
+#endif
 
 		if (ret && g_cfg.core.spu_block_size >= spu_block_size_type::mega)
 		{
@@ -10419,7 +10950,7 @@ public:
 
 	void BRASL(spu_opcode_t op) //
 	{
-		set_link(op);
+		set_link(op, spu_branch_target(0, op.i16));
 		BRA(op);
 	}
 
@@ -10445,7 +10976,7 @@ public:
 
 	void BRSL(spu_opcode_t op) //
 	{
-		set_link(op);
+		set_link(op, spu_branch_target(m_pos, op.i16));
 
 		const u32 target = spu_branch_target(m_pos, op.i16);
 
@@ -10466,7 +10997,7 @@ public:
 		BR(op);
 	}
 
-	void set_link(spu_opcode_t op)
+	void set_link(spu_opcode_t op, u32 call_target = umax)
 	{
 		if (m_interp_magn)
 		{
@@ -10495,6 +11026,23 @@ public:
 			m_ir->CreateStore(ptr_plus_op, _ptr(m_thread, stack0.value));
 			m_ir->CreateStore(base_plus_pc, _ptr(m_thread, stack1.value));
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// m35: in Safe mode the code after a call is another program, which the return reaches through the dispatcher and that
+		// program's main function. The call leaves its return address and a return patch point of its own (spu_runtime::
+		// make_return_patchpoint) in the stack mirror at the current $sp, where the return (add_block_indirect) looks. Not for a
+		// call to the next instruction (reading the PC).
+		if (g_cfg.core.spu_block_size == spu_block_size_type::safe && ps5_spu_fast_returns() && m_finfo && call_target != m_pos + 4)
+		{
+			if (const auto stub = m_spurt->make_return_patchpoint())
+			{
+				const auto stack0 = eval(zext<u64>(extract(get_reg_fixed(1), 3) & 0x3fff0) + ::offset32(&spu_thread::stack_mirror));
+				const auto stack1 = eval(stack0 + 8);
+				m_ir->CreateStore(m_ir->getInt64(reinterpret_cast<u64>(stub)), _ptr(m_thread, stack0.value));
+				m_ir->CreateStore(m_ir->CreateZExt(m_ir->CreateAnd(get_pc(m_pos + 4), 0x3fffc), get_type<u64>()), _ptr(m_thread, stack1.value));
+			}
+		}
+#endif
 	}
 
 	llvm::Value* get_segment_base()

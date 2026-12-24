@@ -27,6 +27,23 @@ lv2_socket_p2p::lv2_socket_p2p(utils::serial& ar, lv2_socket_type type)
 	{
 		data.push(std::move(data_dequeue.front()));
 	}
+
+	// PS5SX3: lv2_socket::load binds a restored socket again only when last_bound_addr is set, and before this fix only native sockets
+	// set it. A P2P socket then came back with its port and vport but no native socket and no place in p2p_context's vport list: the
+	// game's first sendto after "save and continue" ended it at ensure(native_socket) (C-P2P-SENDTO-UNBOUND, LittleBigPlanet and others,
+	// TB15.2-TB24). bind() now records the address; for a savestate made before that, rebuild it from what was saved (a bound socket
+	// always has a vport: bind() gives vport 0 one from 30000 up). p2p_context exists by then (its init position 0, sockets 7).
+	// Datagram sockets only: lv2_socket_p2ps (built through this constructor) swaps port and vport in its bind, and is left as it was.
+	if (type == SYS_NET_SOCK_DGRAM_P2P && vport && std::memcmp(&last_bound_addr, std::array<u8, sizeof(sys_net_sockaddr)>{}.data(), sizeof(sys_net_sockaddr)) == 0)
+	{
+		sys_net_sockaddr_in_p2p addr{};
+		addr.sin_len    = sizeof(sys_net_sockaddr_in);
+		addr.sin_family = SYS_NET_AF_INET;
+		addr.sin_port   = port;
+		addr.sin_addr   = bound_addr;
+		addr.sin_vport  = vport;
+		std::memcpy(&last_bound_addr, &addr, sizeof(last_bound_addr));
+	}
 }
 
 void lv2_socket_p2p::save(utils::serial& ar)
@@ -166,6 +183,10 @@ s32 lv2_socket_p2p::bind(const sys_net_sockaddr& addr)
 		vport      = p2p_vport;
 		native_socket = real_socket;
 		bound_addr = psa_in_p2p->sin_addr;
+
+		// PS5SX3: for a savestate (see the constructor above): the address with the vport the socket got
+		last_bound_addr = addr;
+		reinterpret_cast<sys_net_sockaddr_in_p2p*>(&last_bound_addr)->sin_vport = p2p_vport;
 	}
 
 	return CELL_OK;
@@ -277,7 +298,21 @@ std::optional<s32> lv2_socket_p2p::sendto(s32 flags, const std::vector<u8>& buf,
 	}
 
 	ensure(opt_sn_addr);
-	ensure(native_socket); // ensures it has been bound
+
+	// PS5SX3: was ensure(native_socket). A socket that is not bound (a restore whose rebind failed, or a game that sends before its bind)
+	// gets an error for this send instead of ending the game.
+	if (!native_socket)
+	{
+		static atomic_t<u32> s_unbound_logged = 0;
+
+		if (s_unbound_logged++ < 5)
+		{
+			sys_net.error("[P2P] sendto() on an unbound P2P socket (id %d, vport %d): SYS_NET_EINVAL", lv2_id, vport);
+		}
+
+		return {-SYS_NET_EINVAL};
+	}
+
 	ensure(buf.size() <= static_cast<usz>(65535 - VPORT_P2P_HEADER_SIZE)); // catch games using full payload for future fragmentation implementation if necessary
 	const u16 p2p_port  = reinterpret_cast<const sys_net_sockaddr_in*>(&*opt_sn_addr)->sin_port;
 	const u16 p2p_vport = reinterpret_cast<const sys_net_sockaddr_in_p2p*>(&*opt_sn_addr)->sin_vport;

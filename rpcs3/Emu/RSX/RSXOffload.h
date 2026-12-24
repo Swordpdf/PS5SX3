@@ -78,6 +78,10 @@ namespace rsx
 		// Synchronization
 		bool is_current_thread() const;
 		bool sync() const;
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx round 5 "esidle": everything queued so far is done (sync() would not wait).
+		bool idle() const;
+#endif
 		void join();
 		void set_mem_fault_flag();
 		void clear_mem_fault_flag();

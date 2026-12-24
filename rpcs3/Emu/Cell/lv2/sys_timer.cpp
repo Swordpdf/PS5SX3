@@ -447,11 +447,20 @@ error_code sys_timer_sleep(ppu_thread& ppu, u32 sleep_time)
 	return sys_timer_usleep(ppu, sleep_time * u64{1000000});
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (m70): ps5.yml "Usleep Rules" (rpcs3/ps5/platform/ps5_timing.h): a game's usleep from one place sleeps another time.
+extern u64 ps5_usleep_rule(u32 lr, u64 usec);
+#endif
+
 error_code sys_timer_usleep(ppu_thread& ppu, u64 sleep_time)
 {
 	ppu.state += cpu_flag::wait;
 
 	sys_timer.trace("sys_timer_usleep(sleep_time=0x%llx)", sleep_time);
+
+#ifdef RPCS3_PLATFORM_PS5
+	sleep_time = ps5_usleep_rule(static_cast<u32>(ppu.lr), sleep_time);
+#endif
 
 	if (sleep_time)
 	{

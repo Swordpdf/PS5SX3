@@ -1,0 +1,373 @@
+# RPCS3-PS5: which patches of RPCS3's patch database are on by default, and why. Read by tools/ps5/make-patch-defaults.py, which writes
+# rpcs3/ps5/title/game_patches/patch_defaults.tsv from it (the patch database itself, game_patches/patch.yml, is shipped as RPCS3 made it).
+#
+# RPCS3 has no 'on by default' and no 'safe' flag: a patch is on only when config/patch_config.yml says so. So the decision is ours, one patch
+# (hash, name, game title, serial, app version) at a time, and made by rules that anyone can read here and re-run:
+#
+#   1. kind      the patch's NAME decides its kind (the first entry of `kinds` whose patterns match). A kind with hold: true is left off by the
+#                recommended profile (the literal profile ignores that: it holds back only what cannot work).
+#   2. notes     sentences of the patch's own Notes that say it is unstable, or lowers the picture (`notes`), hold it back in the recommended profile.
+#                (Not for the frame-rate patches: the owner's rule of 2026-10-16 turns those on, see 3.)
+#   3. pairing   FRAME-RATE patches (kind fps; Unlock FPS, 60 FPS and the like) are ON for every game that has one, with the settings the patch needs:
+#                the Notes are read by a rule-based parser (`fps:` below, tools/ps5/fps_pairing.py) into Vblank Rate / Frame limit / Clocks scale /
+#                Vblank NTSC Fixup values that go with the patch (patch_defaults.tsv, last column) and are put over the game's other settings when the
+#                patch is applied. A frame-rate patch is held back ONLY when its Notes ask for something the parser cannot turn into such a setting
+#                (ambiguous, contradicting itself, an option it does not set) or for something no layer can give (game files, a console language).
+#                Aspect patches are on only with Stretch To Display Area, and every other hard requirement a Notes sentence names (`needs`) only
+#                if a shipped layer meets it. RPCS3's own defaults do not count: that rule fails closed.
+#   4. depends   'Must be used with ...' needs that other patch on in the same game and version (to a fixpoint).
+#   5. conflicts per game and version, patches of one Group are alternatives (the engine runs one, an arbitrary one): the first in file order stays on,
+#                the specific serial / version before 'All'. The same holds for patches of one executable that write the same bytes with other
+#                content (found by comparing the resolved writes), and for frame-rate patches of one executable that need another value of the same
+#                setting (the first in the file stays on).
+#   6. reported  a patch that the test builds' crash reports tie to a crash (`reported` below: the patch, the serials, the evidence) is held back
+#                in the recommended profile.
+#
+# A name no `kinds` pattern matches is 'other' and is held back (fail closed). make-patch-defaults.py --strict also fails on a Notes sentence that
+# looks like a requirement and no `needs` rule (or, for frame-rate patches, no `fps` rule) knows. Every line below can be changed; run
+# make-patch-defaults.py and review the diff of patch_defaults.tsv (--review DIR writes every verdict and its reason).
+
+profiles:
+  recommended:   # the default of the title
+    kinds: true   # kinds with hold: true are left off
+    notes: [unstable, quality]
+    reported: true   # the patches in `reported` are left off
+  literal:       # every patch of the database that can run, for comparison (tools/ps5/make-patch-defaults.py --profile literal)
+    kinds: false
+    notes: []
+    reported: false
+
+kinds:
+  - name: online
+    hold: true
+    why: 'Redirects a game to third-party servers (OpenSpy, custom servers, MordorWide, Zamboni), switches certificate checks off (Disable/Bypass SSL, HTTPS bypass), fakes sign-in or tickets. A security and privacy downgrade nobody chose; RPCN is the console''s own online service.'
+    patterns:
+      - 'openspy|custom server|\bssl\b|https|rpcn|gamespy|friends server|online patch|network requirement|online pass|sceNp|\bsvo\b|zamboni|mordorwide|signon'
+      - '\blan mode|online crash|public friends|bypass the update check|sign in without|casino bans'
+  - name: aspect
+    hold: false   # held back by the pairing rule below, not by its kind
+    why: 'Wider-than-16:9 aspect ratios and field-of-view changes: they need the renderer''s Stretch To Display Area and a matching display, and stretch or crop the picture on a 16:9 TV.'
+    patterns:
+      - 'aspect|ultrawide|\d+:\d+|widescreen|\bfov\b|field of view|full screen|true 16:9|hor\+'
+  - name: tool
+    hold: true
+    why: 'Cheats, unlockers, developer / debug / log menus, HUD removal, free camera, save-modding. Not fixes; some persist in the save (Infinite Caps), some replace menus or take button chords (L3+Start).'
+    patterns:
+      - 'infinite|\bmax (cash|dp|bp|fc|souls|experience|camo|weapon damage)|god mode|demigod|invincib|1-hit|instagib|unlock all|all powers unlocked|souls never'
+      - 'keep souls|never decrease|never changes|never fails|has no effect|always (succeeds|level|use)|lucky slots|money multiplier|v\.a\.t\.s|no reload'
+      - 'no damage|no fall damage|moon gravity|vehicle damage|weapon degradation|any password|any item|max bullet|bullet count|level up|quick main level'
+      - 'autocomplete motion|skip motion control|instantly complete|unlock dlc cars|collector.s edition|demo never expires|playable demo|create mode'
+      - 'vehicle class select|unlock pitch|force pitch|unlock main menu|unlock devkit|long timer|carry weight|can always|jump while aiming|perfect |super duper'
+      - 'force lock|free ?cam|debug|dev menu|developer|develop settings|cheat menu|devkit|\blog\b|\blogs\b|tty|printf|level browser|redirect|boot to title'
+      - 'title screen bypass|file access|exception handler|prevent party panel|dui ignition|replace task|\bhud\b|save data crc|post-processing modes'
+  - name: mod
+    hold: true
+    why: 'Mod loaders and file redirection: they need mod files the person does not have.'
+    patterns:
+      - 'mod loader|lua|mod support|unprotect|running unpacked|customization cache|track budget|alt path|read car camera|chase camera - car5'
+  - name: taste
+    hold: true
+    why: 'Camera feel, audio, UI text, extra effects, control swaps, game-mode switches: preferences, not fixes.'
+    patterns:
+      - 'swap shoulder|npc model scale|tooltip|bigger size world|door animations|continuous combo|camera sensitivity|encounter bgm|battle music|battle messages'
+      - 'crowd noises|japanese voices|polish language|dlc unlock messages|speedup|camera sprint|sprint camera|looser chase|analogue dials|full pixel mode'
+      - 'enable local multiplayer|boot multiplayer|16 players|single-player split|^enable (motion blur|bloom)|nostalgia|spooky|replace color|global fadeout'
+      - 'infinite draw|full brightness|looser|remove clouds|flat lighting'
+  - name: fps_lock
+    hold: true
+    why: 'Patches that LOCK a game to a lower frame rate (30 FPS, 50 FPS): they are alternatives for a console that cannot hold 60, not patches that raise or lift the frame rate the owner asked to have on (2026-10-16). They stay off.'
+    patterns:
+      - '^(30|50) fps$'
+  - name: fps
+    hold: false   # not held by its kind: its Notes are read by the `fps` rules below
+    why: 'Frame-rate patches (Unlock FPS, 60 FPS, 120 FPS, timestep and delta-time changes, Native PS3 Timing): ON for every game that has one, with the Vblank Rate / Frame limit / Clocks scale its Notes ask for (owner decision of 2026-10-16: a known fps patch overwrites the game defaults).'
+    patterns:
+      - '\bfps\b|framerate|frame rate|timestep|delta ?time|native ps3 timing|60fps'
+  - name: res
+    hold: false
+    why: 'Resolution and depth-buffer fixes (Disable Mesh Trimming, 1280x720 Resolution, Disable Dynamic Resolution Scaling, Depth border fix).'
+    patterns:
+      - '\d{3,4}x\d{3,4}|full resolution|resolution scal|mesh.trimming|depth border|blocky depth|2x msaa|camera resolution|distant ac|depth buffer viewport'
+  - name: skip
+    hold: false
+    why: 'Skip intro logos and videos, legal screens, boot logos.'
+    patterns:
+      - 'skip|bypass|boot logo|legal|intro|unskippable|allow movie|disable movies|cinematics skip|force cinematics'
+  - name: visual
+    hold: false
+    why: 'Switches off post-processing a PS3 renders on the SPUs (MLAA, motion blur, depth of field, bloom, SSAO, camera shake, grain, ...).'
+    patterns:
+      - 'blur|mlaa|fxaa|depth.of.field|\bdof\b|bloom|ssao|ambient occlusion|shadow|grain|vignette|filter|fog|lighting|dithering|effects?\b|post.?process'
+      - 'camera (shake|sway)|reflection|color (correction|grading)|crowd|snow|layered|watermark|distortion|edge outline|refraction|dynamic|colou?r|spotlight'
+      - 'spawned|stage quality|overdrive|radical|score bubble|pause blur|gpu lighting'
+      - 'post on spu'   # "Disable Post on SPU" (Killzone 2: the post-processing the SPUs do)
+  - name: fix
+    hold: false
+    why: 'Bug fixes (crashes, soft-locks, input lag, DS3 controls).'
+    patterns:
+      - 'fix|bug|crash|freeze|softlock|ds3|japanese|pvp|missile|hangar|accurate|navigator|werehog|uncharted tv|input lag|disable speed limit|global fadeout'
+
+# Kinds whose patches need a setting that a shipped layer must provide (rule 3). `need` lines are '<section>/<key> <op> <value>' (see `needs`).
+# (The frame-rate patches are not here any more: their settings come from their own Notes, `fps` below.)
+pairing:
+  aspect:
+    kind: aspect
+    need: ['Video/Stretch To Display Area == true']
+    reason: 'paired:aspect'
+
+# Typed sentences of the Notes. A Notes text is split into sentences; a sentence that matches `negate` is ignored (it says the thing is NOT needed);
+# the first matching rule of `notes` gives the sentence its flag. Flags that name a requirement are checked against `needs`; unstable / quality hold
+# the patch back in the recommended profile; conflict holds it back in both; dep:... names the patch it needs; stretch on an aspect patch has the
+# same cause as the aspect pairing. For a frame-rate patch the flags in `fps_flags` are replaced by the pairing (`fps` below): they are not checked
+# against the layers, and unstable / quality do not hold it back.
+notes:
+  split: '(?<=[.!?])\s+|\n+'
+  negate: 'no longer|does not require|doesn''t need|don''t need|not require|no need|does not need|doesn''t require|without (changing|modifying|need)|isn''t required'
+  fps_flags: [vblank_default, clocks200, vblank120, vblank_raise, framelimit60, framelimit_off, framelimit_auto, framelimit30, framelock, ntsc_fixup]
+  rules:
+    - flag: stretch
+      patterns:
+        - 'stretch to display area'
+    - flag: vblank_default
+      patterns:
+        - 'clocks scale and vblank rate must be set to the defaults|use vblank rate 60, clocks scale 100%'
+    - flag: clocks200
+      patterns:
+        - 'set clock scale to 200%'
+    - flag: vblank120
+      patterns:
+        - 'vblank (frequency )?(must be|to|is set to|rate to) ?(120|240)|set vblank rate to 120|vblank frequency to (120|240)'
+        - 'set the vblank frequency to (120|240)|set vblank to 120'
+    - flag: vblank_raise
+      patterns:
+        - 'increase vblank|change vblank|set vblank to your|vblank to match|still need to set vblank|set vblank frequency to 60|increase the vblank rate'
+        - 'increase vblank for|must be changed accordingly|set the vblank'
+    - flag: framelimit60
+      patterns:
+        - 'framelimit(er)? to 60|frame limit to 60|fps limit to 60|set framelimit to 60|set frame limit to 60'
+    - flag: framelimit_off
+      patterns:
+        - 'framelimit off is required|framelimit to \"?off|framelimit to off in the custom|set the framelimit to off'
+    - flag: framelimit_auto
+      patterns:
+        - 'framelimit to auto|framerate limit to auto|frame limit auto'
+    - flag: framelimit30
+      patterns:
+        - 'fixed 30'
+    - flag: framelock
+      patterns:
+        - 'needs a stable and locked 60'
+    - flag: msaa_auto
+      patterns:
+        - 'anti aliasing set to auto'
+    - flag: ntsc_fixup
+      patterns:
+        - 'vblank ntsc fixup'
+    - flag: upscale
+      patterns:
+        - 'if you''re not upscaling'
+    - flag: files
+      patterns:
+        - 'requires extracted game files|must be extracted|decrypted save is still required|runs lua mods|file replacement via|loaded from an alternative path'
+        - 'place[d]? in \[dev_hdd0'
+    - flag: language
+      patterns:
+        - 'set console language'
+    - flag: dep:dyn_res
+      patterns:
+        - 'must be used with disable dynamic resolution scale'
+    - flag: dep:mlaa
+      patterns:
+        - 'must be used with the mlaa patch'
+    - flag: dep:aspect
+      patterns:
+        - 'requires the \"aspect ratio\" patch'
+    - flag: conflict
+      patterns:
+        - 'remain turned off|do not enable both|enable this patch alone|only if the default 60 fps patch causes issues'
+    - flag: unstable
+      patterns:
+        - 'bound to cause issues|needs? (further )?testing|untested|issues are expected|breaks things|in case of issues|only enable (this )?(patch )?if you know'
+        - 'meme patch|kept separate until resolved|requires more research|apply this patch while you can still run|\bwip\b|might cause rendering bugs'
+        - 'breaks ingame graphics|breaks (menu|some startup)|breaks shadows|1280x720 breaks rendering|white squared artifacts|will cause issues with fmvs'
+        - 'unplayable|visuals to break'
+    - flag: quality
+      patterns:
+        - 'makes the game look worse|at the cost of (graphics|worse graphics|graphics quality)|compromises visuals|worse graphics'
+        - 'does not improve performance, and makes|does not provide any performance benefit|can improve performance or make it worse|too clear due'
+        - 'performance boost|lowers gpu load'
+  # A sentence of the Notes of a patch that is ON which looks like a requirement (`cues`), has no rule above and is not one of the `reviewed` ones is
+  # listed by make-patch-defaults.py, and fails --strict: a new database can then not turn on a patch that needs something without somebody reading
+  # the sentence. The reviewed ones (the database of 2026-10-16) are advice or facts, not requirements:
+  cues:
+    - 'requires?\b|required\b|\bmust\b|needs?\b|needed\b|only works?|make sure|necessary|has to|have to|set [\w ./-]+ (to|at)\b|known issues?'
+    - 'incomplete|does not work|doesn.t work|will break|not (be )?supported|before (you|using|playing)|cannot|can.t|won.t|never|always'
+  reviewed:
+    # Advice for Resolution Scale above 100% (the renderer's Minimum Scalable Dimension / "Resolution Scale Threshold"): the patch works without
+    # it, some effects look wrong; the shipped layers do not set it (a measured pairing per game would).
+    - 'set resolution scale threshold to (1x1|160x160|256x256)'
+    # GTA V "60 FPS": the game is paired with Vblank Rate 120 (the `fps` rules read it from the first sentence); this one says what the frame rate tops out at.
+    - 'the game will not actually run any higher than 62 fps'
+    # The Last of Us: limits of the two patches ("Listen mode does not work" with the built-in MLAA patch, missing volumetric lighting).
+    - 'known issues: listen mode does not work'
+    - 'this path is incomplete and results in some missing effects'
+    # Killzone 2 "Disable Post on SPU": the author's own remark; the patch is the one the shipped Write Color Buffers: false was measured with.
+    - '^needs correction\.$'
+    # A list of game titles ("Need for Speed Shift 2 Unleashed").
+    - '^need for speed '
+
+# What each requirement flag needs from a shipped layer (all of them, for the game's serial). Fail closed: a flag with no entry here is never met.
+# '<op> <value>': ==, >, >=; 'if set' meets it when the layer does not touch the key at all ('Vblank Rate must stay at the default').
+needs:
+  stretch: ['Video/Stretch To Display Area == true']
+  vblank120: ['Video/Vblank Rate >= 120']
+  vblank_raise: ['Video/Vblank Rate > 60']
+  vblank_default: ['Video/Vblank Rate == 60 if set']
+  clocks200: ['Core/Clocks scale == 200']
+  framelimit60: ['Video/Frame limit == 60']
+  framelock: ['Video/Frame limit == 60']
+  framelimit_off: ['Video/Frame limit == Off']
+  framelimit_auto: ['Video/Frame limit == Auto']
+  framelimit30: ['Video/Frame limit == 30']
+  msaa_auto: ['Video/MSAA == Auto']
+  ntsc_fixup: ['Video/Vblank NTSC Fixup == true']
+  upscale: ['Video/Resolution Scale > 100']
+  files: never      # game files that must be extracted, a decrypted save, Lua mods: nothing a layer could provide
+  language: never   # the console's language set to one the game offers: not a game setting
+
+# Flags that hold a patch back by their own meaning, whatever the layers say.
+holds:
+  conflict: 'notes:conflict'   # the Notes say it must not be combined with another patch
+
+# 'Must be used with ...' flags: the patch needs another patch of the same game and version whose NAME matches, and that one must be on.
+depends:
+  dep:dyn_res: 'disable dynamic resolution'
+  dep:mlaa: 'mlaa'
+  dep:aspect: '^aspect ratio$'
+
+# Patches the test builds' crash reports tie to a crash (or, since TB15.1, their session logs to a game that runs wrong with the patch on): held
+# back in the recommended profile, for the serials named (all of the patch's serials when there is no `serials`). `id` names the hold in the
+# verdicts ("reported:<id>"); `why` is the evidence.
+reported:
+  - id: infamous-us-shadows
+    hash: PPU-412a9bf323b4743de21658a286f71dbe82cad807
+    name: 'Disable Shadows'
+    serials: [BCUS98119]
+    why: 'TB5 (2026-10-17): 2 of the 3 runs of inFamous BCUS98119 with this patch on crashed (2 consoles, 157 s and 410 s in), both in main_thread reading 0x490 at 0x00257a34, five instructions before the word the patch writes (0x00257a48). The patch switches shadows off for speed only. TB19.7: the word (li r3,0x3e8) also leaves 1000 in r3, which shadow mode 2 hands to 0x2559a8 as a pointer (0x3e8 + 0xa8 = 0x490); game_patches/ps5sx3_patches.yml replaces the patch for this executable (same name, Patch Version 1.1, a nop), and it stays off by default until a tester has run the corrected one.'
+  - id: splatterhouse-60fps
+    hash: PPU-0e747cbf4d807d363b085d983fff749c2c9cbdee
+    name: '60 FPS'
+    serials: [BLUS30335, BLES01120]
+    why: 'TB15 (2026-10-23): the patch writes a fixed 1/60 s time step (0x3c888889) into the game''s timing, so the game keeps its speed only at a real 60 frames a second; the PS5 reaches 47-50 real fps in it, and the game ran at about 80% speed (a TB15 tester''s log; TB11 BLUS30335 at a held 30 fps: half speed). Without the patch the game runs at its native 30 fps at full speed.'
+  - id: gow2-us-native-timing
+    hash: PPU-9cd8d28963ebc29b59c79819cb56f3d92e857a37
+    name: 'Native PS3 Timing'
+    why: 'TB14.2-TB15.2 (2026-10-22/24): God of War II HD in the US God of War Collection 01.01 (BCUS98229; NPUA80491 and NPHA80105 run the same executable) stays on a black screen with this patch on: on a tester''s console, 9 of 9 boots of this executable with it on (59-60 real fps) never left the screen after the intro video, 5 of 5 with it off went on into the game; the same tester''s EU copy (PPU-13e4d424, BCES00791, TB16.3) runs with its own entry. One TB10 run of NPUA80491 with it on went on, but at 30 real fps (frame generation), where the patch''s cap never engages (every frame takes its lag path: the game''s own time step). The US and EU entries share one code cave and differ in where they read the game''s frame counter: EU in the executable''s own data (0x670bf0), US at a heap address (0x3306b130). While the value there does not change, the cave hands the game the time step it chose last, and when that was its skip step ((1/59.94)^4) the game''s clock stands still: a fade from black never ends (the likely cause, not proven). RPCS3''s database of 2026-10-27 has the same US entry. A person can still turn it on in the Patches pages.'
+  - id: gt5-eu-100-unlockfps
+    hash: PPU-5eb226d8430cf943cca1344fcf0c76db15aaaeb7
+    name: 'Unlock FPS'
+    serials: [BCES00569]
+    why: 'TB18 proposal (2026-10-27). TB16.2-TB17.3 (2026-10-25/26): every Gran Turismo 5 EU 01.00 run (no update installed) had this patch on, and so frame generation off: 12 sessions on 4 consoles; none of the 8 on a base PS5 played more than 8 minutes past its first frame. 4 hung the same way on 3 consoles (2 base PS5s, one of them on a modded dump; a PS5 Pro playing the disc, twice): a steady 59.9 fps, a 3 s freeze, 4 s of frames, then no frame again with PPU gFKsE, rsx::thread and a PDICellSpursKernel busy, 1 to 8 minutes after the first frame, until the player closed it 25-68 s later. The same Pro later played 30 minutes at frame limit 60. The patch is one li r4,0 (0x38800000) write, the form of the "Unlock FPS in menu" line the database leaves commented out for 02.11 and 02.17, whose own Unlock FPS (two byte writes) ran 630 min on 3 consoles (most of it one console) with no hang; US 01.04, which has no frame-rate patch, ran 89 min with no hang. 01.00 without the patch is untested: check the next build''s 01.00 sessions, then keep or drop this hold.'
+  - id: uc1-asia-101-boot
+    hash: PPU-4a5f4c5ae98f1b8b01294a267790adfa5e8b4501
+    name: 'Disable Dynamic Shadows'
+    serials: [BCAS20024]
+    why: 'TB18.8 proposal (2026-10-28). Uncharted: Drake''s Fortune Asia 01.01 (BCAS20024 with its update, PPU-4a5f4c5a) ran with five recommended patches on (Unlock FPS, Disable Motion Blur, Disable Depth of Field, Disable Dynamic Shadows, Skip Intro) in every session the reports have: 14 sessions on 2 consoles (TB6, TB18), every one ended at boot, 12-80 s in, with the "fios scheduler" thread reading 0x3c at 0x0061e954, 5 ms after the game started its second FIOS instance. The 01.00 executable of the same disc, with no patch, ran 18 minutes on a third console. RPCS3''s database gives this executable the addresses of the other regions'' 01.01 executable (PPU-8363904e). The two patches held back are the ones that write more than a settings flag: this one hooks 0x726e30 (next to the game''s printf call at 0x726b14) with a code cave at 0x79ba70 and stores a byte at 0x8400d4; Skip Intro writes "playtest" over a string at 0x746eb0. Which patch, if any, breaks the boot is not proven: check the next build''s BCAS20024 01.01 sessions, then keep or drop this hold.'
+  - id: uc1-asia-101-boot-intro
+    hash: PPU-4a5f4c5ae98f1b8b01294a267790adfa5e8b4501
+    name: 'Skip Intro'
+    serials: [BCAS20024]
+    why: 'TB18.8 proposal: see uc1-asia-101-boot.'
+  - id: ac1-110-skip-intro
+    hash: PPU-ae6dc392f80f85bff5fda457856c9123085a7c45
+    name: 'Skip intro'
+    why: 'TB13.1-TB18.5 (2026-10-21/28): Assassin''s Creed 01.10 (BLES00158 and BLUS30089 run one executable) with this patch on can stay in a loop that ends in a crash: the game opens videos/demointro.bik, an audio port and two shared memory blocks and closes them again on every frame (about 45 times a second), and each round leaks one kernel object (sys_mutex_destroy fails with EBUSY). After 6881-6884 rounds the 8192 kernel object IDs are used up: sys_mmapper_allocate_shared_memory (and then sys_mutex_create) fail with EAGAIN and TaskThread1 crashes at 0x000579e4 (writing 0xcfffff40) or 0x00017cf0 (writing 0xc). 16 crashed sessions on 8 consoles, every one with the patch on, 159 s to 8.5 min after the first frame; the three RPCS3 logs that cover the game show the loop and those counts. Sessions with the patch off ran 14 and 31 minutes. The patch nops five calls of the boot sequence (0x10044f78-0x10044fd0). A person can still turn it on in the Patches pages.'
+
+# ------------------------------------------------------------------------------------------------------------------------------------------------
+# FRAME-RATE PATCHES: what the Notes ask for, as settings (tools/ps5/fps_pairing.py reads this; tools/ps5/tests/fps_pairing_test.py tests it).
+#
+# A sentence is split into clauses at , ; "however" "but". A rule finds ONE setting in a clause (or, with scope: sentence, in the whole sentence).
+# `set` maps a setting to its value: {1} is the rule's first group, {target} / {target*2} the target frame rate (or twice it). derived: true marks a value
+# that is worked out from a description ("Maximum framerate with the patch is half the Vblank frequency"), not asked for. Only the settings under
+# `settings` can be set, each within its range. What the engine does with them: when the patch is applied it sets them (over the game's other
+# defaults; the person's own choices in the options sheet and a configuration file made by hand win), and logs "old -> new".
+fps:
+  target_fps: 60            # the frame rate the pairing aims for when a note gives several, and for "half the Vblank frequency"
+  derive_half_vblank: true  # false: those patches get no Vblank Rate from a description (they stay on, without a pairing)
+  settings:                 # RPCS3's own keys, in the order a pairing lists them
+    'Video/Vblank Rate':       {type: int, min: 1, max: 6000, default: '60'}
+    'Video/Frame limit':       {type: enum, values: ['Off', '30', '50', '60', '120', 'Display', 'Auto', 'PS3 Native', 'Infinite'], default: 'Auto'}
+    'Core/Clocks scale':       {type: int, min: 10, max: 3000, default: '100'}
+    'Video/Vblank NTSC Fixup': {type: bool, default: 'false'}
+  split:
+    sentences: '(?<=[.!?])\s+|\n+|※'
+    clauses: ',|;|\bhowever\b|\bbut\b|\s-\s'
+  negate: 'no longer|does not require|doesn''t need|don''t need|not require|doesn''t require|no need|does not need|without (changing|modifying|need|additional)|isn''t required'
+  rules:
+    # "Vblank frequency must be 120Hz for 60 FPS or 240Hz for 120 FPS." The value for the target frame rate.
+    - id: vblank_table
+      table: true
+    # "Set VBlank to 120", "set vblank rate to 120hz", "You must set the Vblank Frequency to 240Hz", "Use VBlank Rate 60",
+    # "when the VBlank frequency is set to 120 Hz", "Vblank frequency must be 120Hz".
+    - id: vblank_value
+      pattern: '\bv-?blank(?:\s+(?:frequency|rate))?\s*(?:(?:is|must be|should be|needs to be|has to be|=|:)\s*)?(?:(?:set\s+)?to\s+)?(\d{2,4})\s*(?:hz\b)?(?!\d)'
+      set: {'Video/Vblank Rate': '{1}'}
+    # "Clocks scale and Vblank rate must be set to the defaults" (Demon's Souls), "Vblank rate must be the default".
+    - id: defaults_clocks_vblank
+      pattern: 'clocks? scale and v-?blank (?:rate|frequency) must be set to (?:the )?defaults?'
+      set: {'Core/Clocks scale': '100', 'Video/Vblank Rate': '60'}
+    - id: defaults_vblank
+      pattern: '\bv-?blank (?:rate|frequency) must be (?:set to )?(?:the )?defaults?'
+      set: {'Video/Vblank Rate': '60'}
+    # "Set Clock scale to 200% for 60 FPS", "Use ... Clocks Scale 100%".
+    - id: clocks_value
+      pattern: '\bclocks?\s+scale(?:\s+to|\s*=|\s*:)?\s*(\d{2,4})\s*%'
+      set: {'Core/Clocks scale': '{1}'}
+    # Killzone: "Version 2.0 no longer requires 200% clock scale, reset to default before using this updated patch." (the sentence says it is NOT 200% any more)
+    - id: clocks_reset
+      scope: sentence
+      ignore_negate: true
+      pattern: 'clocks?\s+scale,?\s+reset to (?:the )?default'
+      set: {'Core/Clocks scale': '100'}
+    # "Set the framelimiter to 60", "Set Framelimit to auto", "Set the framelimit to Off in the custom configuration", "Frame Limit Auto". Not "Set Framelimit
+    # to Off to go above 60 FPS" or "Framelimit OFF is required to go above 60 FPS": advice for going beyond the patch's rate (the lookahead).
+    - id: framelimit_value
+      pattern: '\b(?:frame\s*-?\s*limit(?:er)?|frame\s*rate\s+limit|framerate\s+limit|fps\s+limit)["”]?(?:\s+to|\s*=|\s*:|\s+is)?\s*["“]?(off|auto|30|50|60|120)(?!\w)(?!\.\d)(?!["”]?\s*(?:to\s+(?:go|get|reach|increase|exceed|raise|unlock)\b|is\s+required\s+to\b))'
+      set: {'Video/Frame limit': '{1}'}
+    # "Needs a stable and locked 60 FPS otherwise game will slow down."
+    - id: framelimit_locked
+      pattern: 'stable and locked (60) ?fps'
+      set: {'Video/Frame limit': '{1}'}
+    # "Requires 'Vblank NTSC Fixup' enabled." (God of War HD: Native PS3 Timing)
+    - id: ntsc_fixup
+      pattern: 'requires?\s+["''“]?v-?blank ntsc fixup["''”]?\s+(?:to be\s+)?(?:enabled|on)\b'
+      set: {'Video/Vblank NTSC Fixup': 'true'}
+    # "Maximum framerate with the patch is half the Vblank frequency." / "the patch does set the frame limit to be half of the VBlank frequency":
+    # the patch counts two vblanks to a frame, so a 60 FPS game needs twice the vblank rate.
+    - id: half_vblank
+      derived: true
+      pattern: 'maximum\s+(?:frame\s*rate|framerate|fps)(?:\s+with\s+(?:the|this)\s+patch)?\s+is\s+half\s+(?:of\s+)?(?:the\s+)?v-?blank|(?:frame\s*limit|framerate\s+limit)\s+to\s+be\s+half\s+of\s+the\s+v-?blank'
+      set: {'Video/Vblank Rate': '{target*2}'}
+  # A requirement without a value to set.
+  hold:
+    - id: vblank_accordingly
+      pattern: 'v-?blank[^.]{0,60}\bmust be changed accordingly'
+      status: ambiguous
+      why: 'the Notes say the Vblank rate must be changed, but not to what'
+  # A requirement that names an option the pairing does not set (only in a sentence no rule read, with a word that makes it a requirement).
+  unsupported: '(?=.*\b(?:requires?|required|must|needs? to|has to|have to|enable[ds]?|disable[ds]?)\b)(?=.*\b(?:anti.?aliasing|msaa|resolution scale|(?:write|read) colou?r buffers?|stretch to display|shader (?:mode|interpreter)|(?:ppu|spu) decoder|accurate (?:rsx|spu)|second frame limit|console language|extracted game files)\b)'
+  config_values_hold: 'the patch has a configurable value tied to the display''s frame rate (the pairing cannot choose it)'
+  # A sentence that names a frame-rate setting and an instruction, that no rule read and that is not one of the reviewed ones, is "unparsed": the patch is
+  # held back and listed (make-patch-defaults.py --strict fails). The reviewed ones are advice for going beyond the patch's frame rate, or the game's own
+  # options, or facts: they set nothing.
+  cues:
+    - '(?=.*\b(?:v-?blank|frame\s*-?limit(?:er)?|framerate limit|fps limit|clocks?\s*scale|settings?)\b)(?=.*\b(?:requires?|required|must|needs?|need to|has to|have to|set|use|change|increase|raise|enable|disable|adjust|modified)\b)'
+  reviewed:
+    - 'to\s+(?:go|get|reach)\s+(?:above|over|beyond|higher)'            # "... to go above 60 FPS"
+    - 'to\s+(?:increase|raise|exceed|unlock)\b'                          # "Increase Vblank ... to increase the framerate cap"; "set vblank to unlock framerate"
+    - 'your desired|match your|for\s+\d+\+\s*fps|increase to go higher'  # "Set vblank to your desired FPS", "Increase VBlank for 30+ FPS"
+    - 'cap the (?:maximum )?framerate'                                    # "Use Framelimit or VSync option to cap the framerate."
+    - 'image quality'                                                     # the game's own option (Gran Turismo 5: "Flicker Reduction")
+    - 'not recommended'                                                   # "Vblank rate can be modified ... However, it's not recommended"
+    - 'higher values will'                                                # "Maximum FPS corresponds to your VBlank Frequency, but higher values will reduce grip"
+    - 'settings used for the previous patch'                              # Demon's Souls: a remark about an older version

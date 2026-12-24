@@ -14,14 +14,24 @@
 #define CAN_OVERCOMMIT
 #endif
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(RPCS3_PLATFORM_PS5)
 #include <mutex>
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h"
+#include "ps5/platform/ps5_jitmap.h"
 #endif
 
 LOG_CHANNEL(jit_log, "JIT");
 
 void jit_announce(uptr func, usz size, std::string_view name)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the console has no perf; the host profiler names the samples in the recompilers' code by this map (ps5_jitmap.h).
+	ps5::jitmap::note(func, size, name);
+#endif
+
 #ifdef __linux__
 #if 0
 	static const struct tmp_perf_map
@@ -179,7 +189,22 @@ static u8* add_jit_memory(usz size, usz align)
 		// Check the necessity to commit more memory
 		if (_new > olda) [[unlikely]]
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if constexpr (Prot == utils::protection::wx)
+			{
+				// PS5 direct memory is allocated in 64 KiB units. Committing the
+				// upstream 2 MiB code step wastes the title's limited executable-
+				// memory budget and can make the next ASMJIT block fail prematurely.
+				// (2 MiB while ps5.yml's "Large Commits" covers code: ps5::mem::code_commit_unit().)
+				newa = utils::align<u64>(_new, ps5::mem::code_commit_unit());
+			}
+			else
+			{
+				newa = utils::align(_new, 0x200000);
+			}
+#else
 			newa = utils::align(_new, 0x200000);
+#endif
 		}
 
 		ctr += _new - (ctr & 0xffff'ffff);
@@ -195,8 +220,26 @@ static u8* add_jit_memory(usz size, usz align)
 	if (olda != newa) [[unlikely]]
 	{
 #ifndef CAN_OVERCOMMIT
-		// Commit more memory.
-		utils::memory_commit(pointer + olda, newa - olda, Prot);
+		// Commit more memory. On PS5, keep every executable protection
+		// transition to one 64 KiB direct-memory unit. Merely aligning the
+		// allocation counter was not sufficient: one large asmjit allocation
+		// could still combine several units into a single memory_commit(), and
+		// sceKernelMprotect rejects that shape for the second SPU JIT block.
+#ifdef RPCS3_PLATFORM_PS5
+		if constexpr (Prot == utils::protection::wx)
+		{
+			const u64 unit = ps5::mem::code_commit_unit();
+
+			for (u64 at = olda; at < newa; at += unit)
+			{
+				utils::memory_commit(pointer + at, std::min<u64>(unit, newa - at), Prot);
+			}
+		}
+		else
+#endif
+		{
+			utils::memory_commit(pointer + olda, newa - olda, Prot);
+		}
 #endif
 		// Acknowledge committed memory
 		Ctr.atomic_op([&](u64& ctr)
@@ -348,6 +391,14 @@ jit_runtime_base& asmjit::get_global_runtime()
 	{
 		custom_runtime() noexcept
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// Reserve the full virtual range, but only back pages as asmjit uses
+			// them. The old eager 16 MiB RWX commit consumed most of the
+			// executable-memory allowance before a game recompiler started.
+			ensure(m_next = static_cast<uchar*>(utils::memory_reserve(size, true)));
+			m_max = m_next + size;
+			m_committed = m_next;
+#else
 			ensure(m_pos.raw() = static_cast<uchar*>(utils::memory_reserve(size, true)));
 
 			// Initialize "end" pointer
@@ -355,10 +406,36 @@ jit_runtime_base& asmjit::get_global_runtime()
 
 			// Make memory writable + executable
 			utils::memory_commit(m_pos, size, utils::protection::wx);
+#endif
 		}
 
 		uchar* _alloc(usz size, usz align) noexcept override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			std::lock_guard lock(m_mutex);
+			const auto r = reinterpret_cast<uchar*>(utils::align(uptr(m_next), align));
+
+			if (!size || r < m_next || r > m_max || size > static_cast<usz>(m_max - r)) [[unlikely]]
+			{
+				return nullptr;
+			}
+
+			const auto end = r + size;
+			const u64 unit = ps5::mem::code_commit_unit();
+			const auto commit_end = std::min(m_max, reinterpret_cast<uchar*>(utils::align<u64>(uptr(end), unit)));
+
+			if (commit_end > m_committed)
+			{
+				for (auto at = m_committed; at < commit_end; at += unit)
+				{
+					utils::memory_commit(at, std::min<u64>(unit, commit_end - at), utils::protection::wx);
+				}
+				m_committed = commit_end;
+			}
+
+			m_next = end;
+			return r;
+#else
 			return m_pos.atomic_op([&](uchar*& pos) -> uchar*
 			{
 				const auto r = reinterpret_cast<uchar*>(utils::align(uptr(pos), align));
@@ -371,10 +448,17 @@ jit_runtime_base& asmjit::get_global_runtime()
 
 				return nullptr;
 			});
+#endif
 		}
 
 	private:
+#ifdef RPCS3_PLATFORM_PS5
+		std::mutex m_mutex;
+		uchar* m_next{};
+		uchar* m_committed{};
+#else
 		atomic_t<uchar*> m_pos{};
+#endif
 
 		uchar* m_max{};
 	};

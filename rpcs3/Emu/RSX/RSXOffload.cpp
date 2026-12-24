@@ -8,8 +8,23 @@
 
 #include "Utilities/lockless.h"
 
+#include <atomic>
 #include <thread>
 #include "util/asm.hpp"
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (m70), ps5.yml "RSX Offload Min Bytes": with "Multithreaded RSX" on, a copy of at least this many bytes goes to the offload
+// thread and a smaller one is made on the RSX thread; upstream's rule is 3585 (copies over 3584 bytes). inFamous's vertex copies are about
+// 2.8 KB on average (10 MB a frame), so upstream's rule leaves most of them on the RSX thread. A step or a test mode may change it.
+std::atomic<u32> g_ps5_rsx_offload_min_bytes{3585};
+
+// RPCS3-PS5 (v3.9, AI-assisted, 2026-11-05), ps5.yml "RSX Stream Copy Min Bytes": a copy made on the RSX thread of at least this many
+// bytes is written with streaming stores (ps5/platform/ps5_stream_copy.h: the vertex arrays into the write-combined attribute ring);
+// 0, the default, leaves every copy to memcpy. A step may change it.
+std::atomic<u32> g_ps5_rsx_stream_copy_min_bytes{0};
+
+#include "ps5/platform/ps5_stream_copy.h"
+#endif
 
 namespace rsx
 {
@@ -79,7 +94,22 @@ namespace rsx
 				if (m_enqueued_count.load() == m_processed_count.load())
 				{
 					m_processed_count.notify_all();
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5 (m70): a yield is a system call (about 2.6 us on the console), and a loop of them takes the core's units
+					// from its SMT sibling; wait for the RSX thread's next job with PAUSE first (it hands copies over every few
+					// microseconds while it draws), then yield.
+					for (u32 spin = 0; spin < 4000 && !m_work_queue; spin++)
+					{
+						utils::pause();
+					}
+
+					if (!m_work_queue)
+					{
+						std::this_thread::yield();
+					}
+#else
 					std::this_thread::yield();
+#endif
 				}
 			}
 
@@ -99,7 +129,11 @@ namespace rsx
 	// General transport
 	void dma_manager::copy(void *dst, std::vector<u8>& src, u32 length) const
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		if (length < g_ps5_rsx_offload_min_bytes.load(std::memory_order_relaxed) || !g_cfg.video.multithreaded_rsx)
+#else
 		if (length <= max_immediate_transfer_size || !g_cfg.video.multithreaded_rsx)
+#endif
 		{
 			std::memcpy(dst, src.data(), length);
 		}
@@ -112,10 +146,21 @@ namespace rsx
 
 	void dma_manager::copy(void *dst, void *src, u32 length) const
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		if (length < g_ps5_rsx_offload_min_bytes.load(std::memory_order_relaxed) || !g_cfg.video.multithreaded_rsx)
+#else
 		if (length <= max_immediate_transfer_size || !g_cfg.video.multithreaded_rsx)
+#endif
 		{
 			const u32 vm_addr = vm::try_get_addr(src).first;
 			rsx::reservation_lock<true, 1> rsx_lock(vm_addr, length, g_cfg.video.strict_rendering_mode && vm_addr);
+#ifdef RPCS3_PLATFORM_PS5
+			if (const u32 stream_min = g_ps5_rsx_stream_copy_min_bytes.load(std::memory_order_relaxed); stream_min && length >= stream_min)
+			{
+				ps5::stream_copy(dst, src, length);
+				return;
+			}
+#endif
 			std::memcpy(dst, src, length);
 		}
 		else
@@ -154,14 +199,27 @@ namespace rsx
 	{
 		if (auto cpu = thread_ctrl::get_current())
 		{
-			return m_thread->current_thread_ == cpu;
+			return m_thread && m_thread->current_thread_ == cpu;
 		}
 
 		return false;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	bool dma_manager::idle() const
+	{
+		return !m_thread || m_thread->m_enqueued_count.load() <= m_thread->m_processed_count.load();
+	}
+#endif
+
 	bool dma_manager::sync() const
 	{
+		if (!m_thread) [[unlikely]]
+		{
+			// The renderer ended before its thread started the offloader (a fatal error early in its start): nothing was queued
+			return true;
+		}
+
 		auto& _thr = *m_thread;
 
 		if (_thr.m_enqueued_count.load() <= _thr.m_processed_count.load()) [[likely]]
@@ -180,6 +238,17 @@ namespace rsx
 
 			while (_thr.m_enqueued_count.load() > _thr.m_processed_count.load())
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5 (test build 3): this wait has no way out, and a game that stops flipping can leave work queued that never
+				// finishes: leaving it then showed "Stopping the emulator took too long" (a fatal error) with the RSX thread right here
+				// at 100% of a core (12 reports, 6 with this thread). Once the emulator is exiting there is nothing left to wait for:
+				// true, not false, because a caller (VKGSRender's teardown) loops on a false answer.
+				if (rsxthr->state & cpu_flag::exit)
+				{
+					return true;
+				}
+#endif
+
 				rsxthr->on_semaphore_acquire_wait();
 				utils::pause();
 			}
@@ -195,6 +264,11 @@ namespace rsx
 
 	void dma_manager::join()
 	{
+		if (!m_thread) [[unlikely]]
+		{
+			return;
+		}
+
 		sync();
 		*m_thread = thread_state::aborting;
 	}

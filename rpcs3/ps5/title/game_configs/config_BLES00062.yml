@@ -1,0 +1,11 @@
+# Spider-Man 3 (BLES00062). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for
+# the game over them. Spider-Man 3's discs are BLUS30031, BLES00055 and BLES00056, the Collector's Editions BLUS30030 (RPCS3's compatibility
+# list), BLES00061 and BLES00062 (the PS5SX3 reports): every one gets the same file.
+# With Write Color Buffers off (RPCS3's default) the open city is far too bright, all day long: the RPCS3 wiki's fix for its lighting is
+# Write Color Buffers on, which the config database has for BLUS30030/BLUS30031/BLES00055/BLES00056 (game_configs_wiki) and not for
+# BLES00061/BLES00062. A TB14 BLUS30030 report ("everything is so bright 24/7 when you reach the open world") ran with a configuration file of
+# its own (Write Color Buffers false), so none of the recommended settings reached it; another TB14.2 BLUS30030 run had it on from them.
+# Required ("# required"): it goes over the person's ps5.yml and over a configuration file of their own too (shelf_merge.h); Write Color
+# Buffers chosen on the options sheet still wins.
+Video:
+  Write Color Buffers: true  # required

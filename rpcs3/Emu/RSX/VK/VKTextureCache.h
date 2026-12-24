@@ -13,6 +13,11 @@
 #include <memory>
 #include <vector>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h"
+#include <chrono>
+#endif
+
 namespace vk
 {
 	class cached_texture_section;
@@ -180,6 +185,14 @@ namespace vk
 			return managed_texture.get();
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx round 7 "rtkeep": the image this section reads back from, to compare with a render target being committed.
+		u64 ps5_image_id() const
+		{
+			return reinterpret_cast<u64>(vram_texture);
+		}
+#endif
+
 		std::unique_ptr<vk::viewable_image>& get_texture()
 		{
 			return managed_texture;
@@ -300,8 +313,16 @@ namespace vk
 		{
 			AUDIT(synchronized);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// ps5sx3-tod-rsx round 6 (a measurement, whatever is on): what the game reads back and how long the wait for the GPU takes
+			// (ps5/video/ps5_rsx_fast.h, the "[RSX] readbacks" line).
+			const auto rb_t0 = std::chrono::steady_clock::now();
+#endif
 			// Synchronize, reset dma_fence after waiting
 			vk::wait_for_event(dma_fence.get(), GENERAL_WAIT_TIMEOUT);
+#ifdef RPCS3_PLATFORM_PS5
+			const auto rb_t1 = std::chrono::steady_clock::now();
+#endif
 
 			// Calculate smallest range to flush - for framebuffers, the raster region is enough
 			const auto range = (context == rsx::texture_upload_context::framebuffer_storage) ? get_section_range() : get_confirmed_range();
@@ -316,6 +337,27 @@ namespace vk
 			}
 
 			vk::flush_dma(range.start, flush_length);
+
+#ifdef RPCS3_PLATFORM_PS5
+			{
+				const auto rb_t2 = std::chrono::steady_clock::now();
+				ps5::rsxfast::readback_info rb{};
+				rb.address = range.start;
+				rb.length = flush_length;
+				rb.width = width;
+				rb.height = height;
+				rb.pitch = rsx_pitch;
+				rb.format = gcm_format;
+				rb.context = static_cast<u32>(context);
+				rb.cause = ps5::rsxfast::t_rb_cause;
+				rb.rsx_thread = rsx::get_current_renderer()->is_current_thread();
+				rb.caller = reinterpret_cast<u64>(__builtin_return_address(0));
+				rb.wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(rb_t1 - rb_t0).count();
+				rb.copy_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(rb_t2 - rb_t1).count();
+				rb.image = reinterpret_cast<u64>(vram_texture);
+				ps5::rsxfast::note_readback(rb);
+			}
+#endif
 
 #if DEBUG_DMA_TILING
 			// Are we a tiled region?
@@ -491,7 +533,7 @@ namespace vk
 
 		void release_temporary_subresource(vk::image_view* view) override;
 
-		void initialize_subresource_from_memory(vk::command_buffer& cmd, vk::image* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type) const;
+		void initialize_subresource_from_memory(vk::command_buffer& cmd, vk::image* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type);
 
 		void update_image_contents(vk::command_buffer& cmd, vk::image_view* dst_view, const deferred_subresource& desc) override;
 

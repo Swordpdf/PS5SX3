@@ -85,6 +85,17 @@ namespace vk
 			return m_surface_format;
 		}
 
+		// The size the swapchain was made with (init() takes the surface's current extent when it has one), for the PS5 launcher.
+		u32 get_width() const
+		{
+			return m_width;
+		}
+
+		u32 get_height() const
+		{
+			return m_height;
+		}
+
 		bool is_headless() const
 		{
 			return (dev.get_present_queue() == VK_NULL_HANDLE);
@@ -223,5 +234,8 @@ namespace vk
 	struct WSI_config
 	{
 		bool supports_automatic_wm_reports = true;
+
+		// Set by instance::create_swapchain for surfaces made from a physical device's own displays (VK_KHR_display).
+		VkPhysicalDevice physical_device = VK_NULL_HANDLE;
 	};
 }

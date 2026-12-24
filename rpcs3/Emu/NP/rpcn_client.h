@@ -282,6 +282,12 @@ namespace rpcn
 		void disconnect();
 
 	public:
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 friends: the XMB's sign-in (the launcher sets it while the XMB shows) says nothing; a game's says "RPCN connected" as before.
+		static inline atomic_t<bool> s_ps5_quiet_login = false;
+		// PS5SX3 friends: a ticket for a service of PS5SX3's own (its social server), waited for here.
+		std::optional<std::vector<u8>> ps5_request_ticket(std::string_view service_id, const std::vector<u8>& cookie);
+#endif
 		~rpcn_client();
 		rpcn_client(rpcn_client& other)    = delete;
 		void operator=(const rpcn_client&) = delete;
@@ -318,6 +324,9 @@ namespace rpcn
 
 		std::vector<u64> get_new_messages();
 		std::optional<shared_ptr<std::pair<std::string, message_data>>> get_message(u64 id) const;
+#ifdef RPCS3_PLATFORM_PS5
+		u64 add_local_message(std::string sender, message_data mdata); // (2026-11-22) PS5SX3: a game started from an invite (np_handler.cpp)
+#endif
 		std::vector<std::pair<u64, shared_ptr<std::pair<std::string, message_data>>>> get_messages_and_register_cb(SceNpBasicMessageMainType type, bool include_bootable, message_cb_func cb_func, void* cb_param);
 		void remove_message_cb(message_cb_func cb_func, void* cb_param);
 		void mark_message_used(u64 id);
@@ -370,6 +379,7 @@ namespace rpcn
 		bool tus_get_multiuser_data_status(u32 req_id, SceNpCommunicationId& communication_id, const std::vector<SceNpOnlineId>& targetNpIdArray, SceNpTusSlotId slotId, s32 arrayNum, bool vuser);
 		bool tus_get_friends_data_status(u32 req_id, SceNpCommunicationId& communication_id, SceNpTusSlotId slotId, bool includeSelf, s32 sortType, s32 arrayNum);
 		bool tus_delete_multislot_data(u32 req_id, SceNpCommunicationId& communication_id, const SceNpOnlineId& targetNpId, vm::cptr<SceNpTusSlotId> slotIdArray, s32 arrayNum, bool vuser);
+		bool get_tss(u32 req_id, const SceNpCommunicationId& communication_id, s32 slot_id, u64 timestamp);
 		bool send_presence(const SceNpCommunicationId& pr_com_id, const std::string& pr_title, const std::string& pr_status, const std::string& pr_comment, const std::vector<u8>& pr_data);
 		bool unlock_trophy(const SceNpCommunicationId& communication_id, s32 trophy_id, s64 timestamp);
 		std::vector<std::pair<s32, s64>> sync_trophies(const SceNpCommunicationId& communication_id, const std::vector<std::pair<s32, s64>>& local_unlocked);

@@ -111,6 +111,12 @@ set_source_files_properties("../util/yaml.cpp" PROPERTIES
     SKIP_PRECOMPILE_HEADERS ON
 )
 
+# PS5SX3: the compressed savestate writer catches std::bad_alloc in its threads and says so (is_valid()) instead of ending the program
+set_source_files_properties("../util/serialization_ext.cpp" PROPERTIES
+    COMPILE_FLAGS "$<IF:$<CXX_COMPILER_ID:MSVC>,/EHsc,-fexceptions>"
+    SKIP_PRECOMPILE_HEADERS ON
+)
+
 # Crypto
 target_sources(rpcs3_emu PRIVATE
     ../Crypto/aes.cpp
@@ -585,7 +591,7 @@ target_sources(rpcs3_emu PRIVATE
     RSX/Utils/rsx_utils.cpp
 )
 
-if(NOT ANDROID AND NOT APPLE)
+if(NOT ANDROID AND NOT APPLE AND NOT RPCS3_PLATFORM_PS5)
     target_sources(rpcs3_emu PRIVATE
         RSX/GL/GLCommonDecompiler.cpp
         RSX/GL/GLCompute.cpp
@@ -622,6 +628,8 @@ endif()
 if(TARGET 3rdparty_vulkan)
     target_sources(rpcs3_emu PRIVATE
         RSX/VK/upscalers/fsr1/fsr_pass.cpp
+        RSX/VK/upscalers/nis/nis_pass.cpp
+        RSX/VK/upscalers/sgsr/sgsr_pass.cpp
         RSX/VK/vkutils/barriers.cpp
         RSX/VK/vkutils/buffer_object.cpp
         RSX/VK/vkutils/chip_class.cpp
@@ -728,4 +736,17 @@ endif()
 
 if(WAYLAND_FOUND)
     target_link_libraries(rpcs3_emu PRIVATE OpenGL::EGL)
+endif()
+
+if(RPCS3_PLATFORM_PS5)
+    # RPCS3-PS5 (m70): no stack protector in the RSX thread's code. The PS5 compiler wrapper turns it off, as every title of the PS5_Vulkan
+    # family is built, but ConfigureCompiler.cmake's -fstack-protector comes later on the command line and turned it back on: a guard load
+    # and a check in every function with a buffer on its stack, run_FIFO and FIFO_control::read_unsafe among them (about 1% of the RSX
+    # thread in a host profile of inFamous).
+    get_target_property(_ps5_emu_sources rpcs3_emu SOURCES)
+    foreach(_ps5_src IN LISTS _ps5_emu_sources)
+        if(_ps5_src MATCHES "^RSX/" OR _ps5_src MATCHES "/ps5/video/" OR _ps5_src MATCHES "/ps5/platform/ps5_frameprof")
+            set_source_files_properties(${_ps5_src} PROPERTIES COMPILE_OPTIONS "-fno-stack-protector")
+        endif()
+    endforeach()
 endif()

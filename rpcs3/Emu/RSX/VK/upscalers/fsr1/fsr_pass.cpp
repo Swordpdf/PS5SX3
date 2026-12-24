@@ -397,6 +397,65 @@ namespace vk
 				}
 			}
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3, 2026-11-15): a picture already the size of the output (a 720p game at 300% on the 4K display, 1080p at 200%) gets
+		// FSR's sharpening (RCAS) alone, so that FidelityFX CAS Sharpening Intensity does something there; RPCS3 only blits it. TB19.8-TB21
+		// reports: 42 % of the FSR sessions ran at 300%, where FSR, bilinear and the sharpening slider looked the same. 0 sharpening: the blit.
+		else if (input_size.width == output_size.width && input_size.height == output_size.height && g_cfg.video.rcas_sharpening_intensity > 0 &&
+			std::min(request.srcOffsets[0].x, request.srcOffsets[1].x) == 0 && std::min(request.srcOffsets[0].y, request.srcOffsets[1].y) == 0)
+		{
+			ensure((mode & (UPSCALE_LEFT_VIEW | UPSCALE_RIGHT_VIEW)) != (UPSCALE_LEFT_VIEW | UPSCALE_RIGHT_VIEW));
+
+			auto& m_output_data = (mode & UPSCALE_LEFT_VIEW) ? m_output_left : m_output_right;
+			if (!m_output_data || m_output_data->width() != output_size.width || m_output_data->height() != output_size.height)
+			{
+				initialize_image(output_size.width, output_size.height, mode);
+			}
+
+			if (m_output_data)
+			{
+				auto cs_rcas_task = vk::get_compute_task<vk::FidelityFX::rcas_pass>();
+
+				src->push_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+				m_output_data->change_layout(cmd, VK_IMAGE_LAYOUT_GENERAL);
+
+				// RCAS straight from the frame
+				cs_rcas_task->run(cmd, src, m_output_data.get(), input_size, output_size);
+
+				src->pop_layout(cmd);
+				src_image = m_output_data.get();
+
+				if (mode & UPSCALE_AND_COMMIT)
+				{
+					vk::insert_image_memory_barrier(cmd,
+						m_output_data->value,
+						m_output_data->current_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+						VK_PIPELINE_STAGE_TRANSFER_BIT,
+						VK_ACCESS_SHADER_WRITE_BIT,
+						VK_ACCESS_TRANSFER_READ_BIT,
+						{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 });
+
+					m_output_data->current_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+					output_request.srcOffsets[0].x = 0;
+					output_request.srcOffsets[1].x = output_size.width;
+					output_request.srcOffsets[0].y = 0;
+					output_request.srcOffsets[1].y = output_size.height;
+
+					if (request.srcOffsets[0].x > request.srcOffsets[1].x)
+					{
+						std::swap(output_request.srcOffsets[0].x, output_request.srcOffsets[1].x);
+					}
+
+					if (request.srcOffsets[0].y > request.srcOffsets[1].y)
+					{
+						std::swap(output_request.srcOffsets[0].y, output_request.srcOffsets[1].y);
+					}
+				}
+			}
+		}
+#endif
 
 		if (mode & UPSCALE_AND_COMMIT)
 		{

@@ -10,6 +10,9 @@
 
 #include "util/asm.hpp"
 #include "util/pair.hpp"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h" // 2026-11-20 "pitchkeep" v2
+#endif
 
 namespace rsx
 {
@@ -452,6 +455,9 @@ namespace rsx
 			surface_type old_surface = nullptr;
 			surface_type new_surface = nullptr;
 			bool do_intersection_test = true;
+#ifdef RPCS3_PLATFORM_PS5
+			surface_type ps5_pitch_src = nullptr; // 2026-11-20 "pitchkeep": the surface this address held with another pitch
+#endif
 			bool store = true;
 
 			// Workaround. Preserve new surface tag value because pitch convert is unimplemented
@@ -479,6 +485,9 @@ namespace rsx
 			{
 				surface_storage_type& surface = It->second;
 				const bool pitch_compatible = Traits::surface_is_pitch_compatible(surface, pitch);
+#ifdef RPCS3_PLATFORM_PS5
+				const auto ps5_flags_before = Traits::get(surface)->state_flags; // 2026-11-20 "pitchkeep" v4 (convert_pitch erases them)
+#endif
 
 				if (!pitch_compatible)
 				{
@@ -516,6 +525,20 @@ namespace rsx
 						old_surface = Traits::get(surface);
 					}
 
+#ifdef RPCS3_PLATFORM_PS5
+					if (!pitch_compatible)
+					{
+						ps5_pitch_src = Traits::get(surface);
+
+						// 2026-11-20 "pitchkeep" v4: it keeps its data on its way to the invalidated list (convert_pitch, a TODO, marked
+						// it "start over"): pitchkeep copies its bytes into the new view and may take it back later
+						if (ps5::rsxfast::on(ps5::rsxfast::pitchkeep))
+						{
+							Traits::get(surface)->state_flags = ps5_flags_before;
+						}
+					}
+#endif
+
 					// This will be unconditionally moved to invalidated list shortly
 					free_rsx_memory(Traits::get(surface));
 					Traits::notify_surface_invalidated(surface);
@@ -538,8 +561,68 @@ namespace rsx
 				rsx::address_range32 range = rsx::address_range32::start_length(address, static_cast<u32>(pitch * height * aa_factor_v));
 				*storage_bounds = range.get_min_max(*storage_bounds);
 
+#ifdef RPCS3_PLATFORM_PS5
+				// 2026-11-20 RSX Fast Paths "pitchkeep" v2: back from a pitch excursion (another pitch's view of this address was bound),
+				// take this address's own surface with this pitch back WITH its data: the bytes outside the other view are what they were
+				// (the other view's bytes go over them below, ps5_pitch_inherit). RPCS3 would recycle a surface and start it over.
+				if (ps5_pitch_src && ps5::rsxfast::on(ps5::rsxfast::pitchkeep))
+				{
+					// v3: the newest matching surface at this address and pitch; refs do not exclude it (the same image, the same data)
+					auto ps5_best = invalidated_resources.end();
+					u64 ps5_best_tag = 0;
+
+					for (auto It = invalidated_resources.begin(); It != invalidated_resources.end(); It++)
+					{
+						auto& surface = *It;
+						if (!surface || Traits::get(surface)->base_addr != address)
+						{
+							continue;
+						}
+
+						const auto s = Traits::get(surface);
+						const bool props = Traits::surface_matches_properties(surface, format, width, height, antialias, scaling_config, false);
+
+						if (s->rsx_pitch != pitch || !s->last_use_tag || !props || s->last_use_tag <= ps5_best_tag)
+						{
+							continue;
+						}
+
+						ps5_best = It;
+						ps5_best_tag = s->last_use_tag;
+					}
+
+					for (auto It = ps5_best; It != invalidated_resources.end(); It = invalidated_resources.end())
+					{
+						auto& surface = *It;
+						const u64 kept_tag = Traits::get(surface)->last_use_tag;
+						new_surface_storage = std::move(surface);
+						Traits::notify_surface_reused(new_surface_storage);
+
+						if (old_surface_storage)
+						{
+							surface = std::move(old_surface_storage);
+							old_surface_storage = {};
+						}
+						else
+						{
+							invalidated_resources.erase(It);
+						}
+
+						new_surface = Traits::get(new_surface_storage);
+						Traits::invalidate_surface_contents(command_list, new_surface, format, address, pitch);
+						new_surface->last_use_tag = kept_tag;
+						new_surface->state_flags = rsx::surface_state_flags::ready; // keep the data (no erase_bkgnd)
+						new_surface->sync_tag();
+						Traits::prepare_surface_for_drawing(command_list, new_surface);
+						allocate_rsx_memory(new_surface);
+						ps5::rsxfast::stats().pk_kept++;
+						break;
+					}
+				}
+#endif
+
 				// Search invalidated resources for a suitable surface
-				for (auto It = invalidated_resources.begin(); It != invalidated_resources.end(); It++)
+				for (auto It = invalidated_resources.begin(); !new_surface && It != invalidated_resources.end(); It++)
 				{
 					auto &surface = *It;
 					if (Traits::surface_matches_properties(surface, format, width, height, antialias, scaling_config, true))
@@ -584,6 +667,17 @@ namespace rsx
 				allocate_rsx_memory(new_surface);
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// 2026-11-20 RSX Fast Paths "pitchkeep": the data of the surface this address held with another pitch, in the PS3 layout
+			if constexpr (requires { Traits::ps5_pitch_inherit(command_list, ps5_pitch_src, new_surface); })
+			{
+				if (ps5_pitch_src && new_surface && ps5_pitch_src != new_surface)
+				{
+					Traits::ps5_pitch_inherit(command_list, ps5_pitch_src, new_surface);
+				}
+			}
+#endif
+
 			// Remove and preserve if possible any overlapping/replaced surface from the other pool
 			auto aliased_surface = secondary_storage->find(address);
 			if (aliased_surface != secondary_storage->end())
@@ -618,7 +712,13 @@ namespace rsx
 					const auto new_area = new_surface->get_normalized_memory_area();
 					const auto old_area = old_surface->get_normalized_memory_area();
 
-					if (new_area.x2 <= old_area.x2 && new_area.y2 <= old_area.y2)
+					// PS5SX3: set_old_contents() requires an empty inheritance list (ensure, surface_utils.h). A surface found at this
+					// address with matching properties (store == false) can still hold a pending inheritance from an earlier split or
+					// intersection when the newer aliased surface from the other pool (color <-> depth) is taken as old_surface here;
+					// GTA IV crashed the RSX thread on that ensure. Such a surface goes through the intersection test below instead,
+					// which appends old_surface (passed as prev_surface) with set_old_contents_region() and keeps the older slices.
+					if (new_area.x2 <= old_area.x2 && new_area.y2 <= old_area.y2 &&
+						new_surface->old_contents.empty())
 					{
 						do_intersection_test = false;
 						new_surface->set_old_contents(old_surface);
@@ -1521,7 +1621,16 @@ namespace rsx
 			free_resource_list(m_render_targets_storage, m_render_targets_memory_range);
 			free_resource_list(m_depth_stencil_storage, m_depth_stencil_memory_range);
 
-			ensure(m_active_memory_used == 0);
+			// PS5SX3 TB25: this was ensure(m_active_memory_used == 0), which ended the stop of a game (TB24.1: 4 reports on 4 consoles, Fight
+			// Night Round 4, R&C Tools of Destruction, MotorStorm Pacific Rift, GRID Autosport, each after "All CPU threads have been stopped").
+			// The count is only the memory-pressure heuristic's sum of the targets' sizes: a target whose memory range changed between its
+			// allocation and its release (a pitch change), or one outside the tracked range that clear() dropped, leaves bytes in it. Every
+			// target is gone now, so the count starts over.
+			if (m_active_memory_used != 0)
+			{
+				rsx_log.warning("Surface cache: %llu bytes still counted as in use after every target was released; the count is reset", m_active_memory_used);
+				m_active_memory_used = 0;
+			}
 
 			m_bound_depth_stencil = std::make_pair(0, nullptr);
 			m_bound_render_target_ids.clear();

@@ -5,6 +5,8 @@
 #include "Utilities/StrUtil.h"
 #include "rpcn_client.h"
 
+#include <random>
+
 #ifdef _WIN32
 #include <WS2tcpip.h>
 #endif
@@ -96,6 +98,84 @@ namespace np
 		std::memcpy(npid_str, npid.handle.data, 16);
 		return std::string(npid_str);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	namespace
+	{
+		std::string log_tag(const char* kind, std::string_view value)
+		{
+			if (value.empty())
+			{
+				return "(none)";
+			}
+
+			static const u64 salt = []
+			{
+				std::random_device rd;
+				return (static_cast<u64>(rd()) << 32) | rd();
+			}();
+
+			u64 h = 0xcbf29ce484222325ull ^ salt;
+
+			for (const char c : value)
+			{
+				h = (h ^ static_cast<u8>(c)) * 0x100000001b3ull;
+			}
+
+			return fmt::format("%s-%04x", kind, static_cast<u32>((h >> 32) ^ h) & 0xffff);
+		}
+	}
+
+	std::string log_npid(const SceNpId& npid)
+	{
+		return log_tag("player", npid_to_string(npid));
+	}
+
+	std::string log_name(std::string_view name)
+	{
+		return log_tag("name", name.substr(0, name.find('\0')));
+	}
+
+	std::string log_ip(u32 addr)
+	{
+		u8 b[4];
+		std::memcpy(b, &addr, 4);
+
+		if (addr == 0)
+			return "(no address)";
+		if (b[0] == 127)
+			return "(loopback)";
+		if (b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && (b[1] & 0xc0) == 64))
+			return "(LAN address)";
+
+		return "(internet address)";
+	}
+
+	std::string log_text(std::string_view text)
+	{
+		return fmt::format("(%u bytes)", static_cast<u32>(text.size()));
+	}
+#else
+	std::string log_npid(const SceNpId& npid)
+	{
+		return npid_to_string(npid);
+	}
+
+	std::string log_name(std::string_view name)
+	{
+		return std::string(name.substr(0, name.find('\0')));
+	}
+
+	std::string log_ip(u32 addr)
+	{
+		return ip_to_string(addr);
+	}
+
+	std::string log_text(std::string_view text)
+	{
+		return std::string(text);
+	}
+#endif
 
 	void string_to_online_name(std::string_view str, SceNpOnlineName& online_name)
 	{

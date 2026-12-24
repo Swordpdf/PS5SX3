@@ -17,6 +17,10 @@
 #include "util/sysinfo.hpp"
 #include "util/fnv_hash.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_cache_full.h"
+#endif
+
 namespace rsx
 {
 	template <typename pipeline_storage_type, typename backend_storage>
@@ -305,16 +309,46 @@ namespace rsx
 			std::string fp_name = root_path + "/raw/" + fmt::format("%llX.fp", data.fragment_program_hash);
 			std::string vp_name = root_path + "/raw/" + fmt::format("%llX.vp", data.vertex_program_hash);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (PS5SX3 TB11): on a full storage a write here returns short instead of ending the emulator (Utilities/File.h,
+			// fs::cache_writes): the file it cut short is removed, and the entry is not saved (ps5/filesystem/ps5_cache_full.h tells once).
+			fs::cache_writes cache_scope;
+			const auto left_out = [&](const std::string& path)
+			{
+				if (!cache_scope.full())
+				{
+					return false;
+				}
+
+				fs::remove_file(path);
+				rsx_log.warning("shaders_cache: the storage is full: %s is not saved", path);
+				ps5::cachefull::tell("shader cache", path);
+				return true;
+			};
+#else
+			const auto left_out = [](const std::string&) { return false; };
+#endif
+
 			// Writeback to cache either if file does not exist or it is invalid (unexpected size)
 			// Note: fs::write_file is not atomic, if the process is terminated in the middle an empty file is created
 			if (fs::stat_t s{}; !fs::get_stat(fp_name, s) || s.size != fp.ucode_length)
 			{
 				fs::write_file(fp_name, fs::rewrite, fp.get_data(), fp.ucode_length);
+
+				if (left_out(fp_name))
+				{
+					return;
+				}
 			}
 
 			if (fs::stat_t s{}; !fs::get_stat(vp_name, s) || s.size != vp.data.size() * sizeof(u32))
 			{
 				fs::write_file(vp_name, fs::rewrite, vp.data);
+
+				if (left_out(vp_name))
+				{
+					return;
+				}
 			}
 
 			const u32 state_params[] =
@@ -339,6 +373,7 @@ namespace rsx
 			const std::string pipeline_file_name = fmt::format("%llX+%llX+%llX+%llX.bin", data.vertex_program_hash, data.fragment_program_hash, data.pipeline_storage_hash, state_hash);
 			const std::string pipeline_path = root_path + "/pipelines/" + pipeline_class_name + "/" + version_prefix + "/" + pipeline_file_name;
 			fs::write_file(pipeline_path, fs::rewrite, &data, sizeof(data));
+			left_out(pipeline_path);
 		}
 
 		RSXVertexProgram load_vp_raw(u64 program_hash) const

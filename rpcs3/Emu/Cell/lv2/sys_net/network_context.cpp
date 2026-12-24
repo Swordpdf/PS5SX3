@@ -4,14 +4,30 @@
 #include "Emu/Cell/Modules/sceNp.h" // for SCE_NP_PORT
 
 #include "network_context.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/NP/np_dnshook.h"
+#endif
 #include "sys_net_helpers.h"
 
 LOG_CHANNEL(sys_net);
 
+// PS5SX3: the RPCN client thread calls the helpers below from outside the game. While a game boots, g_fxo is reset (trap
+// bytes 0xCC) and p2p_context is built later; a lock on list_p2p_ports_mutex in that memory ended the thread with
+// "shared_mutex underflow" (TB24 C-RPCN-BOOT-P2P). try_get only returns an object that is fully constructed.
+bool rpcn_p2p_context_ready()
+{
+	return g_fxo->is_init<p2p_context>();
+}
+
 // Used by RPCN to send signaling packets to RPCN server(for UDP hole punching)
 bool send_packet_from_p2p_port_ipv4(const std::vector<u8>& data, const sockaddr_in& addr)
 {
-	auto& nc = g_fxo->get<p2p_context>();
+	auto* const nc_ptr = g_fxo->try_get<p2p_context>();
+	if (!nc_ptr)
+	{
+		return false;
+	}
+	auto& nc = *nc_ptr;
 	{
 		std::lock_guard list_lock(nc.list_p2p_ports_mutex);
 		if (nc.list_p2p_ports.contains(SCE_NP_PORT))
@@ -46,7 +62,12 @@ bool send_packet_from_p2p_port_ipv4(const std::vector<u8>& data, const sockaddr_
 
 bool send_packet_from_p2p_port_ipv6(const std::vector<u8>& data, const sockaddr_in6& addr)
 {
-	auto& nc = g_fxo->get<p2p_context>();
+	auto* const nc_ptr = g_fxo->try_get<p2p_context>();
+	if (!nc_ptr)
+	{
+		return false;
+	}
+	auto& nc = *nc_ptr;
 	{
 		std::lock_guard list_lock(nc.list_p2p_ports_mutex);
 		if (nc.list_p2p_ports.contains(SCE_NP_PORT))
@@ -73,7 +94,12 @@ bool send_packet_from_p2p_port_ipv6(const std::vector<u8>& data, const sockaddr_
 std::vector<std::vector<u8>> get_rpcn_msgs()
 {
 	std::vector<std::vector<u8>> msgs;
-	auto& nc = g_fxo->get<p2p_context>();
+	auto* const nc_ptr = g_fxo->try_get<p2p_context>();
+	if (!nc_ptr)
+	{
+		return msgs;
+	}
+	auto& nc = *nc_ptr;
 	{
 		std::lock_guard list_lock(nc.list_p2p_ports_mutex);
 		if (nc.list_p2p_ports.contains(SCE_NP_PORT))
@@ -203,11 +229,40 @@ void network_thread::operator()()
 		// Wait with 1ms timeout
 #ifdef _WIN32
 		windows_poll(fds, ::size32(socklist), 1, connecting);
+#elif defined(RPCS3_PLATFORM_PS5)
+		if (::poll(fds.data(), socklist.size(), 1) < 0)
+		{
+			// PS5: say once why, and do not spin on a poll() that fails at once
+			const int native_error = errno;
+			static atomic_t<bool> s_logged{false};
+
+			if (!s_logged.exchange(true))
+			{
+				sys_net.error("PS5: the network thread's poll() of %u socket(s) failed: errno %d", ::size32(socklist), native_error);
+			}
+
+			thread_ctrl::wait_for(1000);
+		}
 #else
 		::poll(fds.data(), socklist.size(), 1);
 #endif
 
 		std::lock_guard lock(mutex_thread_loop);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB23: a reply np_dnshook holds for a socket (its IP swap list's, or the secondary DNS fallback's, which comes while the game
+		// waits) is on no native socket: it wakes the socket's readers as data on it would.
+		if (auto& dnshook = g_fxo->get<np::dnshook>(); dnshook.has_queued())
+		{
+			for (usz i = 0; i < socklist.size(); i++)
+			{
+				if (fds[i].fd >= 0 && (fds[i].events & POLLIN) && dnshook.has_dns_packet(socklist[i]->get_lv2_id()))
+				{
+					fds[i].revents |= POLLIN;
+				}
+			}
+		}
+#endif
 
 		for (usz i = 0; i < socklist.size(); i++)
 		{

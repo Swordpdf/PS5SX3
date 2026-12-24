@@ -1,0 +1,67 @@
+// RPCS3-PS5: the PS3 firmware, installed from a PUP in RPCS3's root (see ps5_firmware.cpp).
+//
+// Copyright (C) 2026 swordpdf
+// SPDX-License-Identifier: GPL-2.0-only
+
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace ps5::firmware
+{
+	// <root>/PS3UPDAT.PUP
+	std::string pup_path();
+
+	// The firmware version a PUP holds ("4.92"), or empty when it is not a usable PUP (`error` says why).
+	std::string pup_version(const std::string& path, std::string* error = nullptr);
+
+	// The installed firmware's version, or empty.
+	std::string installed_version();
+
+	struct install_options
+	{
+		bool notify = true;                                        // the console's notifications
+		std::function<void(size_t done, size_t total)> progress;   // after each of the PUP's packages
+		std::function<void()> extracting;                          // the PUP is good and its packages are about to be written
+	};
+
+	// Installs the PUP at path into dev_flash unless its version is the one installed and complete (RPCS3's core must be
+	// initialised and stopped). False only when an installation was needed and failed; the log (and `error`) says why.
+	bool install_from(const std::string& path, const install_options& opt = {}, std::string* error = nullptr);
+
+	// install_from(pup_path()) when the file is there, on a thread of its own (the main thread waits for it). A start that ended while the
+	// PUP was being checked (or twice in a row while it was being installed) leaves pup_guard_path() behind: the next start does not install
+	// that same file again, says so in the log and on the screen, and leaves the file where it is. Another PUP (another size or date), or
+	// the guard file removed, is tried again.
+	bool install_if_present();
+
+	// <root>/PS3UPDAT.PUP.install-started
+	std::string pup_guard_path();
+
+	// ---- the firmware's libraries (the launcher's per-game "Firmware libraries") ----
+	//
+	// RPCS3 runs the libraries of dev_flash/sys/external as its own built-in versions (HLE) unless it is told to load the firmware's code
+	// (LLE), and without the firmware's liblv2.sprx every library is forced to HLE for the boot (ps5_emu_fixups.cpp), so choosing LLE only has
+	// a meaning once the firmware is installed.
+	enum class libraries_state
+	{
+		ready,       // liblv2.sprx is there and no installation was cut short
+		missing,     // no firmware
+		incomplete,  // an installation that did not finish (its marker is there, or the version is installed but liblv2.sprx is not)
+	};
+
+	libraries_state libraries_status();
+
+	// A library of dev_flash/sys/external that RPCS3 can be told to load either way (its table g_prx_list names it).
+	struct external_library
+	{
+		std::string name;         // "libvdec.sprx"
+		bool hle_default = false; // RPCS3's table: built-in unless told otherwise
+	};
+
+	// Those files of dev_flash/sys/external, sorted by name; none when the folder is not there. Reads the folder only (at most 4096 entries).
+	std::vector<external_library> external_libraries();
+}

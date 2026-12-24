@@ -17,6 +17,10 @@
 #include <bcrypt.h>
 #endif
 
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+#include "ps5/platform/libc/ps5_entropy.h"
+#endif
+
 struct lv2_update_manager
 {
 	lv2_update_manager() noexcept
@@ -141,6 +145,12 @@ error_code sys_ss_random_number_generator(u64 pkg_id, vm::ptr<void> buf, u64 siz
 	if (auto ret = BCryptGenRandom(nullptr, temp.get(), static_cast<ULONG>(size), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
 	{
 		fmt::throw_exception("sys_ss_random_number_generator(): BCryptGenRandom failed (0x%08x)", ret);
+	}
+#elif defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+	// RPCS3-PS5 (m39): a title cannot open /dev/urandom (LittleBigPlanet stopped at boot here); the CPU's generator fills it
+	if (rpcs3_ps5_random_bytes(temp.get(), size) != 0)
+	{
+		fmt::throw_exception("sys_ss_random_number_generator(): the CPU's random generator failed");
 	}
 #else
 	fs::file rnd{"/dev/urandom"};

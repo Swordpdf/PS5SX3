@@ -147,6 +147,14 @@ namespace vk
 		std::unordered_map<u64, std::unique_ptr<vk::image_view>> views;
 		viewable_image* clone();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 m58, ps5.yml "RSX Fast Paths: views" (ps5/video/ps5_rsx_fast.h): the last view get_view returned, by what it was asked for
+		// (the remap's encoding and the aspect mask) and the native component map it was made under. Forgotten when the views are.
+		u64 m_ps5_last_view_key = ~0ull;
+		u32 m_ps5_last_view_map = 0;
+		image_view* m_ps5_last_view = nullptr;
+#endif
+
 	public:
 		using image::image;
 

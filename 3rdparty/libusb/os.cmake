@@ -90,6 +90,13 @@ elseif (UNIX)
 		if(NOT ANDROID)
 			list(APPEND LIBUSB_LIBRARIES rt)
 		endif()
+	elseif(RPCS3_PLATFORM_PS5)
+		# A PS5 title has no USB access: libusb's null backend, which reports no devices.
+		set(PLATFORM_SRC
+			null_usb.c
+			threads_posix.c
+			events_posix.c
+		)
 	endif()
 endif()
 

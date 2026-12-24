@@ -1,0 +1,80 @@
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -106,6 +106,8 @@
+    /* Host memory the application owns (buffer_from_ptr), which the buffer
+     * does not free. */
+    bool imported;
++   /* PS5SX3 (TB7): its kind for radv_ps5_allocated_by_kind (radv_ps5_bo_kind). */
++   uint8_t kind;
+ };
+ 
+ static inline struct radv_ps5_bo *
+@@ -181,6 +183,14 @@
+ /* Direct memory held by every winsys in the process. */
+ extern uint64_t radv_ps5_allocated_bytes;
+ 
++/* PS5SX3 (TB7): the same by kind, and the buffers of each kind: 0 the application's memory (RADV's priorities up to
++ * RADV_BO_PRIORITY_APPLICATION_MAX), 1 query pools, 2 priority 30 in the 32-bit window (descriptor pools), 3 priority 30 elsewhere
++ * (upload buffers, fences), 4 priority 31 in the 32-bit window (shader arenas), 5 priority 31 elsewhere (scratch, command streams),
++ * 6 anything else. Read by the title's [MEM] lines (weak symbols there). */
++#define RADV_PS5_BO_KINDS 7
++extern uint64_t radv_ps5_allocated_by_kind[RADV_PS5_BO_KINDS];
++extern uint64_t radv_ps5_buffers_by_kind[RADV_PS5_BO_KINDS];
++
+ void radv_ps5_bo_init_functions(struct radv_ps5_winsys *ws);
+ void radv_ps5_cs_init_functions(struct radv_ps5_winsys *ws);
+ 
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+@@ -21,6 +21,24 @@
+  * 2^47 (R86-R88). */
+ 
+ uint64_t radv_ps5_allocated_bytes;
++uint64_t radv_ps5_allocated_by_kind[RADV_PS5_BO_KINDS];
++uint64_t radv_ps5_buffers_by_kind[RADV_PS5_BO_KINDS];
++
++/* PS5SX3 (TB7): see radv_ps5_allocated_by_kind in radv_ps5_winsys.h. */
++static uint8_t
++radv_ps5_bo_kind(unsigned priority, enum radeon_bo_flag flags)
++{
++   const bool window32 = flags & RADEON_FLAG_32BIT;
++   if (priority <= RADV_BO_PRIORITY_APPLICATION_MAX)
++      return 0;
++   if (priority == RADV_BO_PRIORITY_QUERY_POOL)
++      return 1;
++   if (priority == RADV_BO_PRIORITY_DESCRIPTOR)
++      return window32 ? 2 : 3;
++   if (priority == RADV_BO_PRIORITY_SHADER)
++      return window32 ? 4 : 5;
++   return 6;
++}
+ 
+ /* Memory reports (VK_EXT_device_memory_report) name a buffer by an id that is
+  * never 0 and never reused. */
+@@ -31,7 +49,6 @@
+                        enum radeon_bo_flag flags, unsigned priority, uint64_t replay_address,
+                        struct radeon_winsys_bo **out_bo)
+ {
+-   (void)priority;
+    struct radv_ps5_winsys *const ws = radv_ps5_winsys(rws);
+    *out_bo = NULL;
+ 
+@@ -93,6 +110,9 @@
+    }
+ 
+    p_atomic_add(&radv_ps5_allocated_bytes, bo->memory.bytes);
++   bo->kind = radv_ps5_bo_kind(priority, flags);
++   p_atomic_add(&radv_ps5_allocated_by_kind[bo->kind], bo->memory.bytes);
++   p_atomic_inc(&radv_ps5_buffers_by_kind[bo->kind]);
+    if (domain & RADEON_DOMAIN_VRAM)
+       p_atomic_add(&ws->allocated_vram, bo->memory.bytes);
+    else
+@@ -120,6 +140,8 @@
+       return;
+    }
+    p_atomic_add(&radv_ps5_allocated_bytes, -(int64_t)bo->memory.bytes);
++   p_atomic_add(&radv_ps5_allocated_by_kind[bo->kind], -(int64_t)bo->memory.bytes);
++   p_atomic_dec(&radv_ps5_buffers_by_kind[bo->kind]);
+    if (bo->base.initial_domain & RADEON_DOMAIN_VRAM)
+       p_atomic_add(&ws->allocated_vram, -(int64_t)bo->memory.bytes);
+    else

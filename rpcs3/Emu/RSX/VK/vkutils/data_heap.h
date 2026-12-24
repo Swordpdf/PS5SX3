@@ -53,6 +53,15 @@ namespace vk
 		void create(VkBufferUsageFlags usage, usz size, rsx::flags32_t flags, const char* name, usz guard = 0x10000, VkBool32 notify = VK_FALSE);
 		void destroy();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx "RSX Fast Paths: vring" (ps5/video/ps5_rsx_fast.h): grow to `bytes` (a multiple of 64 MiB) now, the way an allocation
+		// that does not fit grows the heap (a new buffer; the old one is disposed once the GPU is done with it; heap_changed raised).
+		bool ps5_grow_to(usz bytes)
+		{
+			return bytes > size() && grow(bytes - size());
+		}
+#endif
+
 		template <typename T = void>
 		T* map(usz offset, usz size)
 		{

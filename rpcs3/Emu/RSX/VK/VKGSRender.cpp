@@ -8,6 +8,16 @@
 #include "VKCommonPipelineLayout.h"
 #include "VKCompute.h"
 #include "VKGSRender.h"
+#ifdef RPCS3_PLATFORM_PS5
+void ps5_draw_caches_reset(); // VKVertexBuffers.cpp (m64, m67)
+void ps5_layout_reset();      // VKDraw.cpp (m67)
+#include "ps5/video/ps5_vkq.h"
+#include "ps5/video/ps5_latency.h"
+#include "ps5/video/ps5_rsx_fast.h"
+#include "ps5/platform/ps5_title_quirks.h" // TB23: base_instance_draw
+#include "ps5/logging/ps5_log.h"
+#include "Emu/System.h"
+#endif
 #include "VKHelpers.h"
 #include "VKRenderPass.h"
 #include "VKResourceManager.h"
@@ -469,6 +479,13 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 	}
 
 	m_device = const_cast<vk::render_device*>(&m_swapchain->get_device());
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB23: upstream #19987's draw index from the base instance, for the listed games only (ps5_title_quirks.h), set before any
+	// shader is made and kept for the whole run
+	m_device->ps5_base_instance_draw = ps5::quirks::base_instance_draw(Emu.GetTitleID());
+	ps5::log::info("RSX", "draw parameters index: %s (%s)", m_device->ps5_base_instance_draw ? "the base instance (upstream #19987)" : "the push constant",
+		m_device->ps5_base_instance_draw ? "a listed game" : "every game not listed in ps5_title_quirks.h base_instance_draw");
+#endif
 	vk::set_current_renderer(m_swapchain->get_device());
 	vk::init();
 
@@ -515,6 +532,10 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 	// Below here, we do not bind these persistently. Each draw call specifies the range manually so we do not need heap_grow notifications.
 	m_instancing_buffer_ring_info.create(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_TRANSFORM_CONSTANTS_BUFFER_SIZE_M * 0x100000, vk::heap_pool_default, "instancing data buffer");
 	m_index_buffer_ring_info.create(VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_INDEX_RING_BUFFER_SIZE_M * 0x100000, vk::heap_pool_default, "index buffer");
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_draw_caches_reset(); // m64, m67: "RSX Fast Paths: indices, vcache" start empty with this renderer's rings (VKVertexBuffers.cpp)
+	ps5_layout_reset();      // m67: "RSX Fast Paths: layout" keeps nothing from an earlier renderer (VKDraw.cpp)
+#endif
 	m_texture_upload_buffer_ring_info.create(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_TEXTURE_UPLOAD_RING_BUFFER_SIZE_M * 0x100000, vk::heap_pool_default, "texture upload buffer", 32 * 0x100000);
 
 	vk::data_heap_manager::register_ring_buffers
@@ -559,6 +580,9 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 
 	const auto& limits = m_device->gpu().get_limits();
 	m_texbuffer_view_size = std::min(limits.maxTexelBufferElements, VK_ATTRIB_RING_BUFFER_SIZE_M * 0x100000u);
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::rsxfast::stats().ubo_range = limits.maxUniformBufferRange; // ps5sx3-tod-desc: printed with dcache's miss counters
+#endif
 
 	// Initialize bulk allocators
 	m_vertex_env_allocator = std::make_unique<rsx::data_heap::bulk_allocator<256, 96>>(
@@ -582,6 +606,9 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 	}
 
 	m_max_async_frames = m_swapchain->get_swap_image_count();
+#ifdef RPCS3_PLATFORM_PS5
+	m_max_async_frames = ps5::latency::frames_in_flight(m_max_async_frames, ps5::latency::swapchain_images()); // TB11: 2 (ps5_latency.h)
+#endif
 	m_frame_context_storage.resize(m_max_async_frames);
 	m_current_frame = &m_frame_context_storage[0];
 
@@ -665,6 +692,21 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 		backend_config.supports_hw_a2c = true;
 		backend_config.supports_hw_a2c_1spp = true;
 		backend_config.supports_hw_a2one = m_device->get_alpha_to_one_support();
+	}
+
+	// Framebufferless rendering. Zero-attachment subpasses can only rasterize at the sample counts reported for them.
+	const VkSampleCountFlags required_sample_counts = (g_cfg.video.antialiasing_level == msaa_level::_auto)
+		? VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT
+		: VK_SAMPLE_COUNT_1_BIT;
+
+	if (const auto supported_sample_counts = m_device->gpu().get_limits().framebufferNoAttachmentsSampleCounts & required_sample_counts;
+		supported_sample_counts == required_sample_counts)
+	{
+		backend_config.supports_framebufferless_rendering = true;
+	}
+	else
+	{
+		rsx_log.warning("Framebufferless rendering is not supported with the current MSAA configuration. Some occlusion queries may return incorrect results.");
 	}
 
 	// NOTE: On NVIDIA cards going back decades (including the PS3) there is a slight normalization inaccuracy in compressed formats.
@@ -812,6 +854,12 @@ VKGSRender::~VKGSRender()
 	//Wait for device to finish up with resources
 	vkDeviceWaitIdle(*m_device);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// m73: frame generation's images and pipelines (VKPresent.cpp, ps5/video/ps5_framegen.h)
+	extern void ps5_framegen_release();
+	ps5_framegen_release();
+#endif
+
 	// Globals. TODO: Refactor lifetime management
 	if (auto async_scheduler = g_fxo->try_get<vk::AsyncTaskScheduler>())
 	{
@@ -869,7 +917,15 @@ VKGSRender::~VKGSRender()
 	m_rtts.destroy();
 	m_texture_cache.destroy();
 
+	// PS5SX3 TB9: the protections the texture cache deferred (Host/MM.cpp) are applied before guest memory goes, not at the next game's first
+	// flush. A normal stop applied them in the RSX thread's last task; after a fatal error in the RSX thread nothing did (and the title goes
+	// on to the menu and the next game in this process).
+	rsx::mm_flush();
+
 	m_overlay_recording_img.reset();
+#ifdef RPCS3_PLATFORM_PS5
+	m_ps5_framedump_img.reset();
+#endif
 	m_stencil_mirror_sampler.reset();
 
 	// Queries
@@ -1072,6 +1128,12 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 	bool surface_cache_relieved = false;
 	const auto mem_info = m_device->get_memory_mapping();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB16 (upstream RPCS3 #19391): the PS5 is an IGP here: device-local and host-visible memory are the same direct memory, and a
+	// spill's host-visible copy is made before the image goes. vk::surface_cache::handle_memory_pressure drops unused targets instead
+	// (ps5_evict_unused, VKRenderTargets.cpp).
+	static_cast<void>(mem_info);
+#else
 	// Check if we need to spill
 	if (severity >= rsx::problem_severity::fatal &&                // Only spill for fatal errors
 		mem_info.device_local != mem_info.host_visible_coherent && // Do not spill if it is an IGP, there is nowhere to spill to
@@ -1080,6 +1142,7 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 		// Queue a VRAM spill operation.
 		m_rtts.spill_unused_memory();
 	}
+#endif
 
 	// Moderate severity and higher also starts removing stale render target objects
 	if (m_rtts.handle_memory_pressure(*m_current_command_buffer, severity))
@@ -1087,6 +1150,27 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 		surface_cache_relieved = true;
 		m_rtts.trim(*m_current_command_buffer, severity);
 	}
+#ifdef RPCS3_PLATFORM_PS5
+	else if (severity >= rsx::problem_severity::fatal)
+	{
+		// PS5SX3 TB16: the invalidated pool's targets nothing refers to go too (trim() under fatal pressure frees all of those from finished
+		// frames), even when nothing above was released.
+		m_rtts.trim(*m_current_command_buffer, severity);
+	}
+
+	// PS5SX3 TB19.6: two more things the PS5 can give back before an allocation fails for good (vkutils/memory.cpp tries again after this):
+	// the descriptor pools of pipelines idle for half a second (each is its own RADV allocation and kernel mapping: 628 of them in a
+	// 3D Dot Game Heroes crash with 87 in use, TB19.4), and frame generation's images, which then stay off for this game (ps5.yml
+	// "Frame Generation Off On Low Memory").
+	bool ps5_relieved = false;
+	if (severity >= rsx::problem_severity::severe)
+	{
+		extern bool ps5_framegen_drop_for_memory(VkDevice device);
+		ps5_relieved |= vk::glsl::ps5_trim_descriptor_pools_now(30) > 0;
+		ps5_relieved |= ps5_framegen_drop_for_memory(*m_device);
+	}
+	texture_cache_relieved |= ps5_relieved;
+#endif
 
 	const bool any_cache_relieved = (texture_cache_relieved || surface_cache_relieved);
 	if (severity < rsx::problem_severity::fatal)
@@ -1134,6 +1218,12 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 
 void VKGSRender::on_descriptor_pool_fragmentation(bool is_fatal)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// ps5sx3-tod-desc "dcache": the pools are being recovered: no draw binds a remembered set again (to be safe; the current command
+	// buffer's own subpools are not reset here).
+	ps5::rsxfast::count_submit();
+#endif
+
 	if (!is_fatal)
 	{
 		// It is very likely that the release is simply in progress (enqueued)
@@ -1177,9 +1267,17 @@ void VKGSRender::check_present_status()
 
 void VKGSRender::set_viewport()
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// 2026-11-20 RSX Fast Paths "aaflat": a 4x square AA target bound as its 2x2 sample grid: the viewport covers the grid
+	const u16 ps5_grid = ps5_aaflat_active ? 2 : 1;
+	const auto [clip_width, clip_height] = rsx::apply_resolution_scale<true>(
+		resolution_scaling_config,
+		static_cast<u16>(rsx::method_registers.surface_clip_width() * ps5_grid), static_cast<u16>(rsx::method_registers.surface_clip_height() * ps5_grid));
+#else
 	const auto [clip_width, clip_height] = rsx::apply_resolution_scale<true>(
 		resolution_scaling_config,
 		rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
+#endif
 
 	const auto zclip_near = rsx::method_registers.clip_min();
 	const auto zclip_far = rsx::method_registers.clip_max();
@@ -1242,6 +1340,11 @@ void VKGSRender::on_init_thread()
 	{
 		fmt::throw_exception("No Vulkan device was created");
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// m72 "RSX Fast Paths: vkq": this (the RSX thread) is the thread whose per-draw commands the worker records.
+	ps5::vkq::set_producer_thread();
+#endif
 
 	GSRender::on_init_thread();
 	zcull_ctrl.reset(static_cast<::rsx::reports::ZCULL_control*>(this));
@@ -1770,6 +1873,32 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 			m_texture_cache.do_update();
 			m_graphics_state.clear(rsx::pipeline_state::framebuffer_reads_dirty);
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx round 5 "esubmit" (ps5/video/ps5_rsx_fast.h): the command buffer goes to the GPU once it holds "RSX Early Submit
+		// Draws" draws, as another thread's flush request would have it submitted here, so that the GPU runs the frame's draws while the
+		// rest is recorded instead of all of them at the next readback.
+		if (ps5::rsxfast::early_submit_due() && !vk::is_uninterruptible())
+		{
+			// "esidle": not while the offloader still has work queued (with Multithreaded RSX it makes the submits, and the driver's
+			// submit blocks while the GPU is busy): close_and_submit_command_buffer would wait for it (dma_manager::sync). Tried again at
+			// the next task point.
+			if (ps5::rsxfast::on(ps5::rsxfast::esidle) && g_cfg.video.multithreaded_rsx && !g_fxo->get<rsx::dma_manager>().idle())
+			{
+				ps5::rsxfast::stats().es_offload_busy++;
+			}
+			else if (m_flush_queue_mutex.try_lock())
+			{
+				flush_command_queue();
+				m_flush_queue_mutex.unlock();
+				ps5::rsxfast::stats().es_submits++;
+			}
+			else
+			{
+				ps5::rsxfast::stats().es_busy++;
+			}
+		}
+#endif
 	}
 
 	rsx::thread::do_local_task(state);
@@ -1904,6 +2033,15 @@ bool VKGSRender::load_program()
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx: the fragment program lookups and those the hint spares (fphint's line, ps5/video/ps5_rsx_fast.h).
+		{
+			auto& ps5_c = ps5::rsxfast::stats();
+			ps5_c.fp_lookups++;
+			ps5_c.fp_hinted += m_program_cache_hint.has_fragment_program() ? 1 : 0;
+		}
+#endif
+
 		// Load current program from cache
 		std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
 			&m_program_cache_hint,
@@ -2009,7 +2147,12 @@ void VKGSRender::load_program_env()
 		m_draw_processor.fill_scale_offset_data(buf, false);
 		m_draw_processor.fill_user_clip_data(buf + 64);
 		*(reinterpret_cast<u32*>(buf + 68)) = ctx->transform_branch_bits();
+#ifdef RPCS3_PLATFORM_PS5
+		// 2026-11-20 "aaflat": points over the sample grid are twice as many pixels across
+		*(reinterpret_cast<f32*>(buf + 72)) = ctx->point_size() * resolution_scaling_config.scale_factor() * (ps5_aaflat_active ? 2.f : 1.f);
+#else
 		*(reinterpret_cast<f32*>(buf + 72)) = ctx->point_size() * resolution_scaling_config.scale_factor();
+#endif
 		*(reinterpret_cast<f32*>(buf + 76)) = ctx->clip_min();
 		*(reinterpret_cast<f32*>(buf + 80)) = ctx->clip_max();
 
@@ -2249,6 +2392,19 @@ void VKGSRender::upload_transform_constants(const rsx::io_buffer& buffer)
 		buffer.reserve(transform_constants_size);
 		auto buf = buffer.data();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-desc "RSX Fast Paths: tstream" (ps5/video/ps5_rsx_fast.h): the whole block (a program that indexes its constants) goes
+		// into the ring with streaming stores, as fill_vertex_program_constants_data writes a program's listed constants. The ring is cached
+		// host memory: its memcpy reads every destination line first and pushes the RSX thread's own data out of the caches. (Only here:
+		// the instanced draws' copy goes into a scratch array that is read right after.)
+		if (transform_constants_size == 8192 && ps5::rsxfast::on(ps5::rsxfast::tstream) && !(reinterpret_cast<uptr>(buf) & 15)) [[unlikely]]
+		{
+			ps5::rsxfast::stream_copy(buf, REGS(m_ctx)->transform_constants.data(), 468 * 4 * sizeof(float));
+			ps5::rsxfast::stats().ts_blocks++;
+			return;
+		}
+#endif
+
 		const auto constant_ids = (transform_constants_size == 8192)
 			? std::span<const u16>{}
 			: std::span<const u16>(m_vertex_prog->constant_ids);
@@ -2300,14 +2456,19 @@ void VKGSRender::update_vertex_env(u32 id, const vk::vertex_upload_info& vertex_
 	dst->fs_texture_base_index = fs_texture_base_index;
 	dst->fs_stipple_pattern_offset = fs_stipple_pattern_offset;
 
-	const u32 push_val = vertex_layout_offset + id;
-	vkCmdPushConstants(
-		*m_current_command_buffer,
-		m_program->layout(),
-		VK_SHADER_STAGE_VERTEX_BIT,
-		0,
-		4,
-		&push_val);
+	// NOTE: The vertex shader reads the draw parameters index from the instance base when possible.
+	// (PS5SX3 test, AI-assisted: upstream RPCS3 #19987, 8e26652c8, backported by hand: our emit_geometry passes ibind's first index.)
+	m_draw_parameters_index = vertex_layout_offset + id;
+	if (!m_device->get_shader_draw_parameters_support())
+	{
+		vkCmdPushConstants(
+			*m_current_command_buffer,
+			m_program->layout(),
+			VK_SHADER_STAGE_VERTEX_BIT,
+			0,
+			4,
+			&m_draw_parameters_index);
+	}
 
 	if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
 	{
@@ -2385,6 +2546,13 @@ void VKGSRender::init_buffers(rsx::framebuffer_creation_context context, bool)
 void VKGSRender::close_and_submit_command_buffer(vk::fence* pFence, VkSemaphore wait_semaphore, VkSemaphore signal_semaphore, VkPipelineStageFlags pipeline_stage_flags)
 {
 	ensure(!m_queue_status.test_and_set(flush_queue_state::flushing));
+
+#ifdef RPCS3_PLATFORM_PS5
+	// ps5sx3-tod-desc "RSX Fast Paths: dcache": the descriptor sets remembered so far belong to this command buffer; from here on no
+	// draw binds them again (counted whatever is on, so that the switch can change while a game runs).
+	ps5::rsxfast::count_submit();
+	ps5::rsxfast::g_es_draws = 0; // round 5 "esubmit": the next command buffer holds no draw yet
+#endif
 
 	// Host MM sync before executing anything on the GPU
 	rsx::mm_flush();
@@ -2614,6 +2782,37 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 		m_rtts.superseded_surfaces.clear();
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// ps5sx3-tod-rsx round 6c (a measurement): which render-target commits make readbacks, and whether the section read back was the
+	// committed target's own image (ps5/video/ps5_rsx_fast.h, the "[RSX] blit write-backs" lines).
+	const auto ps5_commit = [&](u32 site, const utils::address_range32& range, vk::render_target* surface)
+	{
+		const u64 rb0 = ps5::rsxfast::t_rb_count, rw0 = ps5::rsxfast::t_rb_wait_ns;
+		// Round 7 "rtkeep": a bound color or depth target (not an orphaned surface) names its image for the invalidation.
+		ps5::rsxfast::t_commit_image = (surface && site != 11) ? reinterpret_cast<u64>(static_cast<vk::viewable_image*>(surface)) : 0;
+		m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, range);
+		ps5::rsxfast::t_commit_image = 0;
+
+		if (ps5::rsxfast::t_rb_count != rb0)
+		{
+			ps5::rsxfast::blit_info b{};
+			b.site = site;
+			b.range_start = range.start;
+			b.range_length = range.length();
+
+			if (surface)
+			{
+				b.surface_w = surface->get_surface_width<rsx::surface_metrics::pixels>();
+				b.surface_h = surface->get_surface_height<rsx::surface_metrics::pixels>();
+				b.surface_pitch = surface->get_rsx_pitch();
+				b.src_rt = ps5::rsxfast::t_rb_last_image == reinterpret_cast<u64>(static_cast<vk::viewable_image*>(surface));
+			}
+
+			ps5::rsxfast::note_blit_writeback(b, ps5::rsxfast::t_rb_count - rb0, ps5::rsxfast::t_rb_wait_ns - rw0);
+		}
+	};
+#endif
+
 	if (!m_rtts.orphaned_surfaces.empty())
 	{
 		for (auto& [base_addr, surface] : m_rtts.orphaned_surfaces)
@@ -2637,7 +2836,11 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 
 			if (!lock) [[likely]]
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				ps5_commit(11, surface->get_memory_range(), surface);
+#else
 				m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface->get_memory_range());
+#endif
 				continue;
 			}
 
@@ -2664,7 +2867,11 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 		}
 		else
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_commit(12, surface_range, m_rtts.m_bound_render_targets[index].second);
+#else
 			m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface_range);
+#endif
 		}
 	}
 
@@ -2680,7 +2887,11 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 		}
 		else
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_commit(13, surface_range, m_rtts.m_bound_depth_stencil.second);
+#else
 			m_texture_cache.commit_framebuffer_memory_region(*m_current_command_buffer, surface_range);
+#endif
 		}
 	}
 
@@ -2692,7 +2903,19 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 		std::iota(input_attachments.begin(), input_attachments.end(), 0);
 	}
 
-	m_current_renderpass_key = vk::get_renderpass_key(m_fbo_images, input_attachments);
+	if (m_graphics_state.test(rsx::rtt_config_no_attachments))
+	{
+		// Framebufferless rendering. The raster sample count must match what real surfaces would have used.
+		ensure(m_fbo_images.empty() && input_attachments.empty());
+
+		const u8 raster_samples = (g_cfg.video.antialiasing_level == msaa_level::_auto) ? samples : 1;
+		m_current_renderpass_key = vk::get_renderpass_key_no_attachments(raster_samples);
+	}
+	else
+	{
+		m_current_renderpass_key = vk::get_renderpass_key(m_fbo_images, input_attachments);
+	}
+
 	m_cached_renderpass = vk::get_renderpass(*m_device, m_current_renderpass_key);
 
 	// Search old framebuffers for this same configuration

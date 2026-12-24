@@ -1021,6 +1021,42 @@ std::optional<s32> lv2_socket_native::sendto(s32 flags, const std::vector<u8>& b
 		{
 			return {ret_analyzer};
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB23 (the secondary DNS server): a lookup sent to the DNS server goes to np_dnshook's fallback when Net: Secondary DNS
+		// address names another server. It asks the DNS server, then the secondary when the first gives no answer, and the reply comes back
+		// on this socket as the DNS server's (recvfrom below, select, the network thread). With none set (or the same) it goes out as before.
+		if (type == SYS_NET_SOCK_DGRAM)
+		{
+			auto& nph = g_fxo->get<named_thread<np::np_handler>>();
+			const u32 dns_ip = nph.get_dns_ip();
+			const u32 secondary_dns_ip = nph.get_secondary_dns_ip();
+
+			if (secondary_dns_ip != dns_ip)
+			{
+				// (sent to an address, or on a socket the game connected to the server: a resolver with one server connects it)
+				::sockaddr_in to{};
+				bool known = false;
+
+				if (native_addr)
+				{
+					to = *native_addr;
+					known = true;
+				}
+				else
+				{
+					::socklen_t to_len = sizeof(to);
+					known = ::getpeername(native_socket, reinterpret_cast<::sockaddr*>(&to), &to_len) == 0 && to.sin_family == AF_INET;
+				}
+
+				if (known && to.sin_addr.s_addr == dns_ip && std::bit_cast<be_t<u16>, u16>(to.sin_port) == 53 &&
+					dnshook.forward_dns_query(lv2_id, reinterpret_cast<const u8*>(buf.data()), ::size32(buf), dns_ip, secondary_dns_ip))
+				{
+					return {::narrow<s32>(buf.size())};
+				}
+			}
+		}
+#endif
 	}
 
 	native_result = ::sendto(native_socket, reinterpret_cast<const char*>(buf.data()), ::narrow<int>(buf.size()), native_flags, native_addr ? reinterpret_cast<struct sockaddr*>(&native_addr.value()) : nullptr, native_addr ? sizeof(sockaddr_in) : 0);
@@ -1184,6 +1220,18 @@ std::tuple<bool, bool, bool> lv2_socket_native::select(bs_t<lv2_socket::poll_t> 
 	{
 		native_pfd.events |= POLLOUT;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB23: a reply np_dnshook holds for this socket (its IP swap list's, or the secondary DNS fallback's) is there to read, as poll()
+	// says (poll() above): it is on no native socket.
+	if (selected & lv2_socket::poll_t::read)
+	{
+		if (auto& dnshook = g_fxo->get<np::dnshook>(); dnshook.has_queued() && dnshook.has_dns_packet(lv2_id))
+		{
+			return {true, false, false};
+		}
+	}
+#endif
 
 	return {};
 }

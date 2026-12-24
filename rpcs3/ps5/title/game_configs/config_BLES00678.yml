@@ -1,0 +1,12 @@
+# Star Wars: The Force Unleashed - Ultimate Sith Edition (BLES00678). Shipped with the title: the launcher writes these into the game's
+# custom configuration, with the options chosen for the game over them (a configuration file the person wrote themselves replaces all of
+# it). None of it is required. BLUS30445 and BLUS30144 02.00 run the same executable (PPU-819e89a83a4a38ce...): the same file. TB3-TB17.4
+# reports (base PS5s, none a Pro in its high CPU mode): in gameplay the game waits for ONE SPU thread (a LECCellSpursKernel at 0.99-1.00 of
+# a core; the SPU threads 2.3-3.1 cores in all): 15 fps of the game's own frames with Approximate SPU floats (four consoles whose RPCS3 logs
+# show it, in TB3 and TB15.2-TB17.4; two more at the same 15 fps had their logs cut), with frame generation on or off, at 100-300%, with any
+# frame limit; 7 fps on the two consoles whose older configurations still had Accurate (TB1's ps5.yml), in TB3 as in TB5-TB11.1. 30 fps only
+# in menus and cutscenes.
+# SPU floats: Approximate is RPCS3's default and what RPCS3's config database leaves for this game (game_configs_wiki: Write and Read Color
+# Buffers, Handle RSX Memory Tiling, Accurate RSX reservation access, which still apply); Accurate halves the game's frame rate in play.
+Core:
+  SPU XFloat Accuracy: "Approximate"

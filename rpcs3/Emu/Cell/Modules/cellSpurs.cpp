@@ -16,6 +16,9 @@
 #include "cellSpurs.h"
 
 #include "util/asm.hpp"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_rsv_commit.h"
+#endif
 #include "util/v128.hpp"
 #include "util/simd.hpp"
 
@@ -1089,6 +1092,10 @@ s32 _spurs::initialize(ppu_thread& ppu, vm::ptr<CellSpurs> spurs, u32 revision, 
 	{
 		return CELL_SPURS_CORE_ERROR_INVAL;
 	}
+
+	// PS5SX3 TB18.2: the check's vm::get takes vm::writer_lock, which asks its caller for cpu_flag::wait (upstream d7ed328f4 gives the
+	// syscall form, sys_process_is_spu_lock_line_reservation_address, the same line); RPCS3's built-in SPURS ended here without it
+	ppu.state += cpu_flag::wait;
 
 	if (process_is_spu_lock_line_reservation_address(spurs.addr(), SYS_MEMORY_ACCESS_RIGHT_SPU_THR))
 	{
@@ -2725,6 +2732,10 @@ s32 cellSpursRemoveWorkload(ppu_thread& ppu, vm::ptr<CellSpurs> spurs, u32 wid)
 	}
 
 	s32 rc;
+
+	// vm::reservation_op takes vm::writer_lock, which asks its caller for cpu_flag::wait (as every other reservation_op here does)
+	ppu.state += cpu_flag::wait;
+
 	vm::reservation_op(ppu, vm::unsafe_ptr_cast<spurs_wkl_state_op>(spurs.ptr(&CellSpurs::wklState1)), [&](spurs_wkl_state_op& op)
 	{
 		auto& state = wid < CELL_SPURS_MAX_WORKLOAD ? op.wklState1[wid] : op.wklState2[wid % 16];
@@ -5578,7 +5589,23 @@ DECLARE(ppu_module_manager::cellSpurs)("cellSpurs", [](ppu_static_module* _this)
 
 	_this->add_init_func([](ppu_static_module*)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-11-04, v3.5): ps5.yml "SPU Reservation SPURS HLE Titles": these functions, which Sony's libsre implements with
+		// plain stores into the SPURS control lines, run as RPCS3's own reservation-aware versions also with Accurate SPU Reservations on, for
+		// the listed games (ps5/platform/ps5_rsv_commit.h)
+		const bool hle_listed = g_cfg.core.spu_accurate_reservations && ps5::rsv::title_listed(ps5::rsv::g_spurs_hle_titles, Emu.GetTitleID());
+		ps5::rsv::g_spurs_hle_active.store(hle_listed, std::memory_order_relaxed);
+
+		if (hle_listed)
+		{
+			::cellSpurs.success("SPU Reservation SPURS HLE Titles: %s: cellSpursSetPriorities, SetPriority, AddWorkload, AddWorkloadWithAttribute, "
+				"ShutdownWorkload, WaitForWorkloadShutdown, RemoveWorkload, ReadyCountStore, RequestIdleSpu and TraceInitialize run as HLE", Emu.GetTitleID());
+		}
+
+		const auto val = g_cfg.core.spu_accurate_reservations && !hle_listed ? MFF_PERFECT : MFF_FORCED_HLE;
+#else
 		const auto val = g_cfg.core.spu_accurate_reservations ? MFF_PERFECT : MFF_FORCED_HLE;
+#endif
 
 		REINIT_FUNC(cellSpursSetPriorities).flag(val);
 		REINIT_FUNC(cellSpursAddWorkload).flag(val);

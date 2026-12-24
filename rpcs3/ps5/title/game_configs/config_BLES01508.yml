@@ -1,0 +1,7 @@
+# Mortal Kombat Komplete Edition (BLES01508). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB17.1: a TB17 run with SPU Block Size Mega (the player's global setting) stopped 68 s into its third session with "[0x3dd3c] Invalid
+# code" and "SPU LLVM Compilation failed" on MwyCellSpursKernel4 (542 times): the SPU program ran into bytes the Mega analysis took for
+# code. The game's other reports (TB13.1-TB17, seven runs on several consoles) ran with Safe, RPCS3's default: none had that failure.
+Core:
+  SPU Block Size: Safe

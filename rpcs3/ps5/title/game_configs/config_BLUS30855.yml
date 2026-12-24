@@ -1,0 +1,17 @@
+# RESIDENT EVIL 6 (BLUS30855). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). The RPCS3 wiki's
+# Write Color Buffers and Strict Rendering Mode (game_configs_wiki) stay under these.
+# Proposed 2026-10-27 as a test, not proven on this game. Every RE6 session that reached gameplay from TB14.1 to TB17.4 froze after
+# 133-272 s of play (9 of 9 sessions, 5 consoles, BLES01465 and BLUS30855, in Leon's and Chris's chapters; none a PS5 Pro), all with
+# RPCS3's default ZCULL (Accurate ZCULL stats on, Relaxed ZCULL Sync off): rsx::thread spins in vk::query_pool_manager::
+# get_query_result (no time-out) on an occlusion query that RADV never reports available; where the dump is deep enough (5 of 9)
+# the caller is ZCULL_control::sync. With Relaxed ZCULL Sync that sync reads only the queries that are ready, and Strict Rendering
+# Mode's sync on 308A writes is skipped too. It cannot help if the query never completes: forced reads (report copies, conditional
+# rendering) still wait, and once all 2048 query slots are queued the oldest is read with a wait (or the RSX thread stops with
+# "Allocation failed!"). Accurate ZCULL stats off goes with it as in RPCS3's own "Relaxed" ZCULL choice; on its own it does not
+# avoid the freeze (CoD Black Ops II, God of War: Ascension). Possible cost: late or flickering lens flares and light glows. No
+# game has frozen this way with Relaxed ZCULL Sync on, but none of the 11 games that froze this way ever ran with it, so that is
+# no evidence for it. Not "# required".
+Video:
+  Relaxed ZCULL Sync: true
+  Accurate ZCULL stats: false

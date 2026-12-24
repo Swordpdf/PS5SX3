@@ -220,6 +220,14 @@ public:
 	// Deallocate memory used by patches
 	void unload(const std::string& name);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m81): the patches read for the running game, for the home menu's patch page (ps5/platform/ps5_patch_menu.h).
+	const patch_map& ps5_patches() const
+	{
+		return m_map;
+	}
+#endif
+
 private:
 	// Database
 	patch_map m_map{};

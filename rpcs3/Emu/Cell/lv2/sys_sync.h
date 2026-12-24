@@ -459,6 +459,12 @@ public:
 	static void prepare_for_sleep(cpu_thread& cpu);
 	static ppu_thread* get_running_ppu(u32 index);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// The PS5 profiler (rpcs3/ps5/platform/ps5_sampler.cpp): the ids of the PPU threads in the scheduler's queue, in
+	// queue order (the first g_cfg.core.ppu_threads of them may run), up to max. Returns how many were stored.
+	static u32 ps5_run_queue(u32* ids, u32 max);
+#endif
+
 	struct notify_all_t
 	{
 		notify_all_t() noexcept

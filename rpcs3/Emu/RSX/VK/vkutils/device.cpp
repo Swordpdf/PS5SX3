@@ -36,6 +36,7 @@ namespace vk
 		VkPhysicalDeviceFaultFeaturesEXT device_fault_info{};
 		VkPhysicalDeviceMultiDrawFeaturesEXT multidraw_info{};
 		VkPhysicalDeviceProvokingVertexFeaturesEXT provoking_vertex_info{};
+		VkPhysicalDeviceShaderDrawParametersFeatures shader_draw_parameters_info{};
 
 		// Core features
 		shader_support_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
@@ -45,6 +46,10 @@ namespace vk
 		descriptor_indexing_info.pNext = features2.pNext;
 		features2.pNext                = &descriptor_indexing_info;
 		descriptor_indexing_support    = true;
+
+		shader_draw_parameters_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+		shader_draw_parameters_info.pNext = features2.pNext;
+		features2.pNext                   = &shader_draw_parameters_info;
 
 		// Optional features
 		if (device_extensions.is_supported(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME))
@@ -113,6 +118,7 @@ namespace vk
 		optional_features_support.framebuffer_loops   = !!fbo_loops_info.attachmentFeedbackLoopLayout;
 		optional_features_support.extended_device_fault = !!device_fault_info.deviceFault;
 		optional_features_support.provoking_vertex_last = !!provoking_vertex_info.provokingVertexLast;
+		optional_features_support.shader_draw_parameters = !!shader_draw_parameters_info.shaderDrawParameters;
 
 		features = features2.features;
 
@@ -605,6 +611,13 @@ namespace vk
 		enabled_features.wideLines = VK_TRUE;
 		enabled_features.largePoints = VK_TRUE;
 		enabled_features.shaderFloat64 = VK_TRUE;
+#ifdef RPCS3_PS5_FSR4
+		// ps5-fsr4's native kernels use 16-bit integer operations and Vulkan 1.2
+		// 8-bit storage/arithmetic. Only request features the physical device exposes;
+		// context creation will reject an incomplete driver and the presenter will
+		// fall back to bilinear scaling.
+		enabled_features.shaderInt16 = pgpu->features.shaderInt16;
+#endif
 
 		if (g_cfg.video.antialiasing_level != msaa_level::none)
 		{
@@ -760,6 +773,18 @@ namespace vk
 			rsx_log.notice("GPU/driver lacks support for float16 data types. All float16_t arithmetic will be emulated with float32_t.");
 		}
 
+#ifdef RPCS3_PS5_FSR4
+		if (pgpu->shader_types_support.allow_int8)
+		{
+			vulkan12_features.shaderInt8 = VK_TRUE;
+			rsx_log.notice("FSR4: enabling native shaderInt8 support.");
+		}
+		else
+		{
+			rsx_log.warning("FSR4: shaderInt8 is unavailable; FSR4 will fall back at runtime.");
+		}
+#endif
+
 		// FIXME: Fall back to something. Idk how that would even work though, this really is a hard requirement
 		VkPhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT ubo_unsized_array_feature{};
 		ubo_unsized_array_feature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNIFORM_BUFFER_UNSIZED_ARRAY_FEATURES_EXT;
@@ -775,6 +800,15 @@ namespace vk
 			custom_border_color_features.customBorderColorWithoutFormat = VK_TRUE;
 			custom_border_color_features.pNext = const_cast<void*>(device.pNext);
 			device.pNext = &custom_border_color_features;
+		}
+
+		VkPhysicalDeviceShaderDrawParametersFeatures shader_draw_parameters_features{};
+		if (pgpu->optional_features_support.shader_draw_parameters)
+		{
+			shader_draw_parameters_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+			shader_draw_parameters_features.shaderDrawParameters = VK_TRUE;
+			shader_draw_parameters_features.pNext = const_cast<void*>(device.pNext);
+			device.pNext = &shader_draw_parameters_features;
 		}
 
 		VkPhysicalDeviceMultiDrawFeaturesEXT multidraw_features{};

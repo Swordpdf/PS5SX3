@@ -12,6 +12,19 @@
 
 #include "util/cpu_stats.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_hud.h"
+#include "ps5/video/ps5_hud_layout.h"
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+// The last flip's render and output resolutions, "1280x720 > 3840x2160" (rpcs3/ps5/video/ps5_gpuprof.cpp; VKPresent.cpp notes them).
+extern std::string ps5_flip_resolution_text();
+// The test mode in force, "2/6 B: priorities", or "" (rpcs3/ps5/platform/ps5_test_modes.h).
+extern std::string ps5_test_mode_text();
+
+#endif
+
 namespace rsx
 {
 	namespace overlays
@@ -568,6 +581,15 @@ namespace rsx
 					case detail_level::none:
 					{
 						m_fps = std::max(0.f, static_cast<f32>(m_frames / (elapsed_update / 1000)));
+#ifdef RPCS3_PLATFORM_PS5
+						// RPCS3-PS5: the game's own rate over the same window, from its flips: the frame generation presents more often than the
+						// game flips, and this overlay counts presents. The first window has no count before it to take away. The text shows it
+						// beside the FPS when the two differ (ps5/video/ps5_hud_layout.h).
+						const u64 flips = rsx_thread.int_flip_index;
+						m_game_fps = m_have_flips && flips >= m_last_flips && elapsed_update > 0 ? std::max(0.f, static_cast<f32>((flips - m_last_flips) / (elapsed_update / 1000))) : -1.f;
+						m_last_flips = flips;
+						m_have_flips = true;
+#endif
 						if (m_is_initialised && m_framerate_graph_enabled)
 						{
 							m_fps_graph.record_datapoint(m_fps, true);
@@ -581,6 +603,16 @@ namespace rsx
 				// 2. Format output string
 				std::string perf_text;
 
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: the FPS line (with the game's own rate beside it while the frame generation shows more frames than the game makes) and
+				// the RES line, which the medium and high boxes put in their blank second line (the titles label keeps its lines).
+				const std::string fps_text = ps5::hud::fps_line(m_fps, m_game_fps);
+				const std::string res_text = "RES : " + ps5_flip_resolution_text();
+#else
+				const std::string fps_text = fmt::format("FPS : %05.2f", m_fps);
+				const std::string res_text;
+#endif
+
 				switch (m_detail)
 				{
 				case detail_level::none:
@@ -589,30 +621,48 @@ namespace rsx
 				}
 				case detail_level::minimal:
 				{
-					fmt::append(perf_text, "FPS : %05.2f", m_fps);
+					perf_text += fps_text;
+#ifdef RPCS3_PLATFORM_PS5
+					fmt::append(perf_text, "\nRES : %s", ps5_flip_resolution_text());
+					// m75: the test mode's name (the frame generation mode) for a few seconds after a touch switches it, then FPS and
+					// RES alone (m73g)
+					if (const std::string mode = ps5_test_mode_text(); !mode.empty())
+					{
+						fmt::append(perf_text, "\nMODE: %s", mode);
+					}
+#endif
 					break;
 				}
 				case detail_level::low:
 				{
-					fmt::append(perf_text, "FPS : %05.2f\n"
+					fmt::append(perf_text, "%s\n"
 					                         "CPU : %04.1f %%",
-					    m_fps, m_cpu_usage);
+					    fps_text, m_cpu_usage);
+#ifdef RPCS3_PLATFORM_PS5
+					fmt::append(perf_text, "\nRES : %s", ps5_flip_resolution_text());
+					// m75: the test mode's name (the frame generation mode) for a few seconds after a touch switches it, then FPS and
+					// RES alone (m73g)
+					if (const std::string mode = ps5_test_mode_text(); !mode.empty())
+					{
+						fmt::append(perf_text, "\nMODE: %s", mode);
+					}
+#endif
 					break;
 				}
 				case detail_level::medium:
 				{
-					fmt::append(perf_text, "FPS : %05.2f\n\n"
+					fmt::append(perf_text, "%s\n%s\n"
 					                         "%s\n"
 					                         " PPU   : %04.1f %%\n"
 					                         " SPU   : %04.1f %%\n"
 					                         " RSX   : %04.1f %%\n"
 					                         " Total : %04.1f %%",
-					    m_fps, std::string(title1_medium.size(), ' '), m_ppu_usage, m_spu_usage, m_rsx_usage, m_cpu_usage, std::string(title2.size(), ' '));
+					    fps_text, res_text, std::string(title1_medium.size(), ' '), m_ppu_usage, m_spu_usage, m_rsx_usage, m_cpu_usage, std::string(title2.size(), ' '));
 					break;
 				}
 				case detail_level::high:
 				{
-					fmt::append(perf_text, "FPS : %05.2f (%03.1fms)\n\n"
+					fmt::append(perf_text, "%s (%03.1fms)\n%s\n"
 					                         "%s\n"
 					                         " PPU   : %04.1f %% (%2u)\n"
 					                         " SPU   : %04.1f %% (%2u)\n"
@@ -620,7 +670,7 @@ namespace rsx
 					                         " Total : %04.1f %% (%2u)\n\n"
 					                         "%s\n"
 					                         " RSX   : %02u %%",
-					    m_fps, m_frametime, std::string(title1_high.size(), ' '), m_ppu_usage, m_ppus, m_spu_usage, m_spus, m_rsx_usage, m_cpu_usage, m_total_threads, std::string(title2.size(), ' '), m_rsx_load);
+					    fps_text, m_frametime, res_text, std::string(title1_high.size(), ' '), m_ppu_usage, m_ppus, m_spu_usage, m_spus, m_rsx_usage, m_cpu_usage, m_total_threads, std::string(title2.size(), ' '), m_rsx_load);
 					break;
 				}
 				}
@@ -935,7 +985,16 @@ namespace rsx
 				auto& perf_settings = g_cfg.video.perf_overlay;
 				auto perf_overlay = manager->get<rsx::overlays::perf_metrics_overlay>();
 
-				if (perf_settings.enabled)
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: the box with FPS and RES is in every game from the first frame, whatever "Performance Overlay: Enabled" says: that
+				// setting now only chooses more than FPS and RES. Not with the developer's file logs/hud-off, and not without a font to draw it
+				// with (ps5/video/ps5_hud.cpp). The Discord link and the build's number are no longer in it: the mark is the HUD's own overlay.
+				const bool always_on = ps5_hud_counter_forced();
+#else
+				constexpr bool always_on = false;
+#endif
+
+				if (perf_settings.enabled || always_on)
 				{
 					if (!perf_overlay)
 					{
@@ -944,15 +1003,40 @@ namespace rsx
 
 					std::lock_guard lock(*manager);
 
+#ifdef RPCS3_PLATFORM_PS5
+					// Not enabled: FPS and RES alone. A level of none would leave nothing to see where the box is built in.
+					detail_level level = perf_settings.enabled ? perf_settings.level.get() : detail_level::minimal;
+
+					if (level == detail_level::none && always_on)
+					{
+						level = detail_level::minimal;
+					}
+
+					perf_overlay->set_detail_level(level);
+#else
 					perf_overlay->set_detail_level(perf_settings.level);
+#endif
 					perf_overlay->set_position(perf_settings.position);
 					perf_overlay->set_update_interval(perf_settings.update_interval);
 					perf_overlay->set_font(perf_settings.font);
+#ifdef RPCS3_PLATFORM_PS5
+					perf_overlay->set_font_size(static_cast<u16>(std::max<u32>(perf_settings.font_size, 14)));
+#else
 					perf_overlay->set_font_size(perf_settings.font_size);
+#endif
 					perf_overlay->set_margins(static_cast<f32>(perf_settings.margin_x.get()), static_cast<f32>(perf_settings.margin_y.get()), perf_settings.center_x.get(), perf_settings.center_y.get());
+#ifdef RPCS3_PLATFORM_PS5
+					perf_overlay->use_window_space = true; // the display's corners, not the picture's: a 4:3 game keeps the box off its bars
+#else
 					perf_overlay->use_window_space = perf_settings.use_window_space.get();
+#endif
+#ifdef RPCS3_PLATFORM_PS5
+					perf_overlay->set_opacity(std::max<u32>(perf_settings.opacity, 60) / 100.f);
+					perf_overlay->set_body_colors("#FFE138", "#212121"); // the defaults: no colour can hide the text
+#else
 					perf_overlay->set_opacity(perf_settings.opacity / 100.f);
 					perf_overlay->set_body_colors(perf_settings.color_body, perf_settings.background_body);
+#endif
 					perf_overlay->set_title_colors(perf_settings.color_title, perf_settings.background_title);
 					perf_overlay->set_framerate_datapoint_count(perf_settings.framerate_datapoint_count);
 					perf_overlay->set_frametime_datapoint_count(perf_settings.frametime_datapoint_count);
@@ -961,7 +1045,7 @@ namespace rsx
 					perf_overlay->set_graph_detail_levels(perf_settings.framerate_graph_detail_level.get(), perf_settings.frametime_graph_detail_level.get());
 					perf_overlay->init();
 				}
-				else if (perf_overlay)
+				else if (perf_overlay && !always_on)
 				{
 					manager->remove<rsx::overlays::perf_metrics_overlay>();
 				}

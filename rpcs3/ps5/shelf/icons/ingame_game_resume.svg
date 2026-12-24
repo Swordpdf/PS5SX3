@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Ingame">
+    <g id="Game" data-vc-layer="sublayer">
+      <path d="M793.757 461.137 C795.307 454.943 802.956 451.356 809.989 453.525 C842.389 463.516 927.881 492.414 983.714 534.624 C987.351 537.374 987.351 542.838 983.714 545.587 C927.881 587.798 842.389 616.696 809.989 626.687 C802.956 628.855 795.307 625.269 793.757 619.075 C783.888 579.649 784.313 540.106 784.313 540.106 C784.313 540.106 783.888 500.562 793.757 461.137 Z" class="cls-1"/>
+      <path d="M1065.097 452.889 L1065.097 627.323" class="cls-1"/>
+      <path d="M1135.69 452.889 L1135.69 627.323" class="cls-1"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

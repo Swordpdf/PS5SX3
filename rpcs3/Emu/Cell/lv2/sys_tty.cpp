@@ -6,6 +6,11 @@
 
 #include "sys_tty.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_tty_log.h"
+#include "ps5/platform/ps5_gowa_debug.h"
+#endif
+
 #include <deque>
 #include <mutex>
 
@@ -122,6 +127,14 @@ error_code sys_tty_write([[maybe_unused]] ppu_thread& ppu, s32 ch, vm::cptr<char
 		return false;
 	};
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): its TTY lines in order with the rest.
+	if (ps5::gowa_debug::on()) [[unlikely]]
+	{
+		ps5::gowa_debug::on_tty(ppu, msg);
+	}
+#endif
+
 	std::string_view sample = std::string_view(msg).substr(0, 1024);
 
 	const bool warning = find_word(sample, "failed"sv) || find_word(sample, "abort"sv) || find_word(sample, "crash"sv)
@@ -187,7 +200,19 @@ error_code sys_tty_write([[maybe_unused]] ppu_thread& ppu, s32 ch, vm::cptr<char
 			{
 				// Lock size by making it negative
 				g_tty_size -= (1ll << 48);
-				g_tty.write(msg);
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 TB18: TTY.log is written by a thread of its own (ps5/platform/ps5_tty_log.h): a write here waited for the console's
+				// storage, ~0.96 s a line once the title's writes were held back (Homefront at 2-3 fps). A line the writer has no room for is
+				// dropped and noted in the file, never waited for.
+				if (const auto fd = g_tty.get_handle(); fd >= 0)
+				{
+					ps5::tty_log::write(fd, msg.data(), msg.size());
+				}
+				else
+#endif
+				{
+					g_tty.write(msg);
+				}
 				g_tty_size += (1ll << 48) + len;
 			}
 		}

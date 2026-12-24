@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Settings">
+    <g id="Update" data-vc-layer="sublayer">
+      <path d="M1026.472 375.906 C1091.261 402.185 1136.953 465.732 1136.953 539.951 C1136.953 637.679 1057.729 716.904 960 716.904 M893.509 703.987 C828.73 677.703 783.047 614.162 783.047 539.951 C783.047 442.222 862.271 362.997 960 362.997" class="cls-1"/>
+      <path d="M960.202 362.997 L936.815 425.507" class="cls-1"/>
+      <path d="M983.387 654.394 L960 716.904" class="cls-1"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

@@ -363,6 +363,11 @@ bool spu_thread::write_reg(const u32 addr, const u32 value)
 
 	case SPU_In_MBox_offs:
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB22): upstream RPCS3 #19851 (SPUThread.cpp, push_in_mbox): the SPU's MB event, the write returning once the SPU
+		// it woke runs, and the SPU's head start (Rio's Raw SPUs and the PPU out of step).
+		push_in_mbox(value);
+#else
 		if (!ch_in_mbox.push(value).op_done)
 		{
 			if (auto cpu = cpu_thread::get_current())
@@ -370,6 +375,7 @@ bool spu_thread::write_reg(const u32 addr, const u32 value)
 				cpu->state += cpu_flag::again;
 			}
 		}
+#endif
 
 		return true;
 	}

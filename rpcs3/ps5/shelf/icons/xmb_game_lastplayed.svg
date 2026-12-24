@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+      .cls-2{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Games">
+    <g id="LastPlayed" data-vc-layer="sublayer">
+      <path d="M783.266 540 C783.266 442.299 862.469 363.096 960.17 363.096 C1057.872 363.096 1137.074 442.299 1137.074 540 C1137.074 637.701 1057.872 716.904 960.17 716.904 C862.469 716.904 783.266 637.701 783.266 540 Z" class="cls-1"/>
+      <path d="M960 463.065 L960 540" class="cls-2"/>
+      <path d="M1030.132 610.132 L960 540" class="cls-2"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

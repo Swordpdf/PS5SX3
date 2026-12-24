@@ -3,6 +3,10 @@
 #include "PPUThread.h"
 #include "SPUThread.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_stop_rules.h"
+#endif
+
 LOG_CHANNEL(sys_log, "SYS");
 
 bool g_log_all_errors = false;
@@ -21,6 +25,35 @@ s32 error_code::error_report(s32 result, const logs::message* channel, const cha
 	{
 		if (!fmt)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB13: a thread that ends (at the emulator's stop, all of them) printed one error line for every kind of failed call it
+			// counted, and an error line also goes to klog and boot.log on the console, about 10 ms each: 2056 lines took an NBA 2K13 PPU
+			// thread past the stop watchdog's 10 s ("Stopping the emulator took too long"), 1125 a Call of Duty Classic one. The most frequent
+			// ones stay error lines, the others go to RPCS3.log only (ps5/platform/ps5_stop_rules.h).
+			if (!g_tls_error_stats.empty())
+			{
+				const ps5::stop::error_stats_split split = ps5::stop::error_stats_report(g_tls_error_stats);
+
+				for (const auto& [text, count] : split.loud)
+				{
+					channel->operator()("Stat: %s [x%u]", text, count);
+				}
+
+				for (const auto& [text, count] : split.quiet)
+				{
+					sys_log.notice("Stat: %s [x%u]", text, count);
+				}
+
+				if (!split.quiet.empty())
+				{
+					channel->operator()("Stat: %u more kind(s) of failed call (%u call(s) in all) are in RPCS3.log only", split.quiet.size(), split.quiet_calls);
+				}
+			}
+
+			g_tls_error_stats.clear();
+			return 0;
+#endif
+
 			// Report and clean error state
 			for (auto&& pair : g_tls_error_stats)
 			{

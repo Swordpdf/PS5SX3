@@ -1,0 +1,8 @@
+# Spider-Man: Shattered Dimensions (BLES00946, the European disc of BLUS30499). Shipped with the title: the launcher writes these into the
+# game's custom configuration, with the options chosen for the game over them (a configuration file the person wrote themselves replaces
+# all of it). None of it is required. Why: config_BLUS30499.yml (TB16.3: a savestate failed on "failed to lock SPU threads execution"
+# and the game froze for good right after it, its SPURS kernels stuck around the lock's retries). Not yet run on a European disc.
+Savestate:
+  # The SPUs are savable during their event reads and MFC commands, so the savestate's lock succeeds at once. Read at boot; the cost in
+  # speed is unmeasured on the console.
+  Compatible Savestate Mode: true

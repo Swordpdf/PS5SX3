@@ -700,6 +700,9 @@ void fmt_class_string<output_scaling_mode>::format(std::string& out, u64 arg)
 		case output_scaling_mode::nearest: return "Nearest";
 		case output_scaling_mode::bilinear: return "Bilinear";
 		case output_scaling_mode::fsr: return "FidelityFX Super Resolution";
+		case output_scaling_mode::fsr4: return "FidelityFX Super Resolution 4";
+		case output_scaling_mode::nis: return "NVIDIA Image Scaling";
+		case output_scaling_mode::sgsr: return "Snapdragon Game Super Resolution";
 		}
 
 		return unknown;

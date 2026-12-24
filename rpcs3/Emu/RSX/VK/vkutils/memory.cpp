@@ -6,6 +6,20 @@
 
 namespace vk
 {
+	// PS5SX3 TB19.6: which failed allocation gets the memory-pressure relief and one more try. RPCS3 does that for
+	// VK_ERROR_OUT_OF_DEVICE_MEMORY only; RADV on the PS5 answers VK_ERROR_INITIALIZATION_FAILED when the kernel refuses the allocation's
+	// mapping into the GPU window, and every C-RSX-VRAM report TB18.7-TB19.4 died on that error at the first failure with direct memory
+	// at 3.5-4.5 of 12 GB (3D Dot Game Heroes, Rio: RADV holding 628 descriptor pool allocations and 642 kernel mappings, RPCS3 87 pools).
+	static bool recoverable_alloc_error(VkResult error_code)
+	{
+#ifdef RPCS3_PLATFORM_PS5
+		return error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY || error_code == VK_ERROR_INITIALIZATION_FAILED ||
+			error_code == VK_ERROR_OUT_OF_HOST_MEMORY;
+#else
+		return error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+#endif
+	}
+
 	memory_type_info::memory_type_info(u32 index, u64 size)
 	{
 		push(index, size);
@@ -257,18 +271,34 @@ namespace vk
 		if (request.recover_vmem_on_fail)
 		{
 			const auto severity = (request.throw_on_fail) ? rsx::problem_severity::fatal : rsx::problem_severity::severe;
-			if (error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
+			if (recoverable_alloc_error(error_code) &&
 				vmm_handle_memory_pressure(severity))
 			{
 				// Out of memory. Try again.
 				const auto [status, type] = do_vma_alloc();
 				if (status == VK_SUCCESS)
 				{
-					rsx_log.warning("Renderer ran out of video memory but successfully recovered.");
+					rsx_log.warning("Renderer ran out of video memory but successfully recovered (error 0x%x).", static_cast<u32>(error_code));
 					vmm_notify_memory_allocated(vma_alloc, type, request.size, request.pool);
 					return vma_alloc;
 				}
 			}
+#ifdef RPCS3_PLATFORM_PS5
+			// TB19.6: a second round at fatal severity (its full sync and GC pass destroy what the first round handed to the GC, the
+			// descriptor pools among it), then the last try.
+			if (severity < rsx::problem_severity::fatal && recoverable_alloc_error(error_code) &&
+				vmm_handle_memory_pressure(rsx::problem_severity::fatal))
+			{
+				const auto [status, type] = do_vma_alloc();
+				if (status == VK_SUCCESS)
+				{
+					rsx_log.warning("Renderer ran out of video memory but recovered after a second round (error 0x%x).", static_cast<u32>(error_code));
+					vmm_notify_memory_allocated(vma_alloc, type, request.size, request.pool);
+					return vma_alloc;
+				}
+			}
+			rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x after the memory-pressure relief", request.size, static_cast<u32>(error_code));
+#endif
 		}
 
 		if (!request.throw_on_fail)
@@ -393,18 +423,33 @@ namespace vk
 		if (request.recover_vmem_on_fail)
 		{
 			const auto severity = (request.throw_on_fail) ? rsx::problem_severity::fatal : rsx::problem_severity::severe;
-			if (error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
+			if (recoverable_alloc_error(error_code) &&
 				vmm_handle_memory_pressure(severity))
 			{
 				// Out of memory. Try again.
 				const auto [status, type] = do_vk_alloc();
 				if (status == VK_SUCCESS)
 				{
-					rsx_log.warning("Renderer ran out of video memory but successfully recovered.");
+					rsx_log.warning("Renderer ran out of video memory but successfully recovered (error 0x%x).", static_cast<u32>(error_code));
 					vmm_notify_memory_allocated(memory, type, request.size, request.pool);
 					return memory;
 				}
 			}
+#ifdef RPCS3_PLATFORM_PS5
+			// TB19.6: as in mem_allocator_vma::alloc, a second round at fatal severity before the last try
+			if (severity < rsx::problem_severity::fatal && recoverable_alloc_error(error_code) &&
+				vmm_handle_memory_pressure(rsx::problem_severity::fatal))
+			{
+				const auto [status, type] = do_vk_alloc();
+				if (status == VK_SUCCESS)
+				{
+					rsx_log.warning("Renderer ran out of video memory but recovered after a second round (error 0x%x).", static_cast<u32>(error_code));
+					vmm_notify_memory_allocated(memory, type, request.size, request.pool);
+					return memory;
+				}
+			}
+			rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x after the memory-pressure relief", request.size, static_cast<u32>(error_code));
+#endif
 		}
 
 		if (!request.throw_on_fail)

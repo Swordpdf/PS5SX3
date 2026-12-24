@@ -63,6 +63,11 @@ namespace rsx
 
 			f32 m_fps{0};
 			f32 m_frametime{0};
+#ifdef RPCS3_PLATFORM_PS5
+			f32 m_game_fps{-1.f};   // RPCS3-PS5: the game's own flips a second over the window of m_fps (-1: not known yet), see update()
+			u64 m_last_flips{0};
+			bool m_have_flips{false};
+#endif
 
 			u64 m_ppu_cycles{0};
 			u64 m_spu_cycles{0};

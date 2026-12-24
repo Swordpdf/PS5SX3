@@ -6,6 +6,10 @@
 #include "vkutils/descriptors.h"
 #include "vkutils/ex.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h" // ps5sx3-tod-desc: dcache's epoch_cache
+#endif
+
 #include <string>
 #include <vector>
 #include <variant>
@@ -159,6 +163,20 @@ namespace vk
 			std::vector<descriptor_slot_t> m_descriptor_slots;
 			std::vector<bool> m_descriptors_dirty;
 			bool m_any_descriptors_dirty = false;
+#ifdef RPCS3_PLATFORM_PS5
+			u32 m_ps5_commit_entries = 0; // TB6: the most descriptors one commit stores (every binding's count), for descriptor_set::ps5_make_room()
+			u64 m_ps5_last_commit = 0;    // TB19.4: the trim clock's value at the last commit (ps5_trim_descriptor_pools)
+
+			// ps5sx3-tod-desc "RSX Fast Paths: dcache" (ps5/video/ps5_rsx_fast.h): the last sets this table wrote in the current command
+			// buffer, with their slots.
+			ps5::rsxfast::epoch_cache<std::vector<descriptor_slot_t>, VkDescriptorSet, 4> m_ps5_sets;
+
+			void ps5_trim(); // TB19.4: gives back the pool and the staging arrays of a table that has not committed for a while
+
+			// ps5sx3-tod-desc "dcache": as commit(), but a set written earlier in this command buffer with the same slots is bound again
+			// instead of writing a new one. `kind`: 0 the vertex set, 1 the fragment set (for the miss counters).
+			VkDescriptorSet ps5_commit_reusing(u32 kind);
+#endif
 
 			void init(VkDevice dev);
 			void destroy();
@@ -221,6 +239,10 @@ namespace vk
 
 			program& link(VkPipelineCache pipeline_cache, bool separate_stages);
 			program& bind(const vk::command_buffer& cmd, VkPipelineBindPoint bind_point);
+#ifdef RPCS3_PLATFORM_PS5
+			// ps5sx3-tod-desc "dcache": bind() for the game's draws (VKDraw.cpp), its sets through descriptor_table_t::ps5_commit_reusing.
+			program& ps5_bind_draw(const vk::command_buffer& cmd);
+#endif
 
 			bool has_uniform(program_input_type type, std::string_view uniform_name);
 			std::pair<u32, u32> get_uniform_location(::glsl::program_domain domain, program_input_type type, std::string_view uniform_name);
@@ -234,5 +256,15 @@ namespace vk
 			inline VkPipelineLayout layout() const { return m_pipeline_layout; }
 			inline VkPipeline value() const { return m_pipeline; }
 		};
+
+#ifdef RPCS3_PLATFORM_PS5
+		// TB19.4: once a flip (VKGSRender::flip, the RSX thread): every descriptor table that has not committed for a while gives back its
+		// descriptor pool and its staging arrays (descriptor_table_t::ps5_trim). Without it every pipeline a game ever drew with kept a pool
+		// (RADV gives each one its own memory) and two staging arrays until the game ended.
+		void ps5_trim_descriptor_pools();
+
+		// TB19.6: under memory pressure (VKGSRender::on_vram_exhausted): the pools of tables idle for `idle_flips` flips (2 at least) go now.
+		usz ps5_trim_descriptor_pools_now(u64 idle_flips);
+#endif
 	}
 }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Profile">
+    <g id="TurnOff" data-vc-layer="sublayer">
+      <path d="M1041.664 405.837 C1092.159 434.369 1126.247 488.543 1126.247 550.679 C1126.247 642.495 1051.816 716.926 960 716.926 C868.184 716.926 793.753 642.495 793.753 550.679 C793.753 488.529 827.856 434.345 878.369 405.819" class="cls-1"/>
+      <path d="M960 530.714 L960 363.096" class="cls-1"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

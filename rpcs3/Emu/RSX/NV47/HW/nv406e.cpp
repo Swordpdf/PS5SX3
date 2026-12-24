@@ -5,6 +5,12 @@
 #include "Emu/RSX/RSXThread.h"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/System.h"
+#include "ps5/platform/ps5_title_quirks.h"
+#include "ps5/video/ps5_rsx_memory.h"
+#endif
+
 #include "context_accessors.define.h"
 
 namespace rsx
@@ -16,8 +22,18 @@ namespace rsx
 			RSX(ctx)->sync();
 
 			// Write ref+get (get will be written again with the same value at command end)
+			// RPCS3-PS5 (PS5SX3 TB13): GET past the SET_REFERENCE command (it was the command's own position, behind it) before REF
+			// can be seen, as for labels (nv47_sync.hpp; upstream RPCS3 #19600, commit 982337435a). PS5SX3 TB19.5: for the games
+			// g_fifo_get_read_pointer names (upstream #19606, RSXFIFO.h) the Atomic FIFO modes have GET at the end of the block read
+			// ahead, past this command already (#19606 comments the store out), so there it stays for the Fast FIFO only.
 			auto& dma = *vm::_ptr<RsxDmaControl>(RSX(ctx)->dma_address);
-			dma.get.release(RSX(ctx)->fifo_ctrl->get_pos());
+
+			if (!RSX(ctx)->fifo_ctrl->get_is_read_pointer() || !g_cfg.core.rsx_fifo_accuracy)
+			{
+				dma.get.store(RSX(ctx)->fifo_ctrl->get_pos() + 4);
+			}
+
+			atomic_fence_seq_cst();
 			dma.ref.store(arg);
 		}
 
@@ -29,15 +45,43 @@ namespace rsx
 			// Syncronization point, may be associated with memory changes without actually changing addresses
 			RSX(ctx)->m_graphics_state |= rsx::pipeline_state::fragment_program_needs_rehash;
 
+			// PS5SX3 TB19.5: upstream RPCS3 #19606 for the games g_fifo_get_read_pointer names (RSXFIFO.h); every other game as in TB19.4
+			const bool get_read_pointer = RSX(ctx)->fifo_ctrl->get_is_read_pointer();
+
+			if (get_read_pointer)
+			{
+				// Ensure atomic seq-cst memory ordering for FIFO GET update
+				atomic_fence_seq_cst();
+			}
+
 			const auto& sema = vm::_ref<RsxSemaphore>(addr);
 			const auto& atomic_sema = vm::_ref<atomic_t<RsxSemaphore>>(addr);
+
+			RSX(ctx)->last_sema_cmd = RSX(ctx)->fifo_ctrl->get_pos() - 4;
+			RSX(ctx)->last_sema_addr = addr;
+
+			// Upstream RPCS3 #19606 no longer flushes the FIFO here (flush_fifo: GET = the execution position, and the read-ahead
+			// dropped): in the Atomic FIFO modes GET stays at the end of the block read, which some games wait for (GET == PUT) before
+			// they release the semaphore. PS5SX3: the Fast FIFO has no read-ahead and GET is still the execution position there, so it
+			// keeps publishing it before the wait, as before #19606. Without g_fifo_get_read_pointer: flush_fifo(), as before.
+			const auto publish_get = [&]()
+			{
+				if (!get_read_pointer)
+				{
+					RSX(ctx)->flush_fifo();
+				}
+				else if (!g_cfg.core.rsx_fifo_accuracy)
+				{
+					RSX(ctx)->fifo_ctrl->sync_get();
+				}
+			};
 
 			if (sema == arg)
 			{
 				// Flip semaphore doesnt need wake-up delay
 				if (addr != RSX(ctx)->label_addr + 0x10)
 				{
-					RSX(ctx)->flush_fifo();
+					publish_get();
 					RSX(ctx)->fifo_wake_delay(2);
 				}
 
@@ -45,16 +89,56 @@ namespace rsx
 			}
 			else
 			{
-				RSX(ctx)->flush_fifo();
+				publish_get();
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB19: for the games ps5_title_quirks.h lists (Ridge Racer Unbounded), GET past the acquire command while the RSX waits
+			// (flush_fifo() leaves it on the command's argument, behind it): the RSX has read the command, and the game releases the
+			// semaphore only once GET == PUT ("semaphore_acquire has timed out. semaphore_address=0x60300630", then no frame; upstream RPCS3
+			// #14238, fixed upstream by PR #19606's GET as the read pointer). The same step as for labels (nv47_sync.hpp). (TB19.5: not
+			// with g_fifo_get_read_pointer, where #19606's GET is already past it.)
+			const bool ps5_get_past = !get_read_pointer && RSX(ctx)->ctrl && RSX(ctx)->fifo_ctrl &&
+				ps5::quirks::fifo_get_past_semaphore_acquire(Emu.GetTitleID());
+
+			if (ps5_get_past)
+			{
+				RSX(ctx)->ctrl->get.store(RSX(ctx)->fifo_ctrl->get_pos() + 4);
+				atomic_fence_seq_cst();
+			}
+#endif
 
 			u64 start = get_system_time();
 			u64 last_check_val = start;
 
+			// RPCS3-PS5 (PS5SX3 TB11): what the time-out message says besides the address, so that a value that never comes (stuck) can be told
+			// from one that comes late or goes past it: the value at the start and at the end of the wait, and how often it changed meanwhile
+			// (MotorStorm: Pacific Rift, BCES00129/BCUS98155, times out at 0x40300480 in the testers' reports).
+			const u32 first_value = sema;
+			u32 last_value = first_value;
+			u32 value_changes = 0;
+			const u64 wait_began = start;
+#ifdef RPCS3_PLATFORM_PS5
+			ps5::rsxmem::g_counters.rsx_idle_since_us.store(start, std::memory_order_relaxed); // PS5SX3 TB19: rsx_busy (the wait is idle)
+#endif
+
 			while (sema != arg)
 			{
+				if (const u32 now_value = sema; now_value != last_value)
+				{
+					last_value = now_value;
+					value_changes++;
+				}
+
 				if (RSX(ctx)->test_stopped())
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					// PS5SX3 TB19: the command runs again later: GET back on it
+					if (ps5_get_past)
+					{
+						RSX(ctx)->flush_fifo();
+					}
+#endif
 					RSX(ctx)->state += cpu_flag::again;
 					return;
 				}
@@ -76,7 +160,10 @@ namespace rsx
 					if ((current - start) > tdr)
 					{
 						// If longer than driver timeout force exit
-						rsx_log.error("nv406e::semaphore_acquire has timed out. semaphore_address=0x%X", addr);
+						rsx_log.error("nv406e::semaphore_acquire has timed out. semaphore_address=0x%X, expected 0x%X, value 0x%X (0x%X at the start, %u change(s) while waiting), "
+							"offset 0x%X in context 0x%X, FIFO get 0x%X, waited %u ms", addr, arg, static_cast<u32>(sema), first_value, value_changes,
+							REGS(ctx)->semaphore_offset_406e(), REGS(ctx)->semaphore_context_dma_406e(), RSX(ctx)->fifo_ctrl->get_pos(),
+							static_cast<u32>((current - wait_began) / 1000));
 						break;
 					}
 				}
@@ -96,6 +183,9 @@ namespace rsx
 
 			RSX(ctx)->fifo_wake_delay();
 			RSX(ctx)->performance_counters.idle_time += (get_system_time() - start);
+#ifdef RPCS3_PLATFORM_PS5
+			RSX(ctx)->ps5_publish_idle(false); // PS5SX3 TB19
+#endif
 		}
 
 		void semaphore_release(context* ctx, u32 reg, u32 arg)

@@ -1,0 +1,14 @@
+# Ratchet & Clank Future: A Crack in Time (NPEA00453). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# Resolution Scale 100 %: above it, with Write Color Buffers and Write Depth Buffer off (RPCS3's defaults), the RSX thread stops
+# on "Verification failed" in vk::calculate_upload_pitch (upstream RPCS3 #19466, open: a resolution-scaled deferred texture is
+# loaded with the game's own pitch; the draft fix #19469 is not merged). A higher scale can still be chosen in Game Settings.
+# Upstream #19466 is this game's report: A Crack in Time stops in the Great Clock's Orvus chamber cutscene at 300 %.
+# PS5SX3 TB22 (AI-assisted, the owner, 2026-11-20: "these are our defaults for these two games"): Minimum Scalable Dimension 360:
+# at a scale above 100 %, render targets whose larger side is under 360 pixels stay at the game's size (RPCS3's default 16 scales
+# them all): +7% at 4K in the goptimize bench's second spot and 53.8 -> 59.8 fps by the fires (save 1_6) on the owner's PS5 Pro,
+# the picture checked in play. It needs the RSX Fast Paths "aaflat pitchkeep" in ps5-defaults.yml's Title Steps (without them it
+# cuts the box explosions' dust cloud and draws lines over the smoke). At 100 % it changes nothing.
+Video:
+  Resolution Scale: 100
+  Minimum Scalable Dimension: 360

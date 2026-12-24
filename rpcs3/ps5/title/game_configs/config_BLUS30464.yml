@@ -1,0 +1,11 @@
+# Skate 3 (BLUS30464). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for
+# the game over them. Skate 3's discs are BLUS30464, BLES00760 and BLJM60296; its demos NPUB90375, NPEB90226 and NPHB00200 (RPCS3's
+# compatibility list): every one gets the same file.
+# On "SPU XFloat Accuracy: Accurate" the skater falls through the ground as soon as play starts or they step on the board, again and again
+# (TB12.1 report on BLUS30464; three players in the community chat during TB1-TB3, each fixed by Approximate). TB1's ps5.yml set Accurate
+# for every game, and the ps5.yml and saved configurations of that time still carry it: TB3-TB13.1 Skate 3 reports run on Accurate from them.
+# On Approximate (RPCS3's default) a TB13 BLUS30464 run played 22 minutes at 59 fps. The RPCS3 wiki recommends nothing for the SPU here
+# (game_configs_wiki: Write Color Buffers, MSAA off, which still apply).
+# Required ("# required"): it goes over the person's ps5.yml and over a configuration file of their own too (shelf_merge.h).
+Core:
+  SPU XFloat Accuracy: Approximate  # required

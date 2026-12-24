@@ -1,0 +1,11 @@
+# Batman: Arkham Asylum GOTY (BLUS30515). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them.
+# PS5SX3 TB22 (2026-11-15, the testers' TB19.8-TB21 reports): of the US release's runs with the setting known, 8 of 8 with Multithreaded RSX
+# on hung (no frame) and 1 of 7 with it off: the same shape as Batman: Arkham Origins (config_BLUS31147.yml), where 24 of 63 runs with it
+# on hung and 7 of 38 off, and nothing in RPCS3 is stuck. Few consoles had it on (mostly one), so the numbers are small; it is RPCS3's
+# default and not one of the game's (ps5-defaults.yml's Multithreaded RSX Games is empty): testers turn it on with Display Settings' On
+# for every game. The EU release (BLES00827) is the same game and gets the same.
+# Off and required ("# required"): it goes over Display Settings' On and over a configuration file of the person's own; the game's own
+# row in Game Settings still wins. Untested on a console.
+Video:
+  Multithreaded RSX: false  # required

@@ -169,11 +169,24 @@ bool cfg_input::load(const std::string& title_id, const std::string& config_file
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// The console has no keyboard for a title: the controllers of its logged-in users are the pads (ps5/input).
+	// Players 1 to 4 are "DualSense Pad #1" to "#4"; a player whose user is not there is a pad that is not connected.
+	input_log.notice("Input configuration empty. Adding the console's controllers as players 1 to 4");
+
+	for (u32 i = 0; i < 4; i++)
+	{
+		player[i]->handler.from_string(fmt::format("%s", pad_handler::dualsense));
+		player[i]->device.from_string(fmt::format("DualSense Pad #%u", i + 1));
+		player[i]->buddy_device.from_string(""sv);
+	}
+#else
 	// Add keyboard by default
 	input_log.notice("Input configuration empty. Adding default keyboard pad handler");
 	player[0]->handler.from_string(fmt::format("%s", pad_handler::keyboard));
 	player[0]->device.from_string(pad::keyboard_device_name.data());
 	player[0]->buddy_device.from_string(""sv);
+#endif
 
 	return false;
 }

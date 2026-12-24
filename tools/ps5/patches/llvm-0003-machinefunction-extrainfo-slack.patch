@@ -1,0 +1,31 @@
+--- a/llvm/lib/CodeGen/MachineFunction.cpp
++++ b/llvm/lib/CodeGen/MachineFunction.cpp
+@@ -610,9 +610,25 @@
+     ArrayRef<MachineMemOperand *> MMOs, MCSymbol *PreInstrSymbol,
+     MCSymbol *PostInstrSymbol, MDNode *HeapAllocMarker, MDNode *PCSections,
+     uint32_t CFIType, MDNode *MMRAs, Value *DS) {
+-  return MachineInstr::ExtraInfo::create(Allocator, MMOs, PreInstrSymbol,
+-                                         PostInstrSymbol, HeapAllocMarker,
+-                                         PCSections, CFIType, MMRAs, DS);
++  MachineInstr::ExtraInfo *EI = MachineInstr::ExtraInfo::create(
++      Allocator, MMOs, PreInstrSymbol, PostInstrSymbol, HeapAllocMarker,
++      PCSections, CFIType, MMRAs, DS);
++#if defined(__SCE__)
++  // The PS4/PS5 ABI does not let TrailingObjects' empty, alignas'd base raise
++  // the alignment of ExtraInfo (clang's RecordLayoutBuilder: "On PS4/PS5,
++  // don't update the alignment"), so ExtraInfo is 12 bytes aligned to 4 there,
++  // not 16 aligned to 8. totalSizeToAlloc() sizes the block as 12 bytes plus
++  // the trailing arrays laid out from that offset, but getTrailingObjects()
++  // realigns the first array to 8 at run time: in a block that starts at an
++  // address divisible by 8 the arrays end 4 bytes past the block, over the
++  // first 4 bytes of whatever the allocator hands out next -- the next
++  // ExtraInfo, whose NumMMOs then overwrites the high half of the last memory
++  // operand pointer. Claiming those 4 bytes keeps the next allocation out of
++  // them (the allocation is bump-pointer, so they directly follow the block;
++  // at the end of a slab they are in the slab's malloc padding). RPCS3-PS5.
++  (void)Allocator.Allocate(4, Align(1));
++#endif
++  return EI;
+ }
+ 
+ const char *MachineFunction::createExternalSymbolName(StringRef Name) {

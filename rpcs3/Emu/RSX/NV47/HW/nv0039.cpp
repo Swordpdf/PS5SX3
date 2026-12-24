@@ -7,6 +7,10 @@
 
 #include "Utilities/deferred_op.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_gowa_debug.h"
+#endif
+
 #include "context_accessors.define.h"
 
 namespace rsx
@@ -100,6 +104,14 @@ namespace rsx
 			const auto write_address = get_address(dst_offset, dst_dma);
 			const auto read_length = in_pitch * (line_count - 1) + in_width_in_bytes;
 			const auto write_length = out_pitch * (line_count - 1) + out_width_in_bytes;
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): the copies into and inside local memory.
+			if (ps5::gowa_debug::on()) [[unlikely]]
+			{
+				ps5::gowa_debug::on_transfer(ps5::gowa_debug::ev::xfer_0039, read_address, read_length, write_address, write_length);
+			}
+#endif
 
 			RSX(ctx)->invalidate_fragment_program(dst_dma, dst_offset, write_length);
 

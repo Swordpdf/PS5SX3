@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#endif
 #include "vkutils/query_pool.hpp"
 #include "VKHelpers.h"
 #include "VKQueryPool.h"
@@ -16,7 +19,14 @@ namespace vk
 		// 2. The backend has fully processed the query and found no hits
 
 		u32 result[2] = { 0, 0 };
+#ifdef RPCS3_PLATFORM_PS5
+		const u64 fp_start = ps5::frameprof::now();
+		const auto error = vkGetQueryPoolResults(*owner, *query.pool, index, 1, 8, result, 8, flags | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+		ps5::frameprof::add_timed(ps5::frameprof::event::query_read, fp_start); // m57
+		switch (error)
+#else
 		switch (const auto error = vkGetQueryPoolResults(*owner, *query.pool, index, 1, 8, result, 8, flags | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT))
+#endif
 		{
 		case VK_SUCCESS:
 		{

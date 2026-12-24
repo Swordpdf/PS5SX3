@@ -29,6 +29,11 @@
 
 #include "util/asm.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_savedata_pfd.h"
+#include <set>
+#endif
+
 LOG_CHANNEL(cellSaveData);
 
 template<>
@@ -773,6 +778,14 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		ppu.check_state();
 	};
 
+	const auto lv2_sleep_until = [&lv2_sleep](ppu_thread& ppu, u64 until_time)
+	{
+		if (const u64 current_time = get_guest_system_time(); current_time < until_time)
+		{
+			lv2_sleep(ppu, until_time - current_time);
+		}
+	};
+
 	lv2_sleep(ppu, 500);
 
 	std::memset(g_savedata_context.get_ptr(), 0, g_savedata_context.size());
@@ -799,6 +812,8 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 	result->userdata = userdata; // probably should be assigned only once (allows the callback to change it)
 
 	SaveDataEntry save_entry {};
+
+	const u64 op_start_time = get_guest_system_time();
 
 	if (setList)
 	{
@@ -1596,6 +1611,12 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		});
 		// clang-format on
 
+		// Up to SDK 2.6, or with fileListMax 0, fileNum and sizeKB only cover the files that fit in fileList
+		if ((g_ps3_process_info.sdk_ver <= 0x26FFFF || !setBuf->fileListMax) && files_sorted.size() > setBuf->fileListMax)
+		{
+			files_sorted.erase(files_sorted.begin() + setBuf->fileListMax, files_sorted.end());
+		}
+
 		for (auto&& entry : files_sorted)
 		{
 			{
@@ -1647,6 +1668,13 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		statGet->sizeKB = !save_entry.isNew ? ::narrow<s32>((size_bytes / 1024) + statGet->sysSizeKB) : 0;
 
 		std::memset(result.get_ptr(), 0, ::offset32(&CellSaveDataCBResult::userdata));
+
+		if (operation <= SAVEDATA_OP_AUTO_LOAD)
+		{
+			// Lower bound of the time measured on a PS3 from the AutoSave/AutoLoad call to funcStat:
+			// 200 ms, 80 ms for a new save
+			lv2_sleep_until(ppu, op_start_time + (save_entry.isNew ? 80'000 : 200'000));
+		}
 
 		// Stat Callback
 		funcStat(ppu, result, statGet, statSet);
@@ -1796,6 +1824,11 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 	std::map<std::string, std::pair<s64, s64>> all_times;
 	std::map<std::string, fs::file> all_files;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// The protected files already looked at for a real PS3's encryption in this operation (ps5/platform/ps5_savedata_pfd.h)
+	std::set<std::string> ps5_secure_checked;
+#endif
+
 	// First, preload all files (TODO: beware of possible lag, although it should be insignificant)
 	for (auto&& entry : fs::dir(dir_path))
 	{
@@ -1863,6 +1896,8 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 	error_code savedata_result = CELL_OK;
 
 	u64 delay_save_until = 0;
+	u64 file_ops = 0;
+	u64 secure_file_ops = 0;
 
 	while (funcFile)
 	{
@@ -1883,7 +1918,24 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 
 				// Some games (Jak II [NPUA80707]) rely on this delay
 				lv2_obj::sleep(ppu);
-				delay_save_until = get_guest_system_time() + (has_modified ? 500'000 : 100'000);
+
+				if (operation <= SAVEDATA_OP_AUTO_LOAD || operation == SAVEDATA_OP_LIST_AUTO_LOAD)
+				{
+					// Lower bound of the time measured on a PS3 from the AutoSave/AutoLoad call to its return (upstream RPCS3,
+					// cellSaveData: Base the AutoSave/AutoLoad duration on what the call does):
+					// 630 ms, 550 ms more when data is modified, 50 ms per file read or written, 280 ms more per secure file.
+					// Upstream applies it to AutoSave/AutoLoad; PS5SX3 also to ListAutoLoad (ListAutoSave was never measured and
+					// keeps the old delay). Ratchet & Clank: (Into the) Nexus loads its save with ListAutoLoad while the title
+					// screen's Flash movie is still loading: when the load returns first (about 0.17 s, before the movie's textures,
+					// 0.2 to 0.7 s on a PS5), the title never starts (black screen, frames still flipping): 28 of the 31 reported
+					// starts with a save, on 13 consoles.
+					delay_save_until = op_start_time + 630'000 + (has_modified ? 550'000 : 0) + file_ops * 50'000 + secure_file_ops * 280'000;
+				}
+				else
+				{
+					delay_save_until = get_guest_system_time() + (has_modified ? 500'000 : 100'000);
+				}
+
 				break;
 			}
 
@@ -1901,6 +1953,12 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		}
 
 		// TODO: Show progress if it's not an auto load/save
+
+		if (fileSet->fileOperation != CELL_SAVEDATA_FILEOP_DELETE)
+		{
+			file_ops++;
+			secure_file_ops += fileSet->fileType == CELL_SAVEDATA_FILETYPE_SECUREFILE;
+		}
 
 		std::string file_path;
 
@@ -2021,6 +2079,16 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 				savedata_result = {CELL_SAVEDATA_ERROR_PARAM, "73"};
 				break;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (fileSet->fileType == CELL_SAVEDATA_FILETYPE_SECUREFILE && ps5_secure_checked.emplace(file_path).second)
+			{
+				// A save copied from a real PS3 holds this file encrypted with the game's secure file ID: decrypted here when it is one
+				u8 secure_file_id[16];
+				std::memcpy(secure_file_id, &fileSet->secureFileId, sizeof(secure_file_id));
+				ps5_savedata_decrypt_secure_file(dir_path, file_path, secure_file_id, all_files);
+			}
+#endif
 
 			const auto file = std::as_const(all_files).find(file_path);
 			const u64 pos = fileSet->fileOffset;
@@ -2218,10 +2286,7 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		return display_callback_result_error_message(ppu, *result, errDialog);
 	}
 
-	if (u64 current_time = get_guest_system_time(); current_time < delay_save_until)
-	{
-		lv2_sleep(ppu, delay_save_until - current_time);
-	}
+	lv2_sleep_until(ppu, delay_save_until);
 
 	return savedata_result;
 }

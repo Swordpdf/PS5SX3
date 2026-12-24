@@ -10,6 +10,12 @@
 #include "util/init_mutex.hpp"
 #include "Utilities/StrUtil.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB8: the caches in the title's memory, unless ps5.yml's "System Cache In Memory MB" is 0 (ps5/filesystem/ps5_memory_cache.h).
+#include "ps5/filesystem/ps5_memory_cache.h"
+#include "ps5/logging/ps5_log.h"
+#endif
+
 LOG_CHANNEL(cellSysutil);
 
 template<>
@@ -35,13 +41,43 @@ extern std::string get_syscache_state_corruption_indicator_file_path(std::string
 
 struct syscache_info
 {
+#ifdef RPCS3_PLATFORM_PS5
+	const bool in_memory = ps5::syscache::enabled();
+	const std::string cache_root = in_memory ? ps5::syscache::root() : rpcs3::utils::get_hdd1_dir() + "/caches/";
+#else
 	const std::string cache_root = rpcs3::utils::get_hdd1_dir() + "/caches/";
+#endif
 
 	stx::init_mutex init;
 
 	std::string cache_id;
 
 	bool retain_caches = false;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5: the caches `keep` does not name go, with what they hold in memory. On storage RPCS3 keeps a game's cache when the game ends by
+	// itself, for its next boot, at the cost of space; in memory it would hold what the game that boots now needs.
+	template <typename F>
+	void drop_other_caches(F&& keep) const
+	{
+		u32 dropped = 0;
+
+		for (auto&& entry : fs::dir(cache_root))
+		{
+			if (entry.name == "." || entry.name == ".." || keep(std::string_view{entry.name}))
+			{
+				continue;
+			}
+
+			dropped += entry.is_directory ? fs::remove_all(cache_root + entry.name) : fs::remove_file(cache_root + entry.name);
+		}
+
+		if (dropped)
+		{
+			ps5::log::info("SYSCACHE", "%u cache(s) another game left removed at this boot; %s", dropped, ps5::syscache::held_text().c_str());
+		}
+	}
+#endif
 
 	syscache_info() noexcept
 	{
@@ -62,11 +98,28 @@ struct syscache_info
 			}
 
 			cellSysutil.success("Retained cache from parent process: %s", Emu.hdd1);
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (in_memory)
+			{
+				// The game's own cache stays (its parent's, from the exitspawn that booted it, or the savestate's); any other goes.
+				drop_other_caches([this](std::string_view name) { return name == cache_id; });
+				ps5::log::info("SYSCACHE", "%s kept from %s: %s", cache_id.c_str(), Emu.DeserialManager() ? "the savestate" : "the game that started this one",
+					ps5::syscache::held_text().c_str());
+			}
+#endif
 			return;
 		}
 
 		// Find existing cache at startup
 		const std::string prefix = Emu.GetTitleID() + '_';
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (in_memory)
+		{
+			drop_other_caches([&prefix](std::string_view name) { return name.starts_with(prefix); });
+		}
+#endif
 
 		for (auto&& entry : fs::dir(cache_root))
 		{
@@ -119,6 +172,14 @@ struct syscache_info
 		if (!retain_caches)
 		{
 			vfs::host::remove_all(cache_root + cache_id, cache_root, &g_mp_sys_dev_hdd1, true, false, true);
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (in_memory)
+			{
+				// (Its memory goes as the files the game still has open are closed.)
+				ps5::syscache::summary((cache_id + " removed: the game stopped").c_str());
+			}
+#endif
 			return;
 		}
 
@@ -131,6 +192,13 @@ struct syscache_info
 		});
 
 		fs::remove_file(get_syscache_state_corruption_indicator_file_path(cache_root + cache_id));
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (in_memory)
+		{
+			ps5::syscache::summary((cache_id + " kept in memory for the game's next boot").c_str());
+		}
+#endif
 	}
 };
 
@@ -141,11 +209,32 @@ extern std::string get_syscache_state_corruption_indicator_file_path(std::string
 
 	if (dir_path.empty())
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// Where the caches are: in memory or on storage.
+		const syscache_info& cache = *ensure(g_fxo->try_get<syscache_info>());
+		return cache.cache_root + cache.cache_id + "/" + filename.data();
+#else
 		return rpcs3::utils::get_hdd1_dir() + "/caches/" + ensure(g_fxo->try_get<syscache_info>())->cache_id + "/" + filename.data();
+#endif
 	}
 
 	return std::string{dir_path} + filename.data();
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5: one SYSCACHE line for each cache the game mounts.
+static void ps5_log_mount(const syscache_info& cache, const char* how)
+{
+	if (cache.in_memory)
+	{
+		ps5::log::info("SYSCACHE", "%s mounted in memory (%s): %s", cache.cache_id.c_str(), how, ps5::syscache::held_text().c_str());
+	}
+	else
+	{
+		ps5::log::info("SYSCACHE", "%s mounted on storage (%s), in %s (System Cache In Memory MB: 0)", cache.cache_id.c_str(), how, cache.cache_root.c_str());
+	}
+}
+#endif
 
 extern void signal_system_cache_can_stay()
 {
@@ -170,6 +259,10 @@ error_code cellSysCacheClear()
 	{
 		std::lock_guard lock0(g_mp_sys_dev_hdd1.mutex);
 		cache.clear(false);
+
+#ifdef RPCS3_PLATFORM_PS5
+		ps5::log::info("SYSCACHE", "%s emptied by the game (cellSysCacheClear): %s", cache.cache_id.c_str(), ps5::syscache::held_text().c_str());
+#endif
 	}
 
 	return not_an_error(CELL_SYSCACHE_RET_OK_CLEARED);
@@ -219,6 +312,10 @@ error_code cellSysCacheMount(vm::ptr<CellSysCacheParam> param)
 			g_fxo->get<lv2_fs_mount_info_map>().add("/dev_hdd1", &g_mp_sys_dev_hdd1);
 
 		cellSysutil.success("Mounted existing cache at %s", new_path);
+
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_log_mount(cache, "the one it had");
+#endif
 		return not_an_error(CELL_SYSCACHE_RET_OK_RELAYED);
 	}
 
@@ -226,12 +323,23 @@ error_code cellSysCacheMount(vm::ptr<CellSysCacheParam> param)
 
 	if (!cache.cache_id.empty())
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		if (cache.in_memory)
+		{
+			ps5::syscache::summary((cache.cache_id + " removed: the game mounts another cache").c_str());
+		}
+#endif
+
 		// Clear previous cache
 		cache.clear(true);
 	}
 
 	// Set new cache id
 	cache.cache_id = std::move(cache_id);
+
+#ifdef RPCS3_PLATFORM_PS5
+	const char* ps5_how = "new";
+#endif
 
 	if (can_create)
 	{
@@ -246,6 +354,10 @@ error_code cellSysCacheMount(vm::ptr<CellSysCacheParam> param)
 
 			// Clear new cache
 			cache.clear(false);
+
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_how = "the one it had, emptied";
+#endif
 		}
 	}
 
@@ -256,6 +368,10 @@ error_code cellSysCacheMount(vm::ptr<CellSysCacheParam> param)
 
 	if (vfs::mount("/dev_hdd1", new_path))
 		g_fxo->get<lv2_fs_mount_info_map>().add("/dev_hdd1", &g_mp_sys_dev_hdd1);
+
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_log_mount(cache, ps5_how);
+#endif
 
 	return not_an_error(CELL_SYSCACHE_RET_OK_CLEARED);
 }

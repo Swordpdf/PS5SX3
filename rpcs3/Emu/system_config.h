@@ -71,6 +71,10 @@ struct cfg_root : cfg::node
 		cfg::_bool ppu_use_nj_bit{ this, "PPU Accurate Non-Java Mode", false }; // Accuracy. If set, accurately emulate NJ flag. Implies NJ fixup.
 		cfg::_bool ppu_set_vnan{ this, "PPU Accurate Vector NaN Values", false }; // Accuracy. Implies ppu_fix_vnan.
 		cfg::_bool ppu_set_fpcc{ this, "PPU Set FPCC Bits", false }; // Accuracy.
+		// PS5SX3: lfs*/stfs* (PPU LLVM and interpreter) keep a NaN's bits as the PPU does; x86's single/double conversions set a signalling
+		// NaN's quiet bit, so such a word copied through a float register changes (Call of Duty Classic: "Max number of disconnected paths
+		// exceeded" at mission 3). Part of the PPU cache's object names (PPUThread.cpp). ps5/platform/ps5_single_nan.h.
+		cfg::_bool ppu_exact_single_nan{ this, "PPU Exact Single NaN Loads and Stores", false }; // Accuracy.
 
 		cfg::_bool debug_console_mode{ this, "Debug Console Mode", false }; // Debug console emulation, not recommended
 		cfg::_bool hook_functions{ this, "Hook static functions" };
@@ -83,6 +87,7 @@ struct cfg_root : cfg::node
 		cfg::uint<0, 3000> spu_wakeup_delay{ this, "SPU Wake-Up Delay", 0, true };
 		cfg::uint<0, (1 << 6) - 1> spu_wakeup_delay_mask{ this, "SPU Wake-Up Delay Thread Mask", (1 << 6) - 1, true };
 		cfg::uint<0, 400> max_cpu_preempt_count_per_frame{ this, "Max CPU Preempt Count", 0, true };
+		cfg::uint<0, 200> ppu_event_wakeup_delay{ this, "PPU Event Wake-Up Delay", 0, true };
 		cfg::_bool allow_rsx_cpu_preempt{ this, "Allow RSX CPU Preemptions", true, true };
 #if defined (__linux__) || defined (__APPLE__)
 		cfg::_enum<sleep_timers_accuracy_level> sleep_timers_accuracy{ this, "Sleep Timers Accuracy", sleep_timers_accuracy_level::_as_host, true };
@@ -332,6 +337,11 @@ struct cfg_root : cfg::node
 		cfg::string ip_address{this, "IP address", "0.0.0.0"};
 		cfg::string bind_address{this, "Bind address", "0.0.0.0"};
 		cfg::string dns{this, "DNS address", "8.8.8.8"};
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB23: the secondary DNS server of a PS3's network settings, asked when the DNS server gives no answer (Emu/NP/np_dns_fallback.h).
+		// Empty: none, the DNS server is both, as in RPCS3.
+		cfg::string dns2{this, "Secondary DNS address", ""};
+#endif
 		cfg::string swap_list{this, "IP swap list", ""};
 		cfg::_bool upnp_enabled{this, "UPNP Enabled", false};
 		cfg::_bool derive_mac_from_psid{this, "Derive MAC from PSID", false};

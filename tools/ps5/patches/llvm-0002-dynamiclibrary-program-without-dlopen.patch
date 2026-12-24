@@ -1,0 +1,18 @@
+--- a/llvm/lib/Support/Unix/DynamicLibrary.inc
++++ b/llvm/lib/Support/Unix/DynamicLibrary.inc
+@@ -53,6 +53,15 @@
+ DynamicLibrary::HandleSet::~HandleSet() {}
+ 
+ void *DynamicLibrary::HandleSet::DLOpen(const char *File, std::string *Err) {
++  // The program itself is always there: without dlopen() its symbols are the
++  // ones registered with AddSymbol(), which SearchForAddressOfSymbol() looks at
++  // first. EngineBuilder::create() asks for the program and gives up when it is
++  // refused, so a JIT on a system without dlopen() needs this handle to be
++  // valid. RPCS3-PS5 (LLVM built with HAVE_DLOPEN off, tools/ps5/build-llvm.sh).
++  if (!File) {
++    static char ProcessHandle;
++    return &ProcessHandle;
++  }
+   if (Err)
+     *Err = "dlopen() not supported on this platform";
+   return &Invalid;

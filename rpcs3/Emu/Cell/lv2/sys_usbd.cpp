@@ -43,6 +43,12 @@
 #ifdef HAVE_SDL3
 #include "Emu/Io/LogitechG27.h"
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/input/ps5_skylanders.h"
+#include "ps5/input/ps5_usb_portal.h"
+#include "ps5/input/ps5_usbd_portal.h"
+#include "ps5/input/ps5_usb_proguitar.h"
+#endif
 
 #ifdef _WIN32
 #if LIBUSB_WINDOWS_HOTPLUG && LIBUSB_API_VERSION >= 0x0100010C
@@ -304,6 +310,29 @@ private:
 #if SYS_USBD_HOTPLUG_SUPPORTED
 	libusb_hotplug_callback_handle callback_handle {};
 #endif
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB16.4 (AI-assisted): libusb has no backend on the console. For a toy game (ps5/input/ps5_usb_portal.h: Skylanders, Disney
+	// Infinity, LEGO Dimensions, or the flag usbportal) sys_usbd runs without it: the real portals the console's USB nodes give are passed
+	// through (ps5/input/ps5_usbd_portal.h), RPCS3's emulated devices stand in for the others as on the desktop (the Skylanders portal's
+	// figures come from files: ps5/input/ps5_skylanders.h). Looked for again every 4 s: a portal plugged in later takes its emulated
+	// one's place, and one pulled out gives it back.
+	bool ps5_toys = false;
+	std::vector<std::shared_ptr<usb_device_ps5_portal>> ps5_portals;
+	void ps5_scan(bool first);
+	void ps5_emulate(u16 vid, u16 pid);
+	void ps5_note_skylanders();
+
+	// PS5SX3 TB23 (AI-assisted): the Wii Pro Guitar receivers the USB pad reader took (ps5/input/ps5_usb_proguitar.h), each one an
+	// emulated 17-fret MIDI Pro Adapter fed with the receiver's reports (Emu/Io/RB3MidiGuitar.cpp). Every game's sys_usbd goes on without
+	// libusb for them, with nothing else on its bus unless it is a toy game; ps5_pro_guitar_sync() (the thread's loop) puts an adapter on
+	// the bus when a receiver is taken and takes it off when the receiver goes away. {receiver's owner number, its adapter} per channel.
+	bool ps5_pro_guitars = false; // Rock Band 3 only (set in the constructor)
+	bool ps5_pro_guitar_seen = false;
+	u32 ps5_pro_guitar_generation = 0;
+	std::array<std::pair<u32, std::shared_ptr<usb_device>>, ps5::input::proguitar::max_receivers> ps5_pro_guitar_adapters{};
+	void ps5_pro_guitar_sync();
+#endif
 };
 
 void LIBUSB_CALL callback_transfer(struct libusb_transfer* transfer)
@@ -352,8 +381,157 @@ static void LIBUSB_CALL log_cb(libusb_context* /*ctx*/, enum libusb_log_level le
 }
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+void usb_handler_thread::ps5_emulate(u16 vid, u16 pid)
+{
+	for (const auto& entry : device_allow_list)
+	{
+		if (entry.make_instance && entry.max_device_count && entry.max_device_count() > 0 && vid == entry.id_vendor && pid >= entry.id_product_min && pid <= entry.id_product_max)
+		{
+			sys_usbd.success("Emulating device: %s (1)", std::basic_string(entry.device_name));
+			connect_usb_device(entry.make_instance(0, get_new_location()), true);
+			return;
+		}
+	}
+}
+
+void usb_handler_thread::ps5_note_skylanders()
+{
+	using ps5::input::skylanders::portal_kind;
+
+	std::string real;
+	bool emulated = false;
+
+	for (const auto& dev : usb_devices)
+	{
+		if (dev->device._device.idVendor != ps5::input::toys::vid_activision || dev->device._device.idProduct != ps5::input::toys::pid_sky_portal)
+			continue;
+
+		const auto it = std::find_if(ps5_portals.begin(), ps5_portals.end(), [&](const auto& p) { return p.get() == dev.get(); });
+
+		if (it != ps5_portals.end())
+			real = (*it)->name();
+		else
+			emulated = true;
+	}
+
+	ps5::input::skylanders::set_portal(!real.empty() ? portal_kind::real : emulated ? portal_kind::emulated : portal_kind::none, real);
+}
+
+void usb_handler_thread::ps5_scan(bool first)
+{
+	// The real portals that went away: off the bus, and the emulated one of their kind back.
+	for (auto it = ps5_portals.begin(); it != ps5_portals.end();)
+	{
+		const std::shared_ptr<usb_device_ps5_portal> dev = *it;
+
+		if (!dev->gone())
+		{
+			++it;
+			continue;
+		}
+
+		it = ps5_portals.erase(it);
+
+		std::lock_guard lock(mutex);
+		{
+			std::lock_guard lock_tf(mutex_transfers);
+			dev->fail_all();
+		}
+
+		sys_usbd.success("PS5: the real %s (%s) went away", ps5::input::toys::name(dev->kind()), dev->name());
+		disconnect_usb_device(dev, true);
+		ps5_emulate(dev->device._device.idVendor, dev->device._device.idProduct);
+	}
+
+	// The ones there now that are not taken: each takes its emulated one's place.
+	for (auto& real : ps5::input::portal::find(first))
+	{
+		u16 vid = 0, pid = 0;
+		ps5::input::toys::ids(real->k, vid, pid);
+
+		std::lock_guard lock(mutex);
+
+		for (const auto& dev : std::vector<std::shared_ptr<usb_device>>(usb_devices))
+		{
+			if (dev->device._device.idVendor == vid && dev->device._device.idProduct == pid &&
+				std::none_of(ps5_portals.begin(), ps5_portals.end(), [&](const auto& p) { return p.get() == dev.get(); }))
+			{
+				sys_usbd.success("PS5: the emulated %s leaves the bus for the real one", ps5::input::toys::name(real->k));
+				disconnect_usb_device(dev, true);
+			}
+		}
+
+		sys_usbd.success("Found device: %s (PS5: %s via %s)", ps5::input::toys::name(real->k), real->name, real->route);
+		auto dev = std::make_shared<usb_device_ps5_portal>(std::move(real), get_new_location());
+		ps5_portals.push_back(dev);
+		connect_usb_device(dev, true);
+	}
+
+	ps5_note_skylanders();
+}
+
+void usb_handler_thread::ps5_pro_guitar_sync()
+{
+	auto& bridge = ps5::input::proguitar::get();
+	const u32 generation = bridge.generation();
+
+	// Nothing came or went since the last look (an atomic read: this is called on every round of the thread's loop).
+	if (ps5_pro_guitar_seen && generation == ps5_pro_guitar_generation)
+	{
+		return;
+	}
+
+	ps5_pro_guitar_seen = true;
+	ps5_pro_guitar_generation = generation;
+
+	std::lock_guard lock(mutex);
+
+	for (u32 ch = 0; ch < ps5_pro_guitar_adapters.size(); ch++)
+	{
+		const u32 owner = bridge.owner(static_cast<int>(ch));
+		auto& [had, dev] = ps5_pro_guitar_adapters[ch];
+
+		if (dev && had == owner)
+		{
+			continue;
+		}
+
+		if (dev)
+		{
+			// Its transfers are all done by the thread (fake ones); the game gets the detach.
+			sys_usbd.success("PS5: the Wii Pro Guitar receiver in USB slot %u went away: its MIDI Pro Adapter leaves the bus", ch + 1);
+			disconnect_usb_device(dev, true);
+			dev.reset();
+			had = 0;
+		}
+
+		if (owner)
+		{
+			sys_usbd.success("PS5: Wii Pro Guitar receiver (1bad:3430) in USB slot %u: an emulated MIDI Pro Adapter (17-fret, 12ba:2438) with its reports", ch + 1);
+			dev = std::make_shared<usb_device_rb3_midi_guitar>(get_new_location(), usb_device_rb3_midi_guitar::ps5_receiver{ch, owner});
+			had = owner;
+			connect_usb_device(dev, true);
+		}
+	}
+}
+#endif
+
 void usb_handler_thread::perform_scan()
 {
+#ifdef RPCS3_PLATFORM_PS5
+	if (!ctx)
+	{
+		// TB23: without a toy game, sys_usbd runs for the Pro Guitar receivers only (ps5_pro_guitar_sync): no portal is looked for.
+		if (ps5_toys)
+		{
+			ps5_scan(false);
+		}
+
+		return;
+	}
+#endif
+
 	// look if any device which we could be interested in is actually connected
 	libusb_device** list = nullptr;
 	const auto ndev = libusb_get_device_list(ctx, &list);
@@ -472,11 +650,32 @@ usb_handler_thread::usb_handler_thread()
 #endif
 	{
 		sys_usbd.error("Failed to initialize sys_usbd: %s", libusb_error_name(res));
+		ctx = nullptr;
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB16.4: a toy game goes on without libusb (see ps5_toys).
+		ps5_toys = ps5::input::portal::wanted(Emu.GetTitleID(), Emu.GetTitle());
+		ps5_pro_guitars = ps5::input::proguitar::is_pro_guitar_game(Emu.GetTitleID(), Emu.GetTitle());
+		// PS5SX3 TB23: so does Rock Band 3, for the Wii Pro Guitar receivers' MIDI Pro Adapters (see ps5_pro_guitars); every other game
+		// stops here, as before TB23.
+		if (ps5_toys)
+		{
+			sys_usbd.notice("PS5: a toy game: sys_usbd goes on without libusb (real portals passed through, the emulated devices for the others)");
+		}
+		else if (ps5_pro_guitars)
+		{
+			sys_usbd.notice("PS5: Rock Band 3: sys_usbd goes on without libusb for the Wii Pro Guitar receivers only (an emulated MIDI Pro Adapter for each one there)");
+		}
+		else
+		{
+			return;
+		}
+#else
 		return;
+#endif
 	}
 
 #if SYS_USBD_HOTPLUG_SUPPORTED
-	if (libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG))
+	if (ctx && libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG))
 	{
 		if (int res = libusb_hotplug_register_callback(ctx, static_cast<libusb_hotplug_event>(LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED |
 			LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT), static_cast<libusb_hotplug_flag>(0), LIBUSB_HOTPLUG_MATCH_ANY, LIBUSB_HOTPLUG_MATCH_ANY,
@@ -499,6 +698,14 @@ usb_handler_thread::usb_handler_thread()
 		transfers[index].transfer    = libusb_alloc_transfer(8);
 		transfers[index].transfer_id = index;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB23: not a toy game: nothing else on the bus, as before TB23 (the Pro Guitar receivers' adapters come and go with them).
+	if (!ctx && !ps5_toys)
+	{
+		return;
+	}
+#endif
 
 	if (!g_cfg_usio.load())
 	{
@@ -537,6 +744,11 @@ usb_handler_thread::usb_handler_thread()
 		sys_usbd.notice("Buzz config=\n", g_cfg_buzz.to_string());
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (!ctx)
+		ps5_scan(true);
+	else
+#endif
 	perform_scan();
 
 	// Set up emulated devices for any devices that are not already being passed through
@@ -567,6 +779,13 @@ usb_handler_thread::usb_handler_thread()
 			}
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5_toys)
+	{
+		ps5_note_skylanders();
+	}
+#endif
 
 	switch (g_cfg.audio.microphone_type)
 	{
@@ -661,8 +880,21 @@ void usb_handler_thread::operator()()
 	{
 		usb_hotplug_timeout = get_system_time() + 4'000'000ull;
 	}
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB16.4: a toy game's sys_usbd runs without libusb. TB23: Rock Band 3's too, for the Pro Guitar receivers.
+	while ((ctx || ps5_toys || ps5_pro_guitars) && thread_ctrl::state() != thread_state::aborting)
+#else
 	while (ctx && thread_ctrl::state() != thread_state::aborting)
+#endif
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB23: the Pro Guitar receivers that came or went (their adapters on or off the bus).
+		if (ps5_pro_guitars)
+		{
+			ps5_pro_guitar_sync();
+		}
+#endif
+
 		const u64 now = get_system_time();
 		if (now > usb_hotplug_timeout)
 		{
@@ -674,7 +906,8 @@ void usb_handler_thread::operator()()
 		}
 
 		// Process asynchronous requests that are pending
-		libusb_handle_events_timeout_completed(ctx, &lusb_tv, nullptr);
+		if (ctx)
+			libusb_handle_events_timeout_completed(ctx, &lusb_tv, nullptr);
 
 		u64 delay = 1'000;
 
@@ -682,6 +915,15 @@ void usb_handler_thread::operator()()
 		if (libusbd_active && !fake_transfers.empty())
 		{
 			std::lock_guard lock_tf(mutex_transfers);
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB16.4: the real portals' waiting transfers they answered are done below with the others.
+			for (const auto& portal : ps5_portals)
+			{
+				portal->poll();
+			}
+#endif
+
 			u64 timestamp = get_system_time() - Emu.GetPauseTime();
 
 			for (auto it = fake_transfers.begin(); it != fake_transfers.end();)

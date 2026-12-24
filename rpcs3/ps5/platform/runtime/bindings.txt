@@ -1,0 +1,105 @@
+# PS5SX3 title runtime: the libc names the title link binds to this runtime's functions (tools/ps5/link-title.sh reads this file).
+#
+#   name            --defsym=name=ps5rt_name
+#   name=target     --defsym=name=target
+#
+# Each one is a libc function no module a title's process has exports (only libScePosixForWebKit or libkernel_sys have it, or none
+# does), or one the console refuses in a title or answers wrongly there. The link keeps every bound name local (a title exports
+# nothing). A name that nothing in the link calls costs nothing; a name bound here whose ps5rt_ function is missing fails the link.
+#
+# Copyright (c) 2026 the PS5SX3 authors.
+#
+# SPDX-License-Identifier: MIT
+
+# libc/ps5rt_locale.cpp: the C locale for libc++'s locale code (the console has no _l functions) and localeconv() with "." as the point
+newlocale
+freelocale
+localeconv
+localeconv_l
+strtod_l
+strtof_l
+strtold_l
+strtoll_l
+strtoull_l
+snprintf_l
+asprintf_l
+sscanf_l
+strcoll_l
+strxfrm_l
+strftime_l
+wcscoll_l
+wcsxfrm_l
+btowc_l
+wctob_l
+iswctype_l
+mbrlen_l
+mbrtowc_l
+mbtowc_l
+mbsrtowcs_l
+mbsnrtowcs_l
+wcrtomb_l
+wcsnrtombs_l
+___mb_cur_max_l
+___runetype_l
+___tolower_l
+___toupper_l
+__runes_for_locale
+catopen
+catgets
+catclose
+
+# libc/ps5rt_files.cpp: folders, *at() calls, links, temporary files, file system statistics
+opendir
+fdopendir
+readdir
+rewinddir
+dirfd
+closedir
+getcwd
+openat
+unlinkat
+fstatat
+fchmodat
+utimensat
+access
+readlink
+link
+symlink
+fchown
+statvfs
+fstatvfs
+posix_fallocate
+mkstemp
+mkstemps
+
+# libc/ps5rt_misc.cpp
+qsort_r
+__xuname
+times
+gmtime_r
+localtime_r
+arc4random
+arc4random_buf
+arc4random_uniform
+openlog
+popen
+pclose
+dladdr
+getpwuid_r
+__cxa_thread_atexit_impl
+
+# libc/ps5rt_net.cpp
+gethostbyname
+getnameinfo
+if_nametoindex
+if_indextoname
+
+# libc/ps5rt_memstream.cpp (with the link's --wrap of fflush and fclose)
+open_memstream
+
+# Mesa's xmlconfig: LLVM's regular expressions (Henry Spencer's, BSD; in the LLVM libraries the title links for its recompilers). Their
+# regex_t has the console libc's layout, flags and error codes.
+regcomp=llvm_regcomp
+regexec=llvm_regexec
+regfree=llvm_regfree
+regerror=llvm_regerror

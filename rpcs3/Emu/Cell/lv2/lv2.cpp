@@ -1307,6 +1307,12 @@ public:
 	static constexpr auto thread_name = "PPU Syscall Usage Thread"sv;
 };
 
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5 profiler (rpcs3/ps5/platform/ps5_sampler.cpp): what each syscall costs, and which one each thread is in.
+extern u64 ps5_prof_begin(ppu_thread& ppu, u64 code); // 0 when the profiler is off
+extern void ps5_prof_end(ppu_thread& ppu, u64 code, u64 began);
+#endif
+
 extern void ppu_execute_syscall(ppu_thread& ppu, u64 code)
 {
 	if (g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
@@ -1320,7 +1326,15 @@ extern void ppu_execute_syscall(ppu_thread& ppu, u64 code)
 
 		if (const auto func = g_ppu_syscall_table[code].first)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// The trail of the RSX's FIFO-empty report: wake-ups, and the game's interrupt thread's calls (sys_rsx.cpp)
+			sys_rsx_ps5_note_syscall(ppu, code);
+			const u64 ps5_began = ps5_prof_begin(ppu, code);
+#endif
 			func(ppu, {}, vm::_ptr<u32>(ppu.cia), nullptr);
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_prof_end(ppu, code, ps5_began);
+#endif
 			ppu_log.trace("Syscall '%s' (%llu) finished, r3=0x%llx", ppu_syscall_code(code), code, ppu.gpr[3]);
 			return;
 		}
@@ -2156,6 +2170,12 @@ waitpkg_func static void __tpause(u32 cycles, u32 cstate)
 }
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+// ps5.yml "Precise Usleep" (rpcs3/ps5/platform/ps5_timing.h): the console's precise sleep instead of RPCS3's spinning.
+extern bool ps5_precise_usleep();
+extern void ps5_precise_sleep(u64 usec);
+#endif
+
 bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep)
 {
 	static_assert(u64{umax} / max_timeout >= 100, "max timeout is not valid for scaling");
@@ -2198,6 +2218,11 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 		thread_ctrl::wait_on(state, old_state, timeout);
 	};
 
+#ifdef RPCS3_PLATFORM_PS5
+	// Read once per wait: a "Step" may turn it on or off while a game runs.
+	const bool ps5_precise = ps5_precise_usleep();
+#endif
+
 	for (;; old_state = state)
 	{
 		if (old_state & cpu_flag::notify)
@@ -2222,6 +2247,17 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 		}
 
 		u64 remaining = usec - passed;
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_precise && is_usleep)
+		{
+			// A usleep: nothing but a stop ends it early, and the checks above see one between the slices.
+			ps5_precise_sleep(std::min<u64>(remaining, 1000));
+			passed = get_system_time() - start_time;
+			continue;
+		}
+#endif
+
 #ifdef __linux__
 		// NOTE: Assumption that timer initialization has succeeded
 		constexpr u64 host_min_quantum = 10;
@@ -2248,6 +2284,13 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, bool is_usleep
 				wait_for(remaining - (remaining % host_min_quantum));
 #endif
 			}
+#ifdef RPCS3_PLATFORM_PS5
+			else if (ps5_precise)
+			{
+				// The rest under the quantum, which RPCS3 spins through (nothing ends that part early either)
+				ps5_precise_sleep(remaining);
+			}
+#endif
 			// TODO: Determine best value for yield delay
 #if defined(ARCH_X64)
 			else if (utils::has_appropriate_um_wait())
@@ -2304,6 +2347,23 @@ ppu_thread* lv2_obj::get_running_ppu(u32 index)
 
 	return nullptr;
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+u32 lv2_obj::ps5_run_queue(u32* ids, u32 max)
+{
+	// Under the scheduler's mutex (shared): a thread cannot leave the queue and be destroyed while it is read
+	reader_lock lock(g_mutex);
+
+	u32 count = 0;
+
+	for (auto target = atomic_storage<ppu_thread*>::load(g_ppu); target && count < max; target = atomic_storage<ppu_thread*>::load(target->next_ppu))
+	{
+		ids[count++] = target->id;
+	}
+
+	return count;
+}
+#endif
 
 void lv2_obj::notify_all() noexcept
 {

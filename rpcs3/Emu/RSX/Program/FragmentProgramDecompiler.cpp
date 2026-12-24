@@ -1529,7 +1529,16 @@ std::string FragmentProgramDecompiler::Decompile()
 		}
 	}
 
-	ensure(m_code_level == 1);
+	// PS5SX3 TB25: this was ensure(m_code_level == 1), which ended the game (TB24.1: 10 reports on 6 games, Call of Duty 3 at every boot
+	// while its shader cache loaded, inFamous 2, LittleBigPlanet 2, Killzone 3, Blur; upstream #19666). Flow control whose blocks do not
+	// close is broken ucode (most often data read as a shader: the logs show "Unknown/illegal instruction" and invalid registers next
+	// to it). The program is marked invalid instead, as the CFG passes do with other broken ucode: BuildCode() then emits the
+	// discard-only shader, and the draw renders nothing.
+	if (m_code_level != 1)
+	{
+		rsx_log.error("FP: flow control left %d block(s) open at the end of the program (broken ucode?): the program is discarded", m_code_level - 1);
+		m_is_valid_ucode = false;
+	}
 
 	// flush m_code_level
 	m_code_level = 1;

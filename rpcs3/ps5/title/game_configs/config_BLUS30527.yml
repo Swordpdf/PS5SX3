@@ -1,0 +1,20 @@
+# Test Drive Unlimited 2 (BLUS30527). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# TB13.1-TB17.4 (2026-10-21 to 10-26; BLES00884 and BLUS30527, versions 01.00, 01.04 and 01.06; 9 consoles): 18 of the 20 runs froze,
+# at a loading screen or a cutscene change, after 2-15 minutes of driving, or after 36 and 51 minutes. Every freeze looks the
+# same (hang.log, H-RSXSPIN): the RSX's FIFO empty (GET = PUT; its last commands a label 0x50300830 = 0 or 1 and a USER_CMD), the
+# game's _gcm_intr_thread back in sys_event_queue_receive, and every render thread (main, RenderThread, FlipThread, MlaaThread,
+# edRender::FillOTs, ThreadGameLoopCPU1, ShadowThread) in an lwcond wait: a wake-up that never came. Neither TB17's held-back USER_CMD
+# parameters nor TB17.1's parameter carried with its event (sys_rsx.cpp) changed it (TB17.1: 3 runs, TB17.4: 2 runs, all froze).
+# The RPCS3 wiki's page of the game (last edited 1 August 2023) recommends Driver Wake-Up Delay 200 ("Helps with stability, reduces
+# crashes") with RSX FIFO Atomic (the PS5 default) and says Vulkan "is less stable with frequent freezes and desyncs" (OpenGL, which
+# the PS5 port has not, was its answer). Upstream RPCS3 #10886 (this game freezing, 2021-2025): "I worked around this issue by setting
+# Driver Wake-up Delay to 2500"; #11012 (2026, this game freezing after about 10 minutes of driving): 5000 "improves stability".
+# The delay holds the RSX back for that many microseconds each time it starts again on new commands after it ran out of them, as the
+# PS3's RSX takes a while to; the PS5's RSX thread spins on an empty FIFO and starts at once, so the game's interrupt handlers can run
+# before the thread that wrote the commands has gone on to wait. 2500: the value named as the workaround (the in-game menu's slider
+# stops at 800). Not yet run on a console: if a report shows a lower frame rate with it, go down to 800; if a run still freezes, the
+# FIFO-empty report (RSXThread.cpp) now lists the RSX's last events, what the interrupt thread did with each, the last wake-ups and
+# what every waiting PPU thread waits on.
+Video:
+  Driver Wake-Up Delay: 2500

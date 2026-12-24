@@ -6,6 +6,9 @@
 #include "util/logs.hpp"
 
 #include <regex>
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
+#endif
 
 #ifdef _WIN32
 #include <WS2tcpip.h>
@@ -16,6 +19,9 @@
 #endif
 #include <sys/socket.h>
 #include <arpa/inet.h>
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/NP/np_dns_fallback.h" // (here: its sockets' macros are the system headers')
+#endif
 #ifdef __clang__
 #pragma GCC diagnostic pop
 #endif
@@ -51,6 +57,8 @@ namespace np
 		}
 	}
 
+	dnshook::~dnshook() = default;
+
 	void dnshook::add_dns_spy(u32 sock)
 	{
 		std::lock_guard lock(mutex);
@@ -60,6 +68,12 @@ namespace np
 	void dnshook::remove_dns_spy(u32 sock)
 	{
 		std::lock_guard lock(mutex);
+#ifdef RPCS3_PLATFORM_PS5
+		if (const auto it = m_dns_spylist.find(sock); it != m_dns_spylist.end())
+		{
+			m_queued -= static_cast<u32>(it->second.size());
+		}
+#endif
 		m_dns_spylist.erase(sock);
 	}
 
@@ -80,6 +94,9 @@ namespace np
 		std::lock_guard lock(mutex);
 		auto ret_vec = std::move(::at32(m_dns_spylist, sock).front());
 		::at32(m_dns_spylist, sock).pop();
+#ifdef RPCS3_PLATFORM_PS5
+		m_queued--;
+#endif
 
 		return ret_vec;
 	}
@@ -178,8 +195,99 @@ namespace np
 			dnshook_log.warning("Solving %s to %d.%d.%d.%d", host, ptr_ip[0], ptr_ip[1], ptr_ip[2], ptr_ip[3]);
 
 			m_dns_spylist[s].push(std::move(fake));
+#ifdef RPCS3_PLATFORM_PS5
+			m_queued++;
+#endif
 			return len;
 		}
 		return -1;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	bool dnshook::has_dns_packet(u32 sock)
+	{
+		std::lock_guard lock(mutex);
+		const auto it = m_dns_spylist.find(sock);
+		return it != m_dns_spylist.end() && !it->second.empty();
+	}
+
+	// PS5SX3 TB23 (AI-assisted, the owner: "some games that run online on custom servers need a secondary dns to be set"): see
+	// np_dns_fallback.h. The forwarder starts with the first lookup that has a secondary to fall back to; its reply goes into the socket's
+	// queue unless the game closed the socket meanwhile, and the network thread wakes the socket's readers (network_context.cpp).
+	bool dnshook::forward_dns_query(s32 s, const u8* buf, u32 len, u32 dns_ip, u32 secondary_dns_ip)
+	{
+		dns_fallback::forwarder* fallback = nullptr;
+
+		{
+			std::lock_guard lock(m_fallback_mutex);
+
+			if (!m_fallback)
+			{
+				m_fallback = std::make_unique<dns_fallback::forwarder>([this](s32 sock, std::vector<u8> reply, dns_fallback::answered_by who,
+					const dns_fallback::server& first, const dns_fallback::server& second)
+				{
+					const auto ip = [](u32 a)
+					{
+						const u8* b = reinterpret_cast<const u8*>(&a);
+						return fmt::format("%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+					};
+
+					switch (who)
+					{
+					case dns_fallback::answered_by::first:
+						dnshook_log.notice("The DNS server %s answered", ip(first.ip));
+						break;
+					case dns_fallback::answered_by::second:
+						dnshook_log.warning("The secondary DNS server %s answered (the DNS server %s refused, failed or gave no answer in time)", ip(second.ip), ip(first.ip));
+						break;
+					case dns_fallback::answered_by::first_failure:
+						dnshook_log.warning("The DNS server %s refused or failed, the secondary DNS server %s gave no answer: the refusal is given", ip(first.ip), ip(second.ip));
+						break;
+					case dns_fallback::answered_by::second_failure:
+						dnshook_log.warning("The DNS server %s and the secondary DNS server %s both refused or failed", ip(first.ip), ip(second.ip));
+						break;
+					case dns_fallback::answered_by::nobody:
+						dnshook_log.error("Neither the DNS server %s nor the secondary DNS server %s answered", ip(first.ip), ip(second.ip));
+						break;
+					}
+
+					// (the console log says it once a boot: which server answered the first lookup the secondary was asked for, or none)
+					if (who != dns_fallback::answered_by::first)
+					{
+						static std::atomic<bool> s_told{false};
+
+						if (!s_told.exchange(true))
+						{
+							ps5::log::info("NET", "secondary DNS: a lookup the DNS server %s did not answer: %s", ip(first.ip).c_str(),
+								who == dns_fallback::answered_by::second ? ("the secondary DNS server " + ip(second.ip) + " answered").c_str() :
+								who == dns_fallback::answered_by::nobody ? "the secondary gave no answer either" : "both refused it");
+						}
+					}
+
+					if (reply.empty())
+					{
+						return;
+					}
+
+					std::lock_guard lock(mutex);
+
+					if (const auto it = m_dns_spylist.find(sock); it != m_dns_spylist.end())
+					{
+						it->second.push(std::move(reply));
+						m_queued++;
+					}
+				});
+
+				dnshook_log.notice("Secondary DNS fallback started: the DNS server %u.%u.%u.%u, then the secondary %u.%u.%u.%u",
+					reinterpret_cast<const u8*>(&dns_ip)[0], reinterpret_cast<const u8*>(&dns_ip)[1], reinterpret_cast<const u8*>(&dns_ip)[2], reinterpret_cast<const u8*>(&dns_ip)[3],
+					reinterpret_cast<const u8*>(&secondary_dns_ip)[0], reinterpret_cast<const u8*>(&secondary_dns_ip)[1], reinterpret_cast<const u8*>(&secondary_dns_ip)[2],
+					reinterpret_cast<const u8*>(&secondary_dns_ip)[3]);
+			}
+
+			fallback = m_fallback.get();
+		}
+
+		return fallback->forward(s, buf, len, dns_fallback::server{dns_ip, 53}, dns_fallback::server{secondary_dns_ip, 53});
+	}
+#endif
 } // namespace np

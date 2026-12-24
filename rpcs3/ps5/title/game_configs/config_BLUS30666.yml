@@ -1,0 +1,10 @@
+# Saints Row: The Third (BLUS30666). Shipped with the title: the launcher writes these into the game's custom configuration, with the options
+# chosen for the game over them.
+# PS5SX3 TB22 (2026-11-15): every start of the disc releases in the testers' reports hung about a minute in (TB19.8 BLUS31062 x2, TB21 BLUS30666 x2,
+# 2 consoles): no frame, the FIFO empty, the main thread polling with sys_timer_usleep, one SPURS kernel polling its channels, everything
+# else waiting. Upstream RPCS3 #17773 is the same ("infinite loading" in Saints Row: The Third and IV with SPU LLVM, a race on weak
+# CPUs); its fix (#18854, the JobChain acquire pattern off) is in this build, and the same pull request added "PPU Reservation Priority
+# Over SPUs" for games whose PPU waits on SPUs that hold its reservations. A try, not a proven cause: if TB22's reports still show the
+# hang, it comes out again. Not required: a configuration file of the person's own still wins.
+Core:
+  PPU Reservation Priority Over SPUs: true

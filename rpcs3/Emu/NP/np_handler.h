@@ -18,6 +18,12 @@
 #include "Emu/NP/np_contexts.h"
 #include "Emu/NP/upnp_handler.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Utilities/Thread.h"
+#include <functional>
+#include <memory>
+#endif
+
 namespace np
 {
 	constexpr usz MAX_SceNpMatchingAttr_list_SIZE = ((SCE_NP_MATCHING_ATTR_ID_MAX * 2) * sizeof(SceNpMatchingAttr))
@@ -37,6 +43,7 @@ namespace np
 		SCORE = 0x3334,
 		TUS = 0x3335,
 		GUI = 0x3336,
+		LOOKUP = 0x3337,
 	};
 
 	struct ticket_data
@@ -109,6 +116,9 @@ namespace np
 		u32 get_local_ip_addr() const;
 		u32 get_public_ip_addr() const;
 		u32 get_dns_ip() const;
+#ifdef RPCS3_PLATFORM_PS5
+		u32 get_secondary_dns_ip() const; // PS5SX3 TB23: Net: Secondary DNS address, or the DNS server when none is set (RPCS3's way)
+#endif
 		u32 get_bind_ip() const;
 
 		s32 get_psn_status() const;
@@ -231,6 +241,8 @@ namespace np
 		void tus_get_multiuser_data_status(shared_ptr<tus_transaction_ctx>& trans_ctx, std::vector<SceNpOnlineId> targetNpIdArray, SceNpTusSlotId slotId, vm::ptr<SceNpTusDataStatus> statusArray, s32 arrayNum, bool vuser, bool async);
 		void tus_get_friends_data_status(shared_ptr<tus_transaction_ctx>& trans_ctx, SceNpTusSlotId slotId, s32 includeSelf, s32 sortType, vm::ptr<SceNpTusDataStatus> statusArray, s32 arrayNum, bool async);
 		void tus_delete_multislot_data(shared_ptr<tus_transaction_ctx>& trans_ctx, const SceNpOnlineId& targetNpId, vm::cptr<SceNpTusSlotId> slotIdArray, s32 arrayNum, bool vuser, bool async);
+		void tus_get_tss(shared_ptr<tus_transaction_ctx>& trans_ctx, SceNpTssSlotId slotId, vm::ptr<SceNpTssDataStatus> dataStatus, vm::ptr<void> data, u32 recvSize, vm::ptr<SceNpTssGetDataOptParam> option, bool async);
+		void lookup_get_tss(shared_ptr<lookup_transaction_ctx>& trans_ctx, vm::ptr<void> data, u32 maxSize, vm::ptr<u32> contentLength, bool async);
 
 		// Local functions
 		std::pair<error_code, std::optional<SceNpId>> local_get_npid(u64 room_id, u16 member_id);
@@ -361,6 +373,7 @@ namespace np
 		void reply_tus_get_multiuser_data_status(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void reply_tus_get_friends_data_status(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void reply_tus_delete_multislot_data(u32 req_id, rpcn::ErrorType error);
+		void reply_get_tss(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void reply_create_room_gui(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void reply_join_room_gui(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void reply_leave_room_gui(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
@@ -379,6 +392,8 @@ namespace np
 		void handle_TusVarResponse(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void handle_TusVariable(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 		void handle_TusDataStatusResponse(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
+		template <typename T>
+		void handle_reply_get_tss(u32 req_id, const std::vector<u8>& data, u64 timestamp, bool cond_fail);
 
 		struct callback_info
 		{
@@ -430,6 +445,9 @@ namespace np
 		be_t<u32> local_ip_addr{};
 		be_t<u32> public_ip_addr{};
 		be_t<u32> dns_ip = 0x08080808;
+#ifdef RPCS3_PLATFORM_PS5
+		be_t<u32> dns2_ip = 0; // PS5SX3 TB23: the secondary DNS server, 0 for none (not in savestates: read from the configuration at every boot)
+#endif
 		be_t<u32> bind_ip = 0x00000000;
 
 		// User infos
@@ -449,6 +467,9 @@ namespace np
 		shared_mutex m_mutex_selected_messages;
 		std::optional<u64> selected_invite_id{};
 		std::optional<u64> selected_message_id{};
+#ifdef RPCS3_PLATFORM_PS5
+		bool m_boot_invite_done = false; // (2026-11-22) PS5SX3: the invite the game was started with, handed over (np_handler.cpp)
+#endif
 
 		// Misc
 		s64 network_time_offset = 0;
@@ -466,6 +487,11 @@ namespace np
 		u32 get_req_id(REQUEST_ID_HIGH int_req)
 		{
 			return ((static_cast<u16>(int_req) << 16) | match2_low_reqid_cnt.fetch_add(1));
+		}
+
+		REQUEST_ID_HIGH get_req_type(u32 req_id)
+		{
+			return static_cast<REQUEST_ID_HIGH>(req_id >> 16);
 		}
 
 		u32 get_event_key()
@@ -541,5 +567,13 @@ namespace np
 
 		shared_mutex mutex_quickmatching;
 		std::map<SceNpRoomId, u32> pending_quickmatching;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 friends (ps5/platform/ps5_friends.h): some seconds into every game, sign in with the saved account and say the game's title
+		// (RPCS3 says it only for a game that sets its NP presence). Declared last: let go first (it uses the members above).
+		void ps5_say_title();
+		void ps5_say_presence();
+		std::unique_ptr<named_thread<std::function<void()>>> m_ps5_title_thread;
+#endif
 	};
 } // namespace np

@@ -1,0 +1,190 @@
+{
+ "language": "en",
+ "formats": {
+  "language_name": "English",
+  "played_now": "Played just now",
+  "played_minutes": {
+   "one": "Played %d minute ago",
+   "other": "Played %d minutes ago"
+  },
+  "played_hours": {
+   "one": "Played %d hour ago",
+   "other": "Played %d hours ago"
+  },
+  "played_days": {
+   "one": "Played %d day ago",
+   "other": "Played %d days ago"
+  },
+  "in_total": "%s in total",
+  "less_than_a_minute": "less than a minute",
+  "duration_minutes": "%d min",
+  "duration_hours_minutes": "%d h %d min",
+  "games": {
+   "one": "%d game",
+   "other": "%d games"
+  },
+  "earned_on": "Earned %d %s %d",
+  "earned_on_first_day": "Earned %d %s %d",
+  "months_short": [
+   "Jan",
+   "Feb",
+   "Mar",
+   "Apr",
+   "May",
+   "Jun",
+   "Jul",
+   "Aug",
+   "Sep",
+   "Oct",
+   "Nov",
+   "Dec"
+  ],
+  "percent": "%d%%",
+  "trophies_earned": {
+   "one": "%d of %d earned",
+   "other": "%d of %d earned"
+  },
+  "set_of": "Set %d of %d",
+  "installing_of": "%d OF %d",
+  "colon": ": ",
+  "libs_changed": "Changed: %d",
+  "rec_lead": "Recommended: ",
+  "rec_off_game": "off for this game",
+  "rec_off_all": "off (config/no-game-defaults.txt)",
+  "rec_off_own_config": "off, this game has a configuration file of its own",
+  "rec_off_no_title_id": "off, this game has no title ID",
+  "rec_fixes": {
+   "one": "%d fix",
+   "other": "%d fixes"
+  },
+  "rec_needs_firmware": " (needs the PS3 firmware)",
+  "rec_first_start_longer": " (the first start takes longer)",
+  "rec_patches_off": "patches off (config/no-default-patches.txt)",
+  "rec_patches": {
+   "one": "%d patch",
+   "other": "%d patches"
+  },
+  "rec_fps_off_switch": "frame rate: off (config/no-fps-defaults.txt)",
+  "rec_fps_off_limit": "frame rate: off (your frame rate limit)",
+  "rec_fps": "frame rate: ",
+  "rec_nothing": "nothing known for this game",
+  "first_start_notice": "RPCS3: first start of this game with the firmware's video library: it is compiled now, so this start may take several minutes longer",
+  "rpcn_connection_failed": "RPCN server connection failed: ",
+  "rpcn_login_rejected": "RPCN login rejected: ",
+  "rpcn_valid": "RPCN account valid: %s on %s",
+  "rpcn_invalid_host": "RPCN: invalid server address",
+  "rpcn_bad_username": "RPCN: username must be 3-16 letters, numbers, '-' or '_'",
+  "rpcn_bad_token": "RPCN: token must be 16 uppercase letters or numbers",
+  "rpcn_empty_password": "RPCN: password cannot be empty",
+  "rpcn_password_failed": "RPCN: password derivation failed",
+  "rpcn_enter_password": "RPCN: enter a password",
+  "rpcn_saved": "RPCN account saved",
+  "trophy_platinum": "Platinum trophy",
+  "trophy_gold": "Gold trophy",
+  "trophy_silver": "Silver trophy",
+  "trophy_bronze": "Bronze trophy",
+  "trophy_other": "Trophy",
+  "rpcn_connecting": "RPCN: connecting to server…",
+  "rpcn_test_running": "RPCN: a test is already running",
+  "decimal_point": ".",
+  "size_kb": "%s KB",
+  "size_mb": "%s MB",
+  "size_gb": "%s GB",
+  "uninstall_frees": "Deleting it frees %s.",
+  "uninstall_more": {
+   "one": "%s and %d more",
+   "other": "%s and %d more"
+  },
+  "uninstall_saves": {
+   "one": "%d folder, %s",
+   "other": "%d folders, %s"
+  },
+  "uninstall_confirm": "Delete %s?",
+  "uninstall_progress": "%s of %s",
+  "uninstall_done": "%s deleted: %s freed.",
+  "problem_licence": "PSN game without its licence: put %s on a USB drive (or in the games folder) and choose Scan for games",
+  "start_firmware": "The game needs PS3 firmware %s or newer, and %s is installed: put a newer PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3",
+  "problem_licence_wrong": "PSN game whose licence %s does not unlock it (another copy's, or damaged): put this game's own .rap on a USB drive (or in the games folder) and choose Scan for games",
+  "update_current": "PS5SX3 is up to date (%s).",
+  "update_available": "%s is available: install now?",
+  "update_badge": "Update available: %s",
+  "update_failed": "Could not check for updates: %s",
+  "update_start_failed": "The installer could not be started: %s",
+  "update_installing": "Updating to %s",
+  "disc_rate": "%s MB/s",
+  "disc_eta_minutes": "about %d min left",
+  "disc_eta_less_minute": "less than a minute left",
+  "version_set": "%s now starts as version %s.",
+  "version_set_own": "%s now starts as its own version, without updates.",
+  "rpcn_bad_dns": "DNS server: enter an IPv4 address such as 1.1.1.1, or leave it empty for 8.8.8.8",
+  "rpcn_dns_saved": "DNS server %s saved: games use it from their next start",
+  "rpcn_dns_save_failed": "The DNS server could not be saved in ps5.yml",
+  "rpcn_dns_overridden": "ps5.yml sets the DNS server %s, which games get instead",
+  "rpcn_bad_dns2": "Secondary DNS: enter an IPv4 address such as 1.1.1.1, or leave it empty for none",
+  "rpcn_dns2_saved": "Secondary DNS %s saved: games ask it when the DNS server gives no answer, from their next start",
+  "rpcn_dns2_removed": "Secondary DNS removed: games use the DNS server alone from their next start",
+  "rpcn_friends_signing_in": "Signing in to RPCN as %s…",
+  "rpcn_friends_not_set_up": "RPCN is not set up: enter your username and password, then choose Save account",
+  "rpcn_friend_sent": "Friend request sent to %s",
+  "rpcn_friend_accepted": "%s is now your friend",
+  "rpcn_friend_removed": "%s was removed from your friends",
+  "rpcn_friend_rejected": "Friend request from %s rejected",
+  "rpcn_friend_cancelled": "Friend request to %s taken back",
+  "rpcn_friend_not_found": "There is no RPCN user named %s",
+  "rpcn_friend_self": "You cannot add yourself as a friend",
+  "rpcn_friend_blocked": "%s cannot be added: one of you has blocked the other",
+  "rpcn_friend_already": "%s is already your friend",
+  "rpcn_friend_refused": "The RPCN server refused the request for %s",
+  "rpcn_friend_no_answer": "No answer from the RPCN server: try again",
+  "db_patches_updated": "Patches updated (%s game executables)",
+  "db_patches_current": "Patches: already the newest",
+  "db_patches_failed": "Patches not updated: %s",
+  "db_configs_updated": "Game settings updated (%s games)",
+  "db_configs_failed": "Game settings not updated: %s",
+  "ago_now": "just now",
+  "ago_minutes": {
+   "one": "%d minute ago",
+   "other": "%d minutes ago"
+  },
+  "ago_hours": {
+   "one": "%d hour ago",
+   "other": "%d hours ago"
+  },
+  "ago_days": {
+   "one": "%d day ago",
+   "other": "%d days ago"
+  },
+  "count_new": {
+   "one": "%d new",
+   "other": "%d new"
+  },
+  "count_new_messages": {
+   "one": "%d new message",
+   "other": "%d new messages"
+  },
+  "count_players_met": {
+   "one": "%d player from your online games",
+   "other": "%d players from your online games"
+  },
+  "count_trophies": {
+   "one": "%d trophy",
+   "other": "%d trophies"
+  },
+  "count_platinum": {
+   "one": "%d platinum",
+   "other": "%d platinum"
+  },
+  "count_playing": {
+   "one": "%d playing",
+   "other": "%d playing"
+  },
+  "label_playing_now": {
+   "one": "playing now",
+   "other": "playing now"
+  },
+  "label_online_now": {
+   "one": "online now",
+   "other": "online now"
+  }
+ }
+}

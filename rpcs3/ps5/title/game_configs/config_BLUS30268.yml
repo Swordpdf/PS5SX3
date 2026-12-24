@@ -1,0 +1,8 @@
+# X-Men Origins: Wolverine (BLUS30268; BLES00150 and BLUS30268 are the Uncaged Edition, NPEB90154 and NPUB90200 its demos). Shipped with the
+# title: the launcher writes these into the game's custom configuration, with the options chosen for the game over them.
+# The game holds 30 fps by itself: 25 runs of BLES00150/BLUS30268 on 19 consoles (TB2-TB14.3) averaged 26.1-30.0 fps whatever the frame
+# limit (Auto, Off, 60). Frame generation's Auto still took the limiter's sleep for a faster game and turned itself off in every TB14.2-
+# TB14.3 run (3 of 3, "it runs at 60 without it"), and on again 30 s later when the game stayed at 30: half a minute without the
+# generated frames each run. A frame limit of 30 tells Auto the game is held at 30, so frame generation stays on (as for GTA IV).
+Video:
+  Frame limit: "30"

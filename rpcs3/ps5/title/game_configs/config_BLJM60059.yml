@@ -1,0 +1,73 @@
+# Need for Speed ProStreet (BLJM60059). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# TB14.2 (BLUS30066), TB15.2 (BLES00176, BLES00175 from /mnt/ext0, at 01.00 and after the update to 01.30): three consoles, the same end
+# when the first race loads, after the intro film: EA's job manager prints "assert failed:  mIterPerWindow > 0" (once also
+# "((uint64_t)xdram & 0xfULL) == 0ULL", a main-memory address that is not 16-byte aligned) and its SPU job threads halt on STOP 0x3fff
+# ("Unknown STOP code: 0x3fff", pc 0x026f8 / 0x015f8), some then write to 0xffdead00. The jobs were handed bad parameters: frame limit
+# Off, 30 and 60, XFloat Approximate and Accurate all ended so. Upstream RPCS3 #9885 (open since 2021, "100% reproducible" on Linux)
+# and #5831 (ProStreet among the games that still fail with PPU LLVM): PPU interpreter (static) avoids it but is slow; a contributor
+# got through races with Accurate SPU DMA + Accurate Cache Line Stores (with RSX FIFO Atomic), another still crashed with them.
+# TB16.1-TB17 (the reports, 2026-10-26): the assert ended 5 runs without these two settings (TB14.2, TB14.4, TB15.2 twice, TB16) and none of
+# the 9 runs with them (TB16.1, TB16.3, TB17; BLES00175, BLES00176, BLUS30066), one of them 29 minutes long. They do not cost this game its
+# frame rate (unlike Need for Speed Undercover, TB17.2): that long run held 59.9 game frames a second (frame generation's Auto turned
+# itself off because the game ran at 60), the best runs without them 59.9 too; the shorter runs with them 27-30, as most runs without.
+# (TB18.1: that long run's 59.9 was not a race: 13 of its 1097 seconds with frames were, and it ended 29 minutes in on a Job Thread's
+# access violation. In races the two settings do cost the game its 60: below.)
+#
+# PS5SX3 TB17.3: the RPCS3 wiki's page of the game (last edited 9 March 2026; RPCS3's config database, api.rpcs3.net/config, has the same
+# for every serial of the game, BLJM60059 aside) recommends, besides what the wiki layer (game_configs_wiki) already gives the game
+# (Accurate ZCULL stats and Relaxed ZCULL Sync off, Max SPURS Threads 4, the firmware's libvdec): Sleep Timers Accuracy "As Host"
+# (performance), Driver Wake-Up Delay 800 ("increases stability during loading, tiny performance impact") and Accurate PPU 128-byte
+# Reservation Op Max Length "Always Enabled" (-1, stability). Left out: Multithreaded RSX and Asynchronous Texture Streaming (a PC GPU's;
+# Multithreaded RSX measured worse on the PS5, docs/PS5_GTA5.md, PS5_GTA4_PERFORMANCE.md) and PPU Threads 1 (the wiki: it fixes the crashes
+# of drag and time attack races only, grip races still crash; it would halve the PPU work a frame can do, and the race crash it is
+# for is the job-manager assert the two Core settings above fixed). Not yet run on a console with the three wiki settings: if a report
+# shows a lower frame rate or the asserts again with them, take them out again.
+#
+# PS5SX3 TB18.1 (the owner, with a tester's files: "this gets NFS ProStreet to locked 60, no frame generation"): the two Core settings
+# out again; the tester's SPU Block Size Mega, Asynchronous Texture Streaming and Driver Wake-Up Delay 400 (was 800) in; frame limit 60;
+# frame generation's Auto leaves the game off below 100 Hz (ps5-defaults.yml, Frame Generation Auto Off). The reports' race seconds
+# (rsx::thread at 0.4 of a core or more, in sessions frame generation did not hold at 30): seconds, median fps, share at 57 fps or more:
+#   without the two  a PS5 at 100% (TB14.2)                406 s  59.9  97%
+#                    another PS5 at 100% (TB15.2)          373 s  59.7  95%
+#                    the tester's PS5 Pro at 150% (TB18)   560 s  59.7  84%  (these settings; the session: 655 s, 58.0 fps on average,
+#                                                                            median frame 16.6 ms, 93 frames of 50 ms or more)
+#   with them        a PS5 at 300% (TB16.1)                 91 s  33.9   2%  (rsx::thread full, the PPU threads at 1.6-1.8 cores)
+#                    a PS5 at 100% and 150% (TB17, TB17.4) 176 s  20.9-21.9  0-6%
+# The same race (Chicago Airfield) on that PS5 Pro at frame limit 30 (TB18, the tester's count of its first 37 s): with the two 25.1 fps,
+# 144 frames of 50 ms or more, the PPU threads at 1.45 cores; without them 29.6, 2 and 0.75. (The sessions that ended in the assert ran
+# their races at 18-53 fps before it.)
+# The risk is that assert. Sessions that got to a race: without the two, 11 of 26 ended in it (TB3-TB16, 8 of 15 consoles, with RPCS3's
+# defaults besides: SPU Block Size Safe, Sleep Timers Usleep Only, no texture streaming); with them none of 9 (TB16.1-TB18, 4 consoles),
+# and a PS5 Pro's run with them (TB16.1, BLES00176, 13 s of racing) ended on a Job Thread's access violation; with the tester's settings
+# (Mega and texture streaming in all; Driver Wake-Up Delay, Multithreaded RSX, Sleep Timers and the 128-byte reservations varied) none
+# of 11 (the tester's PS5 Pro, TB16.4 and TB18, 69 minutes; the tester: Chicago Airfield and the Nevada drift races). One console only:
+# which of these settings keeps the assert away, if one does, is not known. If a report shows "mIterPerWindow", "Unknown STOP code:
+# 0x3fff" or a Job Thread fault with them, put the two Core settings back. Not checked yet: the game's speed at 60 against a clock (no
+# report says it runs fast).
+# Frame limit 60 is what Auto gives at the 60 Hz vblank (RPCS3's default: its config database names no limit for the game); it is here so
+# that a 30 in config.yml does not hold the game at 30. The options sheet (Frame rate limit, Resolution scale, SPU Block Size) still wins.
+# The first start after this change compiles the game's PPU code (Cache Line Stores are part of it) and SPU code (the block size) again.
+# BLJM60059 has no entry in RPCS3's config database (no wiki layer): the wiki layer's four settings are here too.
+Core:
+  # TB18.1: no Accurate SPU DMA and Accurate Cache Line Stores (TB16.1-TB18 had them): in races they held the game at 20-34 fps (above).
+  # The RPCS3 wiki's (TB17.3).
+  Sleep Timers Accuracy: "As Host"
+  Accurate PPU 128-byte Reservation Op Max Length: -1
+  # TB18.1: the tester's (RPCS3's default: Safe), in all 11 sessions above; not measured on its own. Mega broke an SPU program of Mortal
+  # Kombat Komplete Edition (config_BLES01508.yml); ProStreet's sessions with it logged no "Invalid code".
+  SPU Block Size: Mega
+  Max SPURS Threads: 4
+  Libraries Control:
+    - libvdec.sprx:lle
+Video:
+  # TB18.1: Auto's rate at the 60 Hz vblank (above).
+  Frame limit: "60"
+  # The wiki's 800 ("increases stability during loading") until TB18; TB18.1: the tester's 400, as in the 60 fps session.
+  Driver Wake-Up Delay: 400
+  Accurate ZCULL stats: false
+  Relaxed ZCULL Sync: false
+  Vulkan:
+    # TB18.1: the tester's, in all 11 sessions above; not measured on its own (on the PS5 the transfer queues run on the graphics ring:
+    # docs/PS5_VULKAN_GAP.md).
+    Asynchronous Texture Streaming: true

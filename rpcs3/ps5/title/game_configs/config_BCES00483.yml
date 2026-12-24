@@ -1,0 +1,14 @@
+# EyePet (BCES00483). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for
+# the game over them (a configuration file the person wrote themselves replaces all of it, but the required settings).
+# The game is played through the PlayStation Eye, and the PS5 has none for a PS3 game: its system turns away a PS3 Eye plugged into the
+# console ("device not compatible"), and with the camera setting's default (Null) cellCamera tells the game there is no camera (a TB18
+# tester's logs, 2026-10-27: EyePet went to its camera setup, "Camerasetup" archives). "Fake" is a camera that is there, opens and streams; on
+# the PS5 its frames are a plain grey picture (ps5/platform/ps5_plain_camera.h), and "PS Eye" is the camera cellCameraGetType reports
+# (CELL_CAMERA_EYETOY2). The game gets past its camera check; the pet sees an empty room, so what needs a player in the picture cannot work.
+# The PS Eye's microphone stays away (no capture on the PS5: cellMic answers CELL_MICIN_ERROR_DEVICE_NOT_FOUND; the game went on loading
+# after it in the logs).
+# Required ("# required"): over a configuration file of the person's own too, and with the game's Recommended settings switch off: the only
+# other camera on the PS5 is none. Not yet run on a console.
+Input/Output:
+  Camera: Fake  # required
+  Camera type: "PS Eye"  # required

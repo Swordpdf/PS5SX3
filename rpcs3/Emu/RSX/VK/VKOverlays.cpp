@@ -302,7 +302,13 @@ namespace vk
 		{
 			{ "%preprocessor", "// %preprocessor" },
 			{ "%push_block_offset", "layout(offset=68)" },
-			{ "%push_block", "push_constant" }
+			{ "%push_block", "push_constant" },
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB8: the soft edge of a rounded box's outline never 0 px wide. Inside a box, on the diagonals of its inner rectangle, the
+			// distance does not change from one pixel to the next one right or down, fwidth() is 0, and smoothstep(e, e, x) gives the border
+			// colour there: a rounded outline (the in-game menu's checkboxes and keys, ps5/video/ps5_xmb_draw.h) showed a line from each corner.
+			{ "float fw = fwidth(sd);", "float fw = max(fwidth(sd), 0.001);" },
+#endif
 		});
 
 		// 2 input textures
@@ -876,6 +882,98 @@ namespace vk
 
 		overlay_pass::run(cmd, { 0, 0, target->width(), target->height() }, target, std::vector<vk::image_view*>{}, render_pass);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// 2026-11-20 "pitchkeep" v5
+	ps5_pitch_remap_pass::ps5_pitch_remap_pass()
+	{
+		vs_src =
+			"#version 450\n"
+			"#extension GL_ARB_separate_shader_objects : enable\n"
+			"\n"
+			"void main()\n"
+			"{\n"
+			"	vec2 positions[] = {vec2(-1., -1.), vec2(1., -1.), vec2(-1., 1.), vec2(1., 1.)};\n"
+			"	gl_Position = vec4(positions[gl_VertexIndex % 4], 0., 1.);\n"
+			"}\n";
+
+		fs_src =
+			"#version 450\n"
+			"#extension GL_ARB_separate_shader_objects : enable\n"
+			"layout(set=0, binding=0) uniform sampler2D fs0;\n"
+			"layout(push_constant) uniform static_data { ivec4 p0; ivec4 p1; };\n"
+			"layout(location=0) out vec4 out_color;\n"
+			"\n"
+			"void main()\n"
+			"{\n"
+			"	// p0 = dst pitch, src pitch, bpp, dst scale; p1 = src width, src height (PS3 pixels), src scale (v6)\n"
+			"	ivec2 d = ivec2(gl_FragCoord.xy);\n"
+			"	int s = p0.w;\n"
+			"	ivec2 dp = d / s;\n"
+			"	ivec2 f = d - dp * s;\n"
+			"	int b = dp.y * p0.x + dp.x * p0.z;\n"
+			"	int sy = b / p0.y;\n"
+			"	int off = b - sy * p0.y;\n"
+			"	int sx = off / p0.z;\n"
+			"	if (sy >= p1.y || sx >= p1.x || off != sx * p0.z) discard;\n"
+			"	int ss = max(p1.z, 1);\n"
+			"	ivec2 sf = (f * ss) / s;\n"
+			"	out_color = texelFetch(fs0, ivec2(sx * ss + sf.x, sy * ss + sf.y), 0);\n"
+			"}\n";
+
+		m_sampler_filter = VK_FILTER_NEAREST;
+		m_num_uniform_buffers = 0;
+		m_num_usable_samplers = 1;
+
+		renderpass_config.set_attachment_count(1);
+		renderpass_config.set_color_mask(0, true, true, true, true);
+		renderpass_config.set_depth_mask(false);
+	}
+
+	std::vector<vk::glsl::program_input> ps5_pitch_remap_pass::get_fragment_inputs()
+	{
+		auto result = overlay_pass::get_fragment_inputs();
+		result.push_back(glsl::program_input::make(
+			::glsl::glsl_fragment_program,
+			"push_constants",
+			glsl::input_type_push_constant,
+			0,
+			umax,
+			glsl::push_constant_ref{ .size = sizeof(params) }
+		));
+		return result;
+	}
+
+	void ps5_pitch_remap_pass::update_uniforms(vk::command_buffer& cmd, vk::glsl::program* program)
+	{
+		vkCmdPushConstants(cmd, program->layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(params), params);
+	}
+
+	void ps5_pitch_remap(vk::command_buffer& cmd, vk::render_target* src, vk::render_target* dst, const s32* params)
+	{
+		auto pass = vk::get_overlay_pass<ps5_pitch_remap_pass>();
+		std::memcpy(pass->params, params, sizeof(pass->params));
+
+		if (vk::is_renderpass_open(cmd))
+		{
+			vk::end_renderpass(cmd); // layout changes and the pass's own render pass
+		}
+
+		src->push_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		dst->push_layout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+		auto& dev = cmd.get_command_pool().get_owner();
+		const std::vector<vk::image*> targets = { dst };
+		const auto render_pass = vk::get_renderpass(dev, vk::get_renderpass_key(targets));
+		auto src_view = src->get_view(rsx::default_remap_vector.with_encoding(VK_REMAP_IDENTITY));
+
+		pass->run(cmd, { 0, 0, dst->width(), dst->height() }, dst, src_view, render_pass);
+		vk::end_renderpass(cmd);
+
+		dst->pop_layout(cmd);
+		src->pop_layout(cmd);
+	}
+#endif
 
 	video_out_calibration_pass::video_out_calibration_pass()
 	{

@@ -8,6 +8,36 @@ namespace rsx
 {
 	namespace reports
 	{
+		// PS5SX3 TB9: a report whose query is not pending any more. Its query was freed already (and may be the current task again, or wait in the
+		// free pool): reading its result would read another task's, and freeing it again would put it in the pool twice. The writer drops it
+		// and the report is written with its statistics slot's value, as for a query without draws. Upstream asserted (ensure(query->pending)),
+		// which ended the RSX thread: God of War: Ascension BCUS98232 in a TB8 report, upstream RPCS3 issue #17961.
+		static void drop_stale_query(queued_report_write& writer, const char* where)
+		{
+			static atomic_t<u32> s_count = 0;
+			const u32 count = ++s_count;
+
+			if (count <= 8 || count % 1024 == 0)
+			{
+				rsx_log.warning("ZCULL %s: the query of the report to 0x%x (type 0x%x) is not pending any more: the report gets its counter's value, the query "
+					"is left alone (%u time(s) so far)", where, +writer.sink, writer.type, count);
+			}
+
+			writer.query = nullptr;
+		}
+
+		// PS5SX3 TB9: a conditional render that waits on the report of a dropped query is decided by the value the report got (retire() finds it
+		// by the query, which is gone): the read barrier would stop waiting, and its ensure(!eval_pending()) would end the RSX thread instead.
+		static void settle_dropped_condition(::rsx::thread* ptimer, const queued_report_write& writer)
+		{
+			auto& cond = ptimer->cond_render_ctrl;
+
+			if (!writer.forwarder && cond.eval_pending() && cond.eval_address == writer.sink)
+			{
+				cond.eval_result(ptimer);
+			}
+		}
+
 		ZCULL_control::ZCULL_control()
 		{
 			for (auto& query : m_occlusion_query_data)
@@ -461,11 +491,16 @@ namespace rsx
 
 				auto query = writer.query;
 				auto& counter = m_statistics_map[writer.counter_tag];
+				const bool dropped = query && !query->pending;
+
+				if (dropped) [[unlikely]]
+				{
+					drop_stale_query(writer, "sync");
+					query = nullptr;
+				}
 
 				if (query)
 				{
-					ensure(query->pending);
-
 					const bool implemented = (writer.type == CELL_GCM_ZPASS_PIXEL_CNT || writer.type == CELL_GCM_ZCULL_STATS3);
 					const bool have_result = counter.result && !g_cfg.video.precise_zpass_count;
 
@@ -484,6 +519,12 @@ namespace rsx
 				}
 
 				retire(ptimer, &writer, counter.result);
+
+				if (dropped) [[unlikely]]
+				{
+					settle_dropped_condition(ptimer, writer);
+				}
+
 				processed++;
 			}
 
@@ -602,10 +643,16 @@ namespace rsx
 					sync_address = 0;
 				}
 
+				const bool dropped = query && !query->pending;
+
+				if (dropped) [[unlikely]]
+				{
+					drop_stale_query(writer, "update");
+					query = nullptr;
+				}
+
 				if (query)
 				{
-					ensure(query->pending);
-
 					const bool implemented = (writer.type == CELL_GCM_ZPASS_PIXEL_CNT || writer.type == CELL_GCM_ZCULL_STATS3);
 					const bool have_result = counter.result && !g_cfg.video.precise_zpass_count;
 
@@ -632,6 +679,12 @@ namespace rsx
 				m_statistics_map[writer.counter_tag].flags = 0;
 
 				retire(ptimer, &writer, counter.result);
+
+				if (dropped) [[unlikely]]
+				{
+					settle_dropped_condition(ptimer, writer);
+				}
+
 				processed++;
 			}
 

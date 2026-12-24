@@ -10,6 +10,11 @@
 #include "Emu/Cell/ErrorCodes.h"
 #include "Emu/Audio/AudioDumper.h"
 #include "Emu/Audio/AudioBackend.h"
+
+#ifdef RPCS3_PLATFORM_PS5
+#include <chrono>
+#include <condition_variable>
+#endif
 #include "Emu/Audio/audio_resampler.h"
 
 #if defined(unix) || defined(__unix) || defined(__unix__)
@@ -257,6 +262,12 @@ private:
 #if defined(_WIN32)
 	HANDLE cancel_event{};
 	HANDLE timer_handle{};
+#elif defined(RPCS3_PLATFORM_PS5)
+	// PS5: the timer and its cancellation on a condition variable (sys_rsxaudio.cpp)
+	std::condition_variable_any tmr_cond{};
+	std::chrono::steady_clock::time_point tmr_deadline{};
+	bool tmr_armed = false;
+	bool tmr_cancel = false;
 #elif defined(__linux__)
 	int cancel_event{};
 	int timer_handle{};

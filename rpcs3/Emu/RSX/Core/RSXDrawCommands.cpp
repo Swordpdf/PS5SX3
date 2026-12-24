@@ -8,6 +8,9 @@
 #include "Emu/RSX/Program/GLSLCommon.h"
 #include "Emu/RSX/rsx_methods.h"
 #include "Emu/RSX/RSXThread.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h" // 2026-11-20 "aaflat"
+#endif
 
 #include "Emu/Memory/vm.h"
 
@@ -711,9 +714,21 @@ namespace rsx
 		const auto window_origin = REGS(m_ctx)->shader_window_origin();
 		const u32 window_height = REGS(m_ctx)->shader_window_height();
 		const auto pixel_center = REGS(m_ctx)->pixel_center();
+#ifdef RPCS3_PLATFORM_PS5
+		// 2026-11-20 RSX Fast Paths "aaflat": on a 4x square AA target bound as its 2x2 sample grid, a grid cell is half a pixel each way
+		const u32 ps5_grid = RSX(m_ctx)->ps5_aaflat_active ? 2 : 1;
+		const f32 resolution_scale = ((window_height * ps5_grid <= RSX(m_ctx)->resolution_scaling_config.min_scalable_dimension)
+			? 1.f
+			: RSX(m_ctx)->resolution_scaling_config.scale_factor()) * static_cast<f32>(ps5_grid);
+		if (ps5_grid > 1 && (REGS(m_ctx)->msaa_sample_mask() & 0xF) != 0xF)
+		{
+			ps5::rsxfast::stats().af_mask++;
+		}
+#else
 		const f32 resolution_scale = (window_height <= RSX(m_ctx)->resolution_scaling_config.min_scalable_dimension)
 			? 1.f
 			: RSX(m_ctx)->resolution_scaling_config.scale_factor();
+#endif
 
 		payload.wpos_scale = (window_origin == rsx::window_origin::top) ? (1.f / resolution_scale) : (-1.f / resolution_scale);
 		payload.wpos_bias[0] = 0.f;
@@ -743,7 +758,7 @@ namespace rsx
 
 		// indirection table size
 		const auto full_reupload = !prog || prog->has_indexed_constants;
-		const auto reloc_table = full_reupload ? decltype(prog->constant_ids){} : prog->constant_ids;
+		const auto reloc_table = full_reupload ? std::span<const u16>{} : std::span<const u16>(prog->constant_ids);
 		const auto redirection_table_size = full_reupload ? 468u : ::size32(prog->constant_ids);
 		instancing_indirection_table.resize(redirection_table_size);
 

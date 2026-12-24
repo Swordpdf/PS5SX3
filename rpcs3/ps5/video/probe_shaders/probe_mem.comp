@@ -1,0 +1,33 @@
+// RPCS3-PS5 GPU probe: memory bandwidth as a shader sees it. A copy of vec4s from one storage buffer to another, one vec4 per
+// invocation (16 bytes read and 16 written); the count is a push constant so that the last group does not run over.
+//
+// SPDX-License-Identifier: GPL-2.0-only
+
+#version 450
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer Src
+{
+	vec4 src[];
+};
+
+layout(std430, binding = 1) writeonly buffer Dst
+{
+	vec4 dst[];
+};
+
+layout(push_constant) uniform Push
+{
+	uint count;
+} pc;
+
+void main()
+{
+	const uint i = gl_GlobalInvocationID.x;
+
+	if (i < pc.count)
+	{
+		dst[i] = src[i] + vec4(1.0);
+	}
+}

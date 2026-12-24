@@ -1,0 +1,15 @@
+# The Last of Us (NPHA80243). Shipped with the title: the launcher writes these into the game's custom configuration, with the options
+# chosen for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# TB14.2-TB14.3 reports (four consoles, BCES01584/BCUS98174/BCAS20270): in gameplay the game is held back by its SPUs (5 to 8 cores busy,
+# 13-27 real fps on every console, 30 only in menus and cutscenes), and a tester heard the sound break up.
+# Audio: with buffering off (RPCS3's default is on; two of those consoles had it off in their own settings) every late SPU audio
+# frame is a gap.
+# Time stretching slows the sound a little instead of breaking it up, and a 150 ms buffer gives it room (as for GTA IV, game_configs).
+# SPU floats: Approximate is RPCS3's default and what RPCS3's config database leaves for this game (game_configs_wiki); Accurate (TB1's
+# ps5.yml, still in older configurations) costs the SPUs time this game does not have. The options chosen on the sheet still win.
+Core:
+  SPU XFloat Accuracy: "Approximate"
+Audio:
+  Enable Buffering: true
+  Desired Audio Buffer Duration: 150
+  Enable Time Stretching: true

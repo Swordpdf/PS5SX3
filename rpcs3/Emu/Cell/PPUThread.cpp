@@ -16,6 +16,10 @@
 #include "Emu/system_utils.hpp"
 #include "Emu/System.h"
 #include "PPUThread.h"
+#include "ps5/platform/ps5_ppu_reservation.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_gowa_debug.h"
+#endif
 #include "PPUInterpreter.h"
 #include "PPUAnalyser.h"
 #include "PPUModule.h"
@@ -70,6 +74,11 @@
 
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB9: ppu_initialize removes the temporary files of module writes an earlier run did not finish.
+#include "ps5/platform/ps5_jit_cache.h"
 #endif
 
 extern atomic_t<u64> g_watchdog_hold_ctr;
@@ -2543,6 +2552,41 @@ void ppu_thread::cpu_task()
 		}
 		case ppu_cmd::entry_call:
 		{
+			if (const u32 caller_id = start_gate_caller.exchange(0))
+			{
+				// The caller of sys_ppu_thread_start has higher or equal priority and waits for the exchange above:
+				// let it leave the syscall and run its first instructions before this thread starts
+				// Bounded, as it may enter another syscall right away (e.g. joining this thread), and ended on suspension, which cannot be acknowledged here
+				if (const auto caller = idm::get_unlocked<named_thread<ppu_thread>>(caller_id))
+				{
+					for (const u64 wait_start = get_system_time(); !is_stopped() && cpu_flag::suspend - state && get_system_time() - wait_start < 1000;)
+					{
+						const auto caller_state = +caller->state;
+
+						// Cannot run anyway: nothing to wait for
+						if (caller_state.all_of(cpu_flag::suspend) || ::is_stopped(caller_state))
+						{
+							break;
+						}
+
+						// Left the syscall: heuristic margin, as the first instructions it runs are not observable
+						if (caller_state.none_of(cpu_flag::wait))
+						{
+							constexpr u64 caller_head_start_us = 10;
+
+							for (const u64 start = get_system_time(); !is_stopped() && cpu_flag::suspend - state && get_system_time() - start < caller_head_start_us;)
+							{
+								std::this_thread::yield();
+							}
+
+							break;
+						}
+
+						std::this_thread::yield();
+					}
+				}
+			}
+
 			cmd_pop(), fast_call(entry_func.addr, entry_func.rtoc, true);
 			break;
 		}
@@ -2695,7 +2739,8 @@ void ppu_thread::cpu_on_stop()
 	{
 		if (last_succ == 0 && last_fail == 0 && exec_bytes == 0)
 		{
-			perf_log.notice("PPU thread perf stats are not available.");
+			// PS5: trace, not notice (the SPU line's twin, see SPUThread.cpp cpu_on_stop).
+			perf_log.trace("PPU thread perf stats are not available.");
 		}
 		else
 		{
@@ -3355,6 +3400,14 @@ void ppu_trap(ppu_thread& ppu, u64 addr)
 	ensure((addr & (~u64{0xffff'ffff} | 0x3)) == 0);
 	ppu.cia = static_cast<u32>(addr);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): the thread's registers and memory before the trap ends it.
+	if (ps5::gowa_debug::on()) [[unlikely]]
+	{
+		ps5::gowa_debug::on_ppu_trap(ppu);
+	}
+#endif
+
 	u32 add = static_cast<u32>(g_cfg.core.stub_ppu_traps) * 4;
 
 	// If stubbing is enabled, check current instruction and the following
@@ -3496,13 +3549,17 @@ static T ppu_load_acquire_reservation(ppu_thread& ppu, u32 addr)
 
 	const u32 res_cached = ppu.res_cached;
 
-	if ((addr & -128) == (res_cached & -128))
+	if (ps5::ppu_reservation::keeps_own_store_time(addr, res_cached))
 	{
 		// Reload "cached" reservation of previous succeeded conditional store
 		// This seems like a hardware feature according to cellSpursAddUrgentCommand function
+		// PS5SX3 TB19: ppu.rtime is the time that store left on the line (ps5/platform/ps5_ppu_reservation.h): the next conditional
+		// store succeeds unless another thread or SPU stored to the line since (it always failed once before: Sportsfriends' freeze)
 	}
 	else
 	{
+		// PS5SX3 TB19: another line drops the cache, so its time is never compared with this line's
+		ppu.res_cached = 0;
 		ppu.rtime = vm::reservation_acquire(addr) & -128;
 	}
 
@@ -3783,6 +3840,8 @@ static bool ppu_store_reservation(ppu_thread& ppu, u32 addr, u64 reg_value)
 
 		ppu.last_faddr = 0;
 		ppu.res_cached = ppu.raddr;
+		// PS5SX3 TB19: keep the time this store left on the line for the cached reservation (upstream kept the time before it)
+		ppu.rtime = ps5::ppu_reservation::time_after_own_store(rtime);
 		ppu.raddr = 0;
 		return true;
 	}
@@ -4968,6 +5027,17 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	}
 
 #ifdef LLVM_AVAILABLE
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): a module's object gets its name only once it is written whole (fs::pending_file writes "＄<name>.<number>.tmp"
+	// beside it, then renames it); a title closed or killed in the middle of a write leaves the temporary file, which nothing reads. Those an
+	// earlier run left here are removed the first time this run uses the folder, so they do not pile up on the console's storage.
+	if (const auto tidy = ps5::jit_cache::tidy_once(cache_path); tidy.removed || tidy.failed)
+	{
+		ppu_log.notice("LLVM: removed %u unfinished module file(s) (%u KiB) that an earlier run left in %s%s", tidy.removed, tidy.bytes >> 10, cache_path,
+			tidy.failed ? fmt::format(" (%u could not be removed)", tidy.failed) : std::string());
+	}
+#endif
+
 	std::optional<scoped_progress_dialog> progress_dialog;
 
 	if (!check_only)
@@ -5520,6 +5590,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				accurate_nj_mode,
 				contains_symbol_resolver,
 				daz_and_ftz,
+				exact_single_nan, // PS5SX3: "PPU Exact Single NaN Loads and Stores" (lfs/stfs)
 
 				__bitset_enum_max
 			};
@@ -5550,6 +5621,8 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				settings += ppu_settings::contains_symbol_resolver; // Avoid invalidating all modules for this purpose
 			if (g_cfg.core.set_daz_and_ftz)
 				settings += ppu_settings::daz_and_ftz;
+			if (g_cfg.core.ppu_exact_single_nan)
+				settings += ppu_settings::exact_single_nan; // other code for lfs/stfs: its own cached objects (the games without it keep theirs)
 
 			// Write version, hash, CPU, settings
 			fmt::append(obj_name, "v8-kusa-%s-%s-%s.obj", fmt::base57(output, 16), fmt::base57(settings), jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()));

@@ -6,6 +6,10 @@
 #include "sampler.h"
 
 #include "../VKResourceManager.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
+#include "ps5/video/ps5_rsx_fast.h"
+#endif
 #include <memory>
 
 namespace vk
@@ -35,6 +39,13 @@ namespace vk
 
 		if (longest_dim > dim_limit)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB19.7: which image, so that the next report of this fatal shows what asked for it (the message below names no size).
+			ps5::log::error("RSX", "an image larger than the GPU allows was asked for: %ux%ux%u (image type %d, VkFormat %d, %u sample(s), %u mip(s), "
+				"%u layer(s), usage 0x%x, flags 0x%x), the limit %u",
+				info.extent.width, info.extent.height, info.extent.depth, static_cast<int>(info.imageType), static_cast<int>(info.format),
+				static_cast<u32>(info.samples), info.mipLevels, info.arrayLayers, info.usage, info.flags, dim_limit);
+#endif
 			// Longest dimension exceeds the limit. Can happen when using MSAA + very high resolution scaling
 			// Just kill the application at this point.
 			fmt::throw_exception(
@@ -470,11 +481,26 @@ namespace vk
 		result->memory = std::move(this->memory);
 		result->views = std::move(this->views);
 		this->value = VK_NULL_HANDLE;
+#ifdef RPCS3_PLATFORM_PS5
+		this->m_ps5_last_view = nullptr; // m58: the views went with the clone
+#endif
 		return result;
 	}
 
 	image_view* viewable_image::get_view(const rsx::texture_channel_remap_t& remap, VkImageAspectFlags mask)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// m58 "RSX Fast Paths: views": the view asked for last time, without the hash lookup.
+		const u64 ps5_key = remap.encoded | (static_cast<u64>(mask) << 32);
+		const u32 ps5_map = static_cast<u32>(native_component_map.r) | static_cast<u32>(native_component_map.g) << 8 |
+			static_cast<u32>(native_component_map.b) << 16 | static_cast<u32>(native_component_map.a) << 24;
+
+		if (m_ps5_last_view && m_ps5_last_view_key == ps5_key && m_ps5_last_view_map == ps5_map && ps5::rsxfast::on(ps5::rsxfast::views))
+		{
+			ps5::rsxfast::stats().views_hit++;
+			return m_ps5_last_view;
+		}
+#endif
 		u32 remap_encoding = remap.encoded;
 		if (remap_encoding == VK_REMAP_IDENTITY)
 		{
@@ -492,6 +518,11 @@ namespace vk
 		if (found != views.end())
 		{
 			ensure(found->second->info.subresourceRange.aspectMask & mask);
+#ifdef RPCS3_PLATFORM_PS5
+			m_ps5_last_view_key = ps5_key;
+			m_ps5_last_view_map = ps5_map;
+			m_ps5_last_view = found->second.get();
+#endif
 			return found->second.get();
 		}
 
@@ -519,6 +550,11 @@ namespace vk
 		auto view = std::make_unique<vk::image_view>(*g_render_device, this, format(), VK_IMAGE_VIEW_TYPE_MAX_ENUM, real_mapping, range);
 		auto result = view.get();
 		views.emplace(storage_key, std::move(view));
+#ifdef RPCS3_PLATFORM_PS5
+		m_ps5_last_view_key = ps5_key;
+		m_ps5_last_view_map = ps5_map;
+		m_ps5_last_view = result;
+#endif
 		return result;
 	}
 
@@ -538,6 +574,9 @@ namespace vk
 				gc->dispose(p.second);
 			}
 			views.clear();
+#ifdef RPCS3_PLATFORM_PS5
+			m_ps5_last_view = nullptr; // m58
+#endif
 		}
 	}
 

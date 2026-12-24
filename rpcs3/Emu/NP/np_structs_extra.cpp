@@ -14,8 +14,8 @@ namespace extra_nps
 	void print_SceNpUserInfo2(const SceNpUserInfo2* user)
 	{
 		sceNp2.warning("SceNpUserInfo2:");
-		sceNp2.warning("npid: %s", np::npid_to_string(user->npId));
-		sceNp2.warning("onlineName: *0x%x(%s)", user->onlineName, user->onlineName ? static_cast<const char*>(user->onlineName->data) : "");
+		sceNp2.warning("npid: %s", np::log_npid(user->npId));
+		sceNp2.warning("onlineName: *0x%x(%s)", user->onlineName, user->onlineName ? np::log_name(user->onlineName->data) : "");
 		sceNp2.warning("avatarUrl: *0x%x(%s)", user->avatarUrl, user->avatarUrl ? static_cast<const char*>(user->avatarUrl->data) : "");
 	}
 
@@ -209,8 +209,8 @@ namespace extra_nps
 	{
 		sceNp2.warning("SceNpMatching2RoomMemberDataInternal:");
 		sceNp2.warning("next: *0x%x", member->next);
-		sceNp2.warning("npId: %s", np::npid_to_string(member->userInfo.npId));
-		sceNp2.warning("onlineName: %s", member->userInfo.onlineName ? member->userInfo.onlineName->data : "");
+		sceNp2.warning("npId: %s", np::log_npid(member->userInfo.npId));
+		sceNp2.warning("onlineName: %s", member->userInfo.onlineName ? np::log_name(member->userInfo.onlineName->data) : "");
 		sceNp2.warning("avatarUrl: %s", member->userInfo.avatarUrl ? member->userInfo.avatarUrl->data : "");
 		sceNp2.warning("joinDate: %lld", member->joinDate.tick);
 		sceNp2.warning("memberId: %d", member->memberId);
@@ -461,8 +461,8 @@ namespace extra_nps
 	void print_SceNpScoreRankData(const SceNpScoreRankData* data)
 	{
 		sceNp.warning("sceNpScoreRankData:");
-		sceNp.warning("npId: %s", np::npid_to_string(data->npId));
-		sceNp.warning("onlineName: %s", static_cast<const char*>(data->onlineName.data));
+		sceNp.warning("npId: %s", np::log_npid(data->npId));
+		sceNp.warning("onlineName: %s", np::log_name(data->onlineName.data));
 		sceNp.warning("pcId: %d", data->pcId);
 		sceNp.warning("serialRank: %d", data->serialRank);
 		sceNp.warning("rank: %d", data->rank);
@@ -475,8 +475,8 @@ namespace extra_nps
 	void print_SceNpScoreRankData_deprecated(const SceNpScoreRankData_deprecated* data)
 	{
 		sceNp.warning("sceNpScoreRankData_deprecated:");
-		sceNp.warning("npId: %s", np::npid_to_string(data->npId));
-		sceNp.warning("onlineName: %s", static_cast<const char*>(data->onlineName.data));
+		sceNp.warning("npId: %s", np::log_npid(data->npId));
+		sceNp.warning("onlineName: %s", np::log_name(data->onlineName.data));
 		sceNp.warning("serialRank: %d", data->serialRank);
 		sceNp.warning("rank: %d", data->rank);
 		sceNp.warning("highestRank: %d", data->highestRank);
@@ -543,7 +543,7 @@ namespace extra_nps
 
 	void print_SceNpUserInfo(const SceNpUserInfo* data)
 	{
-		sceNp.warning("userId: %s", np::npid_to_string(data->userId));
+		sceNp.warning("userId: %s", np::log_npid(data->userId));
 		sceNp.warning("name: %s", data->name.data);
 		sceNp.warning("icon: %s", data->icon.data);
 	}
@@ -577,7 +577,7 @@ namespace extra_nps
 
 		if (data->kick_actor)
 		{
-			sceNp.warning("kick_actor: %s", np::npid_to_string(*data->kick_actor));
+			sceNp.warning("kick_actor: %s", np::log_npid(*data->kick_actor));
 		}
 
 		sceNp.warning("opt: 0x%x", data->kick_actor);

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+      .cls-2{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Settings">
+    <g id="Settings-2" data-name="Settings" data-vc-layer="sublayer">
+      <path d="M782.957 435.988 L857.101 435.988" class="cls-1"/>
+      <path d="M914.653 435.988 L1136.889 435.988" class="cls-1"/>
+      <path d="M782.957 542.95 L1033.119 542.95" class="cls-1"/>
+      <path d="M782.957 653.286 L958.121 653.286" class="cls-1"/>
+      <path d="M1090.592 542.95 L1136.81 542.95" class="cls-1"/>
+      <path d="M1015.594 653.286 L1136.81 653.286" class="cls-1"/>
+      <path d="M860.095 405.701 L860.095 466.275" class="cls-2"/>
+      <path d="M1036.187 512.663 L1036.187 573.237" class="cls-2"/>
+      <path d="M961.205 622.999 L961.205 683.573" class="cls-2"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

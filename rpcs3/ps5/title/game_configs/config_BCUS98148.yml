@@ -1,0 +1,7 @@
+# LittleBigPlanet (BCUS98148). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB16.5: on top of the RPCS3 wiki's settings (Write Color Buffers, MSAA Auto: game_configs_wiki), the wiki's resolution scale
+# threshold of 128x128, which keeps the gas and other effects drawn to small buffers from showing wrong colours when the resolution
+# scale is above 100% (a TB16.4 tester's settings, the same as the wiki's).
+Video:
+  Minimum Scalable Dimension: 128

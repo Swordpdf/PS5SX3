@@ -1,0 +1,13 @@
+# Star Ocean: The Last Hope International (MRTC00001, the multi-region disc; BLUS30462 and BLES00767 are the other releases). Shipped with the title: the launcher
+# writes these into the game's custom configuration, with the options chosen for the game over them; a configuration file you made yourself
+# is never replaced.
+# TB10, TB11 and TB11.1 (one console, 2026-10-20, MRTC00001): every run stopped at "Checking trophy data." with the bar at 100%. The trophy
+# registration finished (status callback, every progress event, the bar's increments summing to 100, the registering thread returned and
+# exited), then the game made no further system call that is logged, read no file, and drew the same screen at 25.7 fps for minutes
+# with the SPU threads busy. RPCS3's config database sets the SPU interpreter for all three serials of this game (api.rpcs3.net/config:
+# "SPU Decoder: Interpreter (dynamic)"; BLES00767 also "MFC Commands Shuffling Limit: 1", which game_configs_wiki has);
+# make-wiki-configs.py leaves decoders out, so it never reached the PS5. The dynamic interpreter is the one RPCS3 already builds with
+# LLVM at every boot ("SPU Runtime: Built the interpreter."); without LLVM it becomes the static one (ps5_emu_fixups.cpp).
+# Expect it to run slower than with the recompiler.
+Core:
+  SPU Decoder: "Interpreter (dynamic)"

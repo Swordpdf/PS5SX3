@@ -1,4 +1,9 @@
 #include "stdafx.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/NP/rpcn_config.h"
+#include "Emu/System.h"
+#include "ps5/platform/ps5_friends.h"
+#endif
 #include <bit>
 
 #include "Emu/NP/np_allocator.h"
@@ -22,6 +27,10 @@ namespace np
 	member_cache::member_cache(const SceNpMatching2RoomMemberDataInternal* sce_member)
 	{
 		userInfo.npId = sce_member->userInfo.npId;
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 friends (2026-11-22, the owner: "Players Met"): everyone the room cache takes in (ps5_friends.h: not you, nor twice in ten minutes)
+		ps5::friends::met_player(g_cfg_rpcn.npid.to_string(), np::npid_to_string(userInfo.npId), Emu.GetTitle());
+#endif
 		if (sce_member->userInfo.onlineName)
 		{
 			userInfo.onlineName = *sce_member->userInfo.onlineName;

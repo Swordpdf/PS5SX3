@@ -256,7 +256,7 @@ void signaling_handler::process_incoming_messages()
 			addr.s_addr = op_addr;
 			char ip_str[16];
 			inet_ntop(AF_INET, &addr, ip_str, sizeof(ip_str));
-			sign_log.trace("SP %s from %s:%d(npid: %s)", sp->command, ip_str, op_port, np::npid_to_string(sp->npid));
+			sign_log.trace("SP %s from %s:%d(npid: %s)", sp->command, np::log_ip(op_addr), op_port, np::log_npid(sp->npid));
 		}
 
 		bool reply = false, schedule_repeat = false;
@@ -535,7 +535,7 @@ void signaling_handler::update_si_addr(std::shared_ptr<signaling_info>& si, u32 
 			inet_ntop(AF_INET, &addr_old, ip_str_old, sizeof(ip_str_old));
 			inet_ntop(AF_INET, &addr_new, ip_str_new, sizeof(ip_str_new));
 
-			sign_log.trace("Updated Address from %s:%d to %s:%d", ip_str_old, si->port, ip_str_new, new_port);
+			sign_log.trace("Updated Address from %s:%d to %s:%d", np::log_ip(addr_old.s_addr), si->port, np::log_ip(addr_new.s_addr), new_port);
 		}
 
 		si->addr = new_addr;
@@ -567,7 +567,7 @@ void signaling_handler::update_si_mapped_addr(std::shared_ptr<signaling_info>& s
 			inet_ntop(AF_INET, &addr_old, ip_str_old, sizeof(ip_str_old));
 			inet_ntop(AF_INET, &addr_new, ip_str_new, sizeof(ip_str_new));
 
-			sign_log.trace("Updated Mapped Address from %s:%d to %s:%d", ip_str_old, si->mapped_port, ip_str_new, new_port);
+			sign_log.trace("Updated Mapped Address from %s:%d to %s:%d", np::log_ip(addr_old.s_addr), si->mapped_port, np::log_ip(addr_new.s_addr), new_port);
 		}
 
 		si->mapped_addr = new_addr;
@@ -645,7 +645,7 @@ void signaling_handler::send_signaling_packet(signaling_packet& sp, u32 addr, u1
 	char ip_str[16];
 	inet_ntop(AF_INET, &dest.sin_addr, ip_str, sizeof(ip_str));
 
-	sign_log.trace("Sending %s packet to %s:%d", sp.command, ip_str, port);
+	sign_log.trace("Sending %s packet to %s:%d", sp.command, np::log_ip(dest.sin_addr.s_addr), port);
 
 	if (np::is_ipv6_supported() && np::ip_address_translator::is_ipv6(dest.sin_addr.s_addr))
 	{
@@ -653,11 +653,11 @@ void signaling_handler::send_signaling_packet(signaling_packet& sp, u32 addr, u1
 		const auto addr6 = translator.get_ipv6_sockaddr(dest.sin_addr.s_addr, dest.sin_port);
 
 		if (!send_packet_from_p2p_port_ipv6(packet, addr6))
-			sign_log.error("Failed to send signaling packet to %s:%d", ip_str, port);
+			sign_log.error("Failed to send signaling packet to %s:%d", np::log_ip(dest.sin_addr.s_addr), port);
 	}
 	else if (!send_packet_from_p2p_port_ipv4(packet, dest))
 	{
-		sign_log.error("Failed to send signaling packet to %s:%d", ip_str, port);
+		sign_log.error("Failed to send signaling packet to %s:%d", np::log_ip(dest.sin_addr.s_addr), port);
 	}
 }
 

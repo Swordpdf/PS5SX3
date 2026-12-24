@@ -1,0 +1,6 @@
+# Soulcalibur II HD Online (NPUB31366). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
+# TB19.1 bug report (NPJB00590, PS5 Slim): the sound is garbled, as if in slow motion; it was fine on TB1. The RPCS3 wiki's page for this
+# game lists "Enable buffering: Off - Fixes garbled audio." (our sheet has no buffering switch, so it ships here).
+Audio:
+  Enable Buffering: false

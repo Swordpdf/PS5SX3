@@ -153,6 +153,7 @@ private:
 	VkDescriptorBufferInfoEx m_fragment_instructions_buffer_info {};
 
 	rsx::simple_array<u8> m_multidraw_parameters_buffer;
+	u32 m_draw_parameters_index = 0;                   // Cached - current subdraw id + layout offset id
 	u64 m_xform_constants_dynamic_offset = 0;          // We manage transform_constants dynamic offset manually to alleviate performance penalty of doing a hot-patch of constants.
 	u64 m_vertex_env_dynamic_offset = 0;
 	u64 m_vertex_layout_dynamic_offset = 0;
@@ -195,6 +196,36 @@ private:
 	std::vector<vk::image*> m_fbo_images;
 
 	std::unique_ptr<vk::image> m_overlay_recording_img;
+#ifdef RPCS3_PLATFORM_PS5
+	std::unique_ptr<vk::image> m_ps5_framedump_img; // m52: the scaled-down copy a frame dump reads back (ps5/video/ps5_framedump.h)
+
+	// m58, ps5.yml "RSX Fast Paths: dynstate" (ps5/video/ps5_rsx_fast.h): the dynamic state update_draw_state has set in the command buffer
+	// `cmd` since RPCS3 last asked for all of it to be reloaded (cb_reload_dynamic_state), so that a value already set is not set again.
+	struct ps5_dynamic_state_shadow
+	{
+		const void* cmd = nullptr;
+		bool line_valid = false;
+		u32 line_width = 0;           // the float's bits
+		bool blend_valid = false;
+		std::array<u32, 4> blend{};   // the floats' bits
+		u8 stencil_valid[2][3]{};     // [front, back][write mask, compare mask, reference]
+		u32 stencil[2][3]{};
+	} m_ps5_dyn;
+
+	// PS5SX3 TB16 (AI-assisted), the surface cache's out-of-memory loop (VKDraw.cpp, upstream RPCS3 #19391): a draw whose textures could not
+	// be made asks on_vram_exhausted(fatal) for memory, a full GPU sync each time. On the PS5 at most two such rounds are made a frame, and
+	// none more in a frame where a round gave nothing back; the frame's other draws that run out use placeholder textures, as upstream does
+	// when on_vram_exhausted says nothing could be freed. Before: a round on every such draw, several a millisecond, until the console ended it.
+	u64 m_ps5_oom_frame = 0;        // the frame (vk::get_current_frame_id) the rounds below were counted in
+	u32 m_ps5_oom_rounds = 0;       // rounds made in that frame
+	u64 m_ps5_oom_skipped = 0;      // rounds not made since the last log line
+	u64 m_ps5_oom_log_ms = 0;       // when the last line about them was logged (steady clock, ms)
+	bool ps5_oom_round_begin();
+	void ps5_oom_round_end(u64 vk_bytes_before);
+
+	// ps5sx3-tod-rsx "RSX Fast Paths: vring" (VKVertexBuffers.cpp): at a frame's first draw, the attribute ring grown for vkeep's entries.
+	void ps5_vring_check();
+#endif
 
 	//Vertex layout
 	rsx::vertex_input_layout m_vertex_layout;

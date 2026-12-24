@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:#323232;stroke:#ffffff;stroke-miterlimit:10}
+      .cls-2{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+      .cls-3{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Background">
+    <path d="M-57.235 -65.596 L1995.734 -65.596 L1995.734 1180.849 L-57.235 1180.849 Z" class="cls-1"/>
+  </g>
+  <g id="Ingame">
+    <g id="Settings-3" data-name="Settings" data-vc-layer="sublayer">
+      <path d="M959.846 394.037 L782.765 501.078" class="cls-2"/>
+      <path d="M959.846 394.037 L1136.927 501.078" class="cls-2"/>
+      <path d="M959.874 608.119 L782.794 501.078" class="cls-2"/>
+      <path d="M959.827 693.284 L814.844 605.644" class="cls-3"/>
+      <path d="M959.966 608.047 L1137.046 501.006" class="cls-2"/>
+      <path d="M959.902 693.225 L1104.885 605.586" class="cls-3"/>
+      <path d="M839.661 590.476 L814.806 605.5" class="cls-3"/>
+      <path d="M1080.124 590.614 L1104.848 605.559" class="cls-3"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+# Midnight Club: Los Angeles (BLES00652). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for the
+# game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# PS5SX3 TB19.4 (the owner's rule: logs that beat a game's median -> those settings become the game's defaults; perfdefaults report of
+# 2026-10-31, TB13-TB19 sessions, standard PS5s, gameplay seconds only):
+#   Multithreaded RSX true vs false (frame generation off): median 27 vs 20 fps (+35 %), 41 vs 21 % of the seconds at 28+ fps, 155 vs 444
+#     stutters a minute, 3 vs 27 consoles; the 2 consoles that ran both were better with it on (+41 %); no other setting changed with it.
+#   RSX FIFO Fetch Accuracy Fast vs Atomic (frame generation on at 60): 26 vs 22 fps (+20 %), 28 vs 10 % at target, 167 vs 451 stutters a
+#     minute, 4 vs 19 consoles; 2 of the 3 consoles that ran both were better with Fast.
+# The config database's Write Color Buffers / ZCULL settings stay. Not yet checked on a console that the picture is the same with both: if a
+# report shows a broken picture, take them out.
+Video:
+  Multithreaded RSX: true
+Core:
+  RSX FIFO Fetch Accuracy: Fast

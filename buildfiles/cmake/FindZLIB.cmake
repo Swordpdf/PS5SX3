@@ -21,4 +21,9 @@ else()
             INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/3rdparty/zlib/zlib;${CMAKE_BINARY_DIR}/3rdparty/zlib/zlib")
     endif()
     set(ZLIB_FOUND TRUE)
+    # What FindZLIB sets as well: libpng passes ZLIB_INCLUDE_DIRS to the preprocessor that generates pnglibconf.h,
+    # which a system without its own zlib.h (the PS5) needs.
+    set(ZLIB_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/3rdparty/zlib/zlib")
+    set(ZLIB_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/3rdparty/zlib/zlib;${CMAKE_BINARY_DIR}/3rdparty/zlib/zlib")
+    set(ZLIB_LIBRARIES ZLIB::ZLIB)
 endif()

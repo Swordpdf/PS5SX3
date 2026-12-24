@@ -1,0 +1,11 @@
+# Need for Speed Undercover (BLUS30248). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB16.5: TB16.1-TB16.3 runs (BLES00450, one console, 4 of 4) died with EA's SPU "Job Manager" threads reading addresses that are
+# text bytes (0x47544500 "GTE", 0x43524500 "CRE") or fill patterns (0x10ffffff00, 0x10aaaaaa00): the jobs were handed bad data, the
+# same engine and failure as Need for Speed ProStreet (config_BLES00175.yml), which these two settings got past its first race (TB16.1:
+# 23 normal sessions). Not proven for Undercover yet.
+Core:
+  # The PPU's writes of a job's data and the SPU's reads of it (DMA) as whole 128-byte lines, as on the PS3.
+  # TB17.2: Accurate SPU DMA taken out again: on TB17 NFS Undercover fell from 40-55 fps (TB16.x) to 20-28 fps with it (a tester:
+  # "20 fps and lagging like crazy"); it makes every SPU transfer a locked 128-byte one. Only the cheaper cache line stores stay.
+  Accurate Cache Line Stores: true

@@ -136,6 +136,7 @@ namespace rsx
 		u64 memory_hash = 0;
 #else
 		std::array<std::pair<u32, u64>, 3> memory_tag_samples;
+		bool memory_tag_incomplete = false; // PS5SX3 TB18: the last sync_tag() met a sample whose memory was not mapped (see test())
 #endif
 
 		std::vector<deferred_clipped_region<image_storage_type>> old_contents;
@@ -436,6 +437,7 @@ namespace rsx
 
 			// Clear metadata
 			reset();
+			memory_tag_incomplete = false;
 
 			base_addr = address;
 
@@ -465,10 +467,40 @@ namespace rsx
 			memory_range = rsx::address_range32::start_length(base_addr, internal_height * rsx_pitch - excess);
 		}
 
+		// PS5SX3 TB18 (Split/Second, upstream RPCS3 #19793): a sample is read only while its memory is mapped. Since #19013 the blit
+		// engine's targets live here, and one in memory the game has since unmapped (sys_mmapper_unmap_shared_memory) stays cached:
+		// the unmap invalidates the texture cache, not this one. The PS5 (like Windows) unmaps the freed memory's sudo view too
+		// (vm.cpp _page_unmap: a view left behind keeps the object's direct memory), so the next read here faulted the RSX thread
+		// (collapse_dirty_surfaces, render_target::memory_barrier). Memory that is gone counts as changed: collapse drops the
+		// surface, a barrier clears it (VKRenderTargets.cpp initialize_memory). For main memory vm::check_addr decides, as for the
+		// RSX's other sudo-view readers (VKDMA.cpp, RSXThread.cpp get_address). RSX local memory is read as upstream reads it: it is
+		// one preallocated block whose sudo view stays mapped while the game runs, and g_pages marks only its first local_mem_size
+		// bytes (VKDMA.cpp dma_block::allocate does not ask vm about it either).
+		// Why a sample found mapped is still there when it is read, on the RSX thread: for 1 MB-page memory _page_unmap clears g_pages,
+		// then waits until the RSX thread acknowledges a pause, which it does only at its wait points (on_notify_pre_memory_unmapped's
+		// eng_lock; the pause ends before the views go), then unmaps the views. A check made before the acknowledgement has had its
+		// read by then, one made after it sees the cleared pages. 64K-page memory (vm::main below 0x20000000, which the RSX can map
+		// too) is freed without that pause: there a window of a few instructions remains between the check and the read (before
+		// this change every such read faulted).
+		static bool tag_sample_mapped(u32 address)
+		{
+			return rsx::get_location(address) == CELL_GCM_LOCATION_LOCAL || vm::check_addr(address, 0, sizeof(u64));
+		}
+
 		void sync_tag()
 		{
+			memory_tag_incomplete = false;
+
 			for (auto &e : memory_tag_samples)
 			{
+				if (!tag_sample_mapped(e.first))
+				{
+					// Nothing to sample: the old value must not vouch for the surface once memory is mapped there again
+					// (the same object mapped back, or a fresh zero-filled one), its contents may have been cleared meanwhile
+					memory_tag_incomplete = true;
+					continue;
+				}
+
 				e.second = *reinterpret_cast<nse_t<u64, 1>*>(vm::g_sudo_addr + e.first);
 			}
 		}
@@ -480,9 +512,15 @@ namespace rsx
 
 		bool test() const
 		{
+			if (memory_tag_incomplete)
+			{
+				// Tagged while some of its memory was unmapped: changed until the next full sync_tag()
+				return false;
+			}
+
 			for (const auto& e : memory_tag_samples)
 			{
-				if (e.second != *reinterpret_cast<nse_t<u64, 1>*>(vm::g_sudo_addr + e.first))
+				if (!tag_sample_mapped(e.first) || e.second != *reinterpret_cast<nse_t<u64, 1>*>(vm::g_sudo_addr + e.first))
 					return false;
 			}
 
@@ -525,6 +563,12 @@ namespace rsx
 			for (usz i = old_contents.size() - 1; i > 0 /* Intentional */; i--)
 			{
 				old_contents[i].init_transfer(target);
+
+				if (!old_contents[i].width || !old_contents[i].height)
+				{
+					// PS5SX3 TB25: an empty overlap (dst_rect() ensures it is not): the copy is skipped (VK render_target::memory_barrier)
+					continue;
+				}
 
 				const auto dst_area = old_contents[i].dst_rect();
 				if (unsigned(dst_area.x2) == target->width() && unsigned(dst_area.y2) == target->height() &&

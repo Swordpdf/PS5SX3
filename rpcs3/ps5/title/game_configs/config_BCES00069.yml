@@ -1,0 +1,9 @@
+# EyeCreate (BCES00069). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen
+# for the game over them (a configuration file the person wrote themselves replaces all of it, but the required settings).
+# A PlayStation Eye program (photos, videos and drawings from the camera's picture), and the PS5 has no Eye for a PS3 game: as EyePet
+# (config_BCES00483.yml), the "Fake" camera ("PS Eye", CELL_CAMERA_EYETOY2) with the PS5's plain grey picture (ps5/platform/
+# ps5_plain_camera.h) in place of no camera at all (the default, Null), so it gets past its camera check; what it captures is grey.
+# Required ("# required"), as EyePet's. Not yet run on a console.
+Input/Output:
+  Camera: Fake  # required
+  Camera type: "PS Eye"  # required

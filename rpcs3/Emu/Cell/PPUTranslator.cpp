@@ -3603,7 +3603,7 @@ void PPUTranslator::LWBRX(ppu_opcode_t op)
 void PPUTranslator::LFSX(ppu_opcode_t op)
 {
 	m_may_be_mmio &= (op.ra != 1u && op.ra != 13u && op.rb != 1u && op.rb != 13u); // Stack register and TLS address register are unlikely to be used in MMIO address calculation
-	SetFpr(op.frd, ReadMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb)) : GetGpr(op.rb), GetType<f32>()));
+	SetFprFromSingle(op.frd, ReadMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb)) : GetGpr(op.rb), GetType<f32>()));
 }
 
 void PPUTranslator::SRW(ppu_opcode_t op)
@@ -3679,7 +3679,7 @@ void PPUTranslator::LSWI(ppu_opcode_t op)
 void PPUTranslator::LFSUX(ppu_opcode_t op)
 {
 	const auto addr = m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb));
-	SetFpr(op.frd, ReadMemory(addr, GetType<f32>()));
+	SetFprFromSingle(op.frd, ReadMemory(addr, GetType<f32>()));
 	SetGpr(op.ra, addr);
 }
 
@@ -3727,7 +3727,7 @@ void PPUTranslator::STWBRX(ppu_opcode_t op)
 
 void PPUTranslator::STFSX(ppu_opcode_t op)
 {
-	WriteMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb)) : GetGpr(op.rb), GetFpr(op.frs, 32));
+	WriteMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb)) : GetGpr(op.rb), GetFprAsSingle(op.frs));
 }
 
 void PPUTranslator::STVRX(ppu_opcode_t op)
@@ -3741,7 +3741,7 @@ void PPUTranslator::STVRX(ppu_opcode_t op)
 void PPUTranslator::STFSUX(ppu_opcode_t op)
 {
 	const auto addr = m_ir->CreateAdd(GetGpr(op.ra), GetGpr(op.rb));
-	WriteMemory(addr, GetFpr(op.frs, 32));
+	WriteMemory(addr, GetFprAsSingle(op.frs));
 	SetGpr(op.ra, addr);
 }
 
@@ -4254,7 +4254,7 @@ void PPUTranslator::LFS(ppu_opcode_t op)
 	m_may_be_mmio &= (op.ra != 1u && op.ra != 13u); // Stack register and TLS address register are unlikely to be used in MMIO address calculatio
 	m_may_be_mmio &= op.simm16 == 0 || spu_thread::test_is_problem_state_register_offset(op.uimm16, true, false); // Either exact MMIO address or MMIO base with completing s16 address offset
 
-	SetFpr(op.frd, ReadMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), imm) : imm, GetType<f32>()));
+	SetFprFromSingle(op.frd, ReadMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), imm) : imm, GetType<f32>()));
 }
 
 void PPUTranslator::LFSU(ppu_opcode_t op)
@@ -4271,7 +4271,7 @@ void PPUTranslator::LFSU(ppu_opcode_t op)
 	m_may_be_mmio &= op.simm16 == 0 || spu_thread::test_is_problem_state_register_offset(op.uimm16, true, false); // Either exact MMIO address or MMIO base with completing s16 address offset
 
 	const auto addr = m_ir->CreateAdd(GetGpr(op.ra), imm);
-	SetFpr(op.frd, ReadMemory(addr, GetType<f32>()));
+	SetFprFromSingle(op.frd, ReadMemory(addr, GetType<f32>()));
 	SetGpr(op.ra, addr);
 }
 
@@ -4318,7 +4318,7 @@ void PPUTranslator::STFS(ppu_opcode_t op)
 	}
 
 	m_may_be_mmio &= (op.ra != 1u && op.ra != 13u); // Stack register and TLS address register are unlikely to be used in MMIO address calculation
-	WriteMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), imm) : imm, GetFpr(op.frs, 32));
+	WriteMemory(op.ra ? m_ir->CreateAdd(GetGpr(op.ra), imm) : imm, GetFprAsSingle(op.frs));
 }
 
 void PPUTranslator::STFSU(ppu_opcode_t op)
@@ -4338,7 +4338,7 @@ void PPUTranslator::STFSU(ppu_opcode_t op)
 	m_may_be_mmio &= (op.ra != 1u && op.ra != 13u); // Stack register and TLS address register are unlikely to be used in MMIO address calculation
 
 	const auto addr = m_ir->CreateAdd(GetGpr(op.ra), imm);
-	WriteMemory(addr, GetFpr(op.frs, 32));
+	WriteMemory(addr, GetFprAsSingle(op.frs));
 	SetGpr(op.ra, addr);
 }
 
@@ -5153,6 +5153,46 @@ void PPUTranslator::SetFpr(u32 r, Value* val)
 		val->getType() == GetType<f32>() ? m_ir->CreateFPExt(val, GetType<f64>()) : val;
 
 	RegStore(f64_val, m_fpr[r]);
+}
+
+// PS5SX3: lfs* and stfs* on the PPU move a NaN's bits and nothing else (Book I, "Floating-Point Load Instructions" and "Floating-Point
+// Store Instructions": no exception, no quieting), so any word loaded with lfs and stored with stfs comes back as it was. fpext and fptrunc
+// (x86's cvtss2sd and cvtsd2ss) set a signalling NaN's quiet bit instead. Call of Duty Classic's third mission does not load ("COM ERROR -
+// Max number of disconnected paths exceeded", upstream #14261), as its Xbox 360 release did not on Xenia until Xenia Canary PR #1055 kept
+// the bit through its conversions. With "PPU Exact Single NaN Loads and Stores" a NaN takes the bits below, the same as the interpreter's
+// (ps5/platform/ps5_single_nan.h, which the host test checks); every other value is converted as before.
+void PPUTranslator::SetFprFromSingle(u32 r, Value* val)
+{
+	if (!g_cfg.core.ppu_exact_single_nan)
+	{
+		return SetFpr(r, val);
+	}
+
+	// The double of a single NaN: its sign, exponent 0x7ff, its 23 fraction bits at the top of the 52 (the quiet bit as it was)
+	const auto bits = ZExt(bitcast(val, GetType<u32>()), GetType<u64>());
+	const auto sign = m_ir->CreateShl(m_ir->CreateAnd(bits, 0x80000000), 32);
+	const auto frac = m_ir->CreateShl(m_ir->CreateAnd(bits, 0x7fffff), 29);
+	const auto nan = bitcast(m_ir->CreateOr(m_ir->CreateOr(sign, frac), m_ir->getInt64(0x7ff0000000000000)), GetType<f64>());
+
+	RegStore(m_ir->CreateSelect(m_ir->CreateFCmpUNO(val, val), nan, m_ir->CreateFPExt(val, GetType<f64>())), m_fpr[r]);
+}
+
+Value* PPUTranslator::GetFprAsSingle(u32 r)
+{
+	if (!g_cfg.core.ppu_exact_single_nan)
+	{
+		return GetFpr(r, 32);
+	}
+
+	// The single of a double NaN as stfs stores it: its sign, exponent 0xff, the top 23 of its 52 fraction bits (the infinity of its sign
+	// when those are all 0, as on the PPU)
+	const auto value = RegLoad(m_fpr[r]);
+	const auto bits = bitcast(value, GetType<u64>());
+	const auto sign = Trunc(m_ir->CreateLShr(bits, 32), GetType<u32>());
+	const auto frac = Trunc(m_ir->CreateLShr(bits, 29), GetType<u32>());
+	const auto nan = bitcast(m_ir->CreateOr(m_ir->CreateOr(m_ir->CreateAnd(sign, 0x80000000), m_ir->CreateAnd(frac, 0x7fffff)), m_ir->getInt32(0x7f800000)), GetType<f32>());
+
+	return m_ir->CreateSelect(m_ir->CreateFCmpUNO(value, value), nan, m_ir->CreateFPTrunc(value, GetType<f32>()));
 }
 
 Value* PPUTranslator::GetVr(u32 vr, VrType type)

@@ -1,6 +1,10 @@
 #pragma once
 
 #include "util/types.hpp"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h" // 2026-11-20 "pitchkeep"
+#include "VKRenderPass.h" // 2026-11-20 "pitchkeep": end_renderpass before its copy
+#endif
 #include "../Common/surface_store.h"
 
 #include "VKFormats.h"
@@ -20,6 +24,13 @@ namespace vk
 
 	void resolve_image(vk::command_buffer& cmd, vk::viewable_image* dst, vk::viewable_image* src);
 	void unresolve_image(vk::command_buffer& cmd, vk::viewable_image* dst, vk::viewable_image* src);
+
+#ifdef RPCS3_PLATFORM_PS5
+	class render_target;
+	// 2026-11-20 "pitchkeep" v5/v6 (VKOverlays.cpp): dst gets src's bytes in the PS3 layout in one draw; params = { dst pitch, src pitch,
+	// bpp, dst resolution scale, src width, src height (PS3 pixels), src resolution scale, 0 }
+	void ps5_pitch_remap(vk::command_buffer& cmd, vk::render_target* src, vk::render_target* dst, const s32* params);
+#endif
 
 	class image_reference_sync_barrier
 	{
@@ -474,6 +485,132 @@ namespace vk
 			return {};
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// 2026-11-20 RSX Fast Paths "pitchkeep" (ps5/video/ps5_rsx_fast.h): `dst` was just bound at `src`'s address with another pitch; give it
+		// src's bytes in the PS3 layout. Byte b of the memory is (b / pitch, (b % pitch) / bpp) in either view, so each run of a dst row is one
+		// run of a src row; one vkCmdCopyImage with a region a run (at the shared integer resolution scale), after dst's own initialisation.
+		static void ps5_pitch_inherit(vk::command_buffer& cmd, vk::render_target* src, vk::render_target* dst)
+		{
+			if (!ps5::rsxfast::on(ps5::rsxfast::pitchkeep))
+			{
+				return;
+			}
+
+			auto& st = ps5::rsxfast::stats();
+			const u32 bpp = src->get_bpp();
+			const u32 sp = src->rsx_pitch;
+			const u32 dp = dst->rsx_pitch;
+			const u32 sw = src->get_surface_width();
+			const u32 sh = src->get_surface_height();
+			const u32 dw = dst->get_surface_width();
+			const u32 dh = dst->get_surface_height();
+
+			if (src->format() != dst->format() || src->aspect() != dst->aspect() || src->samples() != 1 || dst->samples() != 1 ||
+				src->get_spp() != 1 || dst->get_spp() != 1 || !bpp || bpp != dst->get_bpp() || !sp || !dp || sp == dp ||
+				src->base_addr != dst->base_addr || !src->value || !dst->value || !sw || !sh || !dw || !dh)
+			{
+				st.pk_skipped++;
+				return;
+			}
+
+			// 2026-11-20 "pitchkeep" v6: each side at its own integer resolution scale (Minimum Scalable Dimension can leave one view of
+			// the memory unscaled: a 512x352 buffer scaled, its 256x176 view not)
+			const u32 ss = src->width() / sw;
+			const u32 ds = dst->width() / dw;
+			if (!ss || !ds || src->width() != sw * ss || src->height() != sh * ss || dst->width() != dw * ds || dst->height() != dh * ds)
+			{
+				st.pk_skipped++; // not an integer scale
+				return;
+			}
+			const u32 s = ss;
+
+			// 2026-11-20 "pitchkeep" v5: one draw (vk::ps5_pitch_remap) instead of a copy region a row run (-5 fps at 4K at save 1_4)
+			if (src->aspect() == VK_IMAGE_ASPECT_COLOR_BIT)
+			{
+				src->memory_barrier(cmd, rsx::surface_access::transfer_read);
+				dst->memory_barrier(cmd, rsx::surface_access::transfer_write);
+				const s32 params[8] = { static_cast<s32>(dp), static_cast<s32>(sp), static_cast<s32>(bpp), static_cast<s32>(ds),
+					static_cast<s32>(sw), static_cast<s32>(sh), static_cast<s32>(ss), 0 };
+				vk::ps5_pitch_remap(cmd, src, dst, params);
+				dst->on_write_copy(src->last_use_tag ? src->last_use_tag : rsx::get_shared_tag());
+				st.pk_copies++;
+				st.pk_regions++;
+				return;
+			}
+
+			if (ss != ds)
+			{
+				st.pk_skipped++; // the region path needs one scale for both
+				return;
+			}
+
+			std::vector<VkImageCopy> regions;
+			const VkImageSubresourceLayers layers = { src->aspect(), 0, 0, 1 };
+
+			for (u32 y = 0; y < dh && regions.size() < 4096; y++)
+			{
+				for (u32 x = 0; x < dw;)
+				{
+					const u64 b = u64{y} * dp + u64{x} * bpp;
+					const u32 ys = static_cast<u32>(b / sp);
+					const u32 off = static_cast<u32>(b % sp);
+
+					if (ys >= sh || (off % bpp))
+					{
+						x = dw;
+						break;
+					}
+
+					const u32 xs = off / bpp;
+					u32 run = std::min(dw - x, (sp - off) / bpp);
+
+					if (!run)
+					{
+						break;
+					}
+
+					if (xs < sw)
+					{
+						const u32 n = std::min(run, sw - xs);
+						VkImageCopy r = {};
+						r.srcSubresource = layers;
+						r.dstSubresource = layers;
+						r.srcOffset = { static_cast<s32>(xs * s), static_cast<s32>(ys * s), 0 };
+						r.dstOffset = { static_cast<s32>(x * s), static_cast<s32>(y * s), 0 };
+						r.extent = { n * s, s, 1 };
+						regions.push_back(r);
+					}
+
+					x += run;
+				}
+			}
+
+			if (regions.empty() || regions.size() >= 4096)
+			{
+				st.pk_skipped++;
+				return;
+			}
+
+			if (vk::is_renderpass_open(cmd))
+			{
+				vk::end_renderpass(cmd); // a transfer copy runs outside a render pass
+			}
+
+			src->memory_barrier(cmd, rsx::surface_access::transfer_read);
+			dst->memory_barrier(cmd, rsx::surface_access::transfer_write);
+			src->push_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			dst->push_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+			vkCmdCopyImage(cmd, src->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				static_cast<u32>(regions.size()), regions.data());
+			dst->pop_layout(cmd);
+			src->pop_layout(cmd);
+			dst->on_write_copy(src->last_use_tag ? src->last_use_tag : rsx::get_shared_tag());
+
+			st.pk_copies++;
+			st.pk_regions += regions.size();
+		}
+#endif
+
 		static bool is_compatible_surface(const vk::render_target* surface, const vk::render_target* ref, u16 width, u16 height, u8 sample_count)
 		{
 			return (surface->format() == ref->format() &&
@@ -747,6 +884,9 @@ namespace vk
 	{
 	private:
 		u64 get_surface_cache_memory_quota(u64 total_device_memory);
+#ifdef RPCS3_PLATFORM_PS5
+		bool ps5_evict_unused();
+#endif
 
 	public:
 		void destroy();
@@ -755,5 +895,16 @@ namespace vk
 		bool can_collapse_surface(const std::unique_ptr<vk::render_target>& surface, rsx::problem_severity severity) override;
 		bool handle_memory_pressure(vk::command_buffer& cmd, rsx::problem_severity severity) override;
 		void trim(vk::command_buffer& cmd, rsx::problem_severity memory_pressure);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB16: ps5_evict_unused takes targets out of the storage maps, which only the draw's out-of-memory round (VKDraw.cpp) and the
+		// frame-end memory check (VKPresent.cpp) allow: an allocation that fails inside prepare_rtts also reaches on_vram_exhausted, while the
+		// surface store walks those maps.
+		bool ps5_evict_allowed = false;
+
+		// 2026-11-21 RSX Fast Paths "rtcap" (ps5/video/ps5_rsx_fast.h): at the frame end (ps5_evict_allowed set), over the budget: the
+		// least recently used unbound targets dropped down to it. True when it dropped any.
+		bool ps5_cap_to_budget();
+#endif
 	};
 }

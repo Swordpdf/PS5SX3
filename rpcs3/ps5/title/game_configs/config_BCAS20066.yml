@@ -1,0 +1,20 @@
+# Killzone 2 (BCAS20066, Asia), for its 1.29 update with RPCS3's "Disable Post Processing on SPU" patch: the same 1.29 executable as
+# BCUS98116 and BCES00081 (PPU-3a4e272eff128f7fa40bf722961a0c6de81bfc5a), so the same values and reasons as config_BCUS98116.yml
+# (docs/PS5_KILLZONE2.md); game_patches/patch_defaults.tsv turns the patch on for BCAS20066 01.29. Shipped with the title: the launcher
+# writes these into the game's custom configuration, with the options chosen for the game over them.
+# NOTE: Write Color Buffers false is only right while the patch is applied. A start that runs the disc's own version (no 1.29 update,
+# so no patch) shows the smeared picture the doc describes, as on BCUS98116/BCES00081; before this file BCAS20066 got Write Color
+# Buffers on from game_configs_wiki/. Testers' logs TB3-TB16.3 (reviewed 2026-10-27): one standard PS5 played BCAS20066 (37 sessions;
+# a PS5 Pro 1 more), with Write Color Buffers on and Read Color Buffers off; with the patch it ran 28.0 fps median (16 sessions of 3 min
+# or more), a 24-minute session at 29.9 fps. This file is for the US/EU picture, menus and compile screen, not for frame rate.
+Video:
+  # Not needed with the patch (RPCS3's patch notes). Without the patch it is needed for a correct picture, at a cost: frames of 40 to
+  # 860 ms on 1.01 (doc).
+  Write Color Buffers: false
+  # The menus' text is missing without it while Write Color Buffers is off; it costs about 1 fps outdoors (doc).
+  Read Color Buffers: true
+  # Text drawn through small surfaces disappears when they are scaled (at 4K); the 1280x720 frame itself is still scaled.
+  Minimum Scalable Dimension: 512
+Core:
+  # As config_BCUS98116.yml: the SPU cache build at boot stayed at 23-31 fps with 4 compile threads, 0.5-5 fps with all of them.
+  Max LLVM Compile Threads: 4

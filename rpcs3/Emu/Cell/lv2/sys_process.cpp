@@ -443,10 +443,43 @@ void lv2_exitspawn(ppu_thread& ppu, std::vector<std::string>& argv, std::vector<
 		sys_process.success("Process finished -> %s", argv[0]);
 
 		std::string disc;
+		[[maybe_unused]] bool hdd0_disc_game = false;
 
 		if (Emu.GetCat() == "DG" || Emu.GetCat() == "GD")
+		{
 			disc = vfs::get("/dev_bdvd/");
-		if (disc.empty() && !Emu.GetTitleID().empty())
+
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (upstream has the same gap): a disc game installed in dev_hdd0/game (a "[GO]" package) runs with
+			// /dev_bdvd on RPCS3's empty placeholder and /dev_bdvd/PS3_GAME on the game's own folder. Handed on, the placeholder
+			// became the next program's disc, and its /dev_bdvd/PS3_GAME the placeholder's empty PS3_GAME: Modern Warfare 2's
+			// update exitspawns default.self, which then found no TROPDIR, failed sceNpTrophyRegisterContext and exited. No disc
+			// is handed on for such a game: the next boot finds its PS3_GAME folder in games.yml, where the first boot put it.
+			const auto trimmed = [](std::string s)
+			{
+				while (s.size() > 1 && (s.back() == '/' || s.back() == '\\'))
+				{
+					s.pop_back();
+				}
+
+				return s;
+			};
+
+			if (!disc.empty() && !fs::is_file(disc + "PS3_DISC.SFB"))
+			{
+				const std::string ps3_game = vfs::get("/dev_bdvd/PS3_GAME");
+
+				if (!ps3_game.empty() && trimmed(ps3_game) != trimmed(disc + "PS3_GAME") && fs::is_dir(ps3_game))
+				{
+					sys_process.notice("A disc game in dev_hdd0 (PS3_GAME at %s): no disc is handed on", ps3_game);
+					disc.clear();
+					hdd0_disc_game = true;
+				}
+			}
+#endif
+		}
+
+		if (disc.empty() && !hdd0_disc_game && !Emu.GetTitleID().empty())
 			disc = vfs::get(Emu.GetDir());
 
 		std::string path = vfs::get(argv[0]);

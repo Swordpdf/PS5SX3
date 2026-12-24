@@ -1,6 +1,8 @@
 #include "stdafx.h"
 
 #include "ISO.h"
+#include "ISO_keys.h"
+#include "ISO_hostread.h"
 #include "Emu/VFS.h"
 #include "Emu/system_utils.hpp"
 #include "Emu/System.h"
@@ -13,9 +15,165 @@
 #include <stack>
 #include <span>
 #include <cstdlib>
+#include <map>
+#include <mutex>
+#include <atomic>
+#include <cstring>
 
 LOG_CHANNEL(sys_log, "SYS");
 LOG_CHANNEL(iso_log, "ISO");
+
+namespace
+{
+#ifndef _WIN32
+	// PS5SX3 TB19.6: an image's bytes from its host file, a refused read a short one (ISO_hostread.h says why), each failure logged with
+	// its offset, size and errno (the first 16 of a run, then one in 256)
+	u64 iso_host_read(int fd, const std::string& path, u64 offset, void* buffer, u64 size)
+	{
+		static std::atomic<u32> s_failures = 0;
+
+		return iso_hostread::read(fd, path, offset, buffer, size, [&](const iso_hostread::failure& f)
+		{
+			const u32 n = ++s_failures;
+
+			if (n <= 16 || n % 256 == 0)
+			{
+				iso_log.error("read: '%s': the host read failed at offset 0x%llx (%llu bytes asked, %llu read before it): errno %d (%s); "
+					"read again on a new descriptor: %s (failure %u of this run)", path, f.offset, f.size, f.done, f.err, std::strerror(f.err),
+					!f.retried ? fmt::format("it does not open (errno %d)", f.retry_err) :
+					f.retry_err ? fmt::format("failed too (errno %d)", f.retry_err) : std::string("it worked"), n);
+			}
+		});
+	}
+#endif
+
+	// One host handle per ISO image, shared by every iso_file read from it. Each file a game opened from an ISO used to open the image
+	// again: a game that keeps ~230 files open (Splinter Cell Trilogy HD, BLUS30761) ran the process out of descriptors on the PS5
+	// (errno 24 at the 229th file, then "Null object" in iso_file::read_at). iso_file reads only with read_at (pread), which needs
+	// no file position, so one descriptor serves them all.
+	class iso_shared_handle final : public fs::file_base
+	{
+		std::shared_ptr<fs::file> m_host;
+		std::string m_path;
+		u64 m_pos = 0; // only for seek's answer: the reads give their offsets
+		u64 m_size = 0; // PS5SX3: the image's size when it was opened (see size())
+
+	public:
+		explicit iso_shared_handle(std::shared_ptr<fs::file> host, std::string path, u64 size)
+			: m_host(std::move(host))
+			, m_path(std::move(path))
+			, m_size(size)
+		{
+		}
+
+		bool trunc(u64) override
+		{
+			fs::g_tls_error = fs::error::readonly;
+			return false;
+		}
+
+		u64 read(void* buffer, u64 size) override
+		{
+			const u64 r = read_at(m_pos, buffer, size);
+			m_pos += r;
+			return r;
+		}
+
+		u64 read_at(u64 offset, void* buffer, u64 size) override
+		{
+#ifdef _WIN32
+			return m_host->read_at(offset, buffer, size);
+#else
+			// PS5SX3 TB19.6: a read the host refuses is a short read here (iso_file::read_at logs it and gives the game 0 bytes, which
+			// sys_fs_read turns into an error), not unix_file::read_at's fatal "Verification failed" (ensure(r > 0)). TB19.4: three games
+			// played from an .iso on a USB stick (Mortal Kombat Komplete x2, GoW Ascension) ended so minutes into play, pread errno 22,
+			// with nothing saying which offset: the offset, size and errno are logged, and the read is tried once more on a descriptor
+			// opened again for it (in case the stick's descriptor went bad, not the data). An image that is not a host file (a disc
+			// played from the drive, served by the discplay device) has no descriptor: it reads through its own file as before.
+			const int fd = m_host->get_handle();
+
+			if (fd < 0)
+			{
+				return m_host->read_at(offset, buffer, size);
+			}
+
+			return iso_host_read(fd, m_path, offset, buffer, size);
+#endif
+		}
+
+		u64 write(const void*, u64) override
+		{
+			fs::g_tls_error = fs::error::readonly;
+			return 0;
+		}
+
+		u64 seek(s64 offset, fs::seek_mode whence) override
+		{
+			const s64 new_pos =
+				whence == fs::seek_set ? offset :
+				whence == fs::seek_cur ? offset + static_cast<s64>(m_pos) :
+				whence == fs::seek_end ? offset + static_cast<s64>(size()) : -1;
+
+			if (new_pos < 0)
+			{
+				fs::g_tls_error = fs::error::inval;
+				return umax;
+			}
+
+			m_pos = new_pos;
+			return m_pos;
+		}
+
+		u64 size() override
+		{
+			// PS5SX3: the size taken when the image was opened (a read-only image does not change), not the host's fstat() now. A USB
+			// drive the console dropped (rest mode, a loose cable) answers reads with EIO, which read_at turns into short reads, but
+			// fstat() with EBADF, and unix_file::size() makes that fatal ("Verification failed" in fs::unix_file::size, errno 9): the
+			// short read's own check (log_image_cut_short) asked for the size and ended the game there (C-FS-OPEN-EBADF, 18 reports
+			// TB19.8-TB24, every one a game image on /mnt/usb*). The game now gets the read error, as for any other failed read.
+			return m_size;
+		}
+	};
+
+	fs::file open_iso_image(const std::string& path, bs_t<fs::open_mode> mode)
+	{
+		if (mode & fs::write)
+		{
+			return fs::file(path, mode);
+		}
+
+		// PS5SX3: with the image's size, taken once while the host file answers (iso_shared_handle::size)
+		struct shared_image
+		{
+			std::weak_ptr<fs::file> host;
+			u64 size = 0;
+		};
+
+		static std::mutex s_mutex;
+		static std::map<std::string, shared_image> s_open;
+
+		std::lock_guard lock(s_mutex);
+
+		shared_image& entry = s_open[path];
+		std::shared_ptr<fs::file> host = entry.host.lock();
+
+		if (!host)
+		{
+			fs::file f(path, mode);
+
+			if (!f)
+			{
+				return {};
+			}
+
+			entry.size = f.size();
+			host = std::make_shared<fs::file>(std::move(f));
+			entry.host = host;
+		}
+
+		return fs::file(std::make_unique<iso_shared_handle>(std::move(host), path, entry.size));
+	}
+}
 
 struct iso_sector
 {
@@ -58,6 +216,21 @@ static void* get_aligned_buf()
 	} s_aligned_buf {};
 
 	return ensure(s_aligned_buf.buf);
+}
+
+// RPCS3-PS5 (PS5SX3 TB9): a read from an image file that came back short because the file ends before the data asked for. Every one of
+// these in the testers' reports was an incomplete copy of the disc: God of War: Ascension twice (15.7 and 17.6 GB of its 49.6), whose
+// PS3_EXTRA package lies at 38.7 GB ("Reading PKG header: file is too short!", then "Game install failed" at every start), GTA IV and
+// Fallout: New Vegas (their EBOOT.BIN). The file system was read right: the data is not in the file (files in several extents and past
+// 4 GiB read right too, tools/ps5/tests/test-disc-packages-ps5.sh). The line above it ("Error reading from file") gives only offsets; this
+// one says what they mean.
+static void log_image_cut_short(const fs::file& image, std::string_view name, u64 from, u64 size)
+{
+	if (const u64 image_size = image.size(); from + size > image_size)
+	{
+		iso_log.error("read_at: %s: the disc image ends at byte %llu, before the data asked for (bytes %llu to %llu): the image is incomplete, "
+			"copy the disc again", name, image_size, from, from + size - 1);
+	}
 }
 
 static bool is_iso_file(iso_file& file, u64* size = nullptr)
@@ -221,31 +394,23 @@ iso_type_status iso_file_decryption::get_key(const std::string& key_path, aes_co
 		return iso_type_status::ERROR_OPENING_KEY;
 	}
 
-	std::array<char, 32> key_str {};
-	std::array<u8, 16> key {};
+	// PS5SX3 TB19.6: 32 hexadecimal digits with whatever editors add around and between them (a BOM, a newline, spaces, dashes, "0x"), or
+	// 16 bytes (ISO_keys.h's parse_key); RPCS3 took exactly 32 digits or 16 bytes, and a key saved with a newline after it was 33 bytes
+	std::string key_data(257, '\0');
+	key_data.resize(key_file.read(key_data.data(), key_data.size()));
 
-	const u64 key_len = key_file.read(key_str.data(), key_str.size());
+	std::string why;
+	const auto parsed = key_data.size() > 256 ? std::nullopt : iso_keys::parse_key(key_data, &why);
 
-	if (key_len == key_str.size() || key_len == key.size())
+	if (!parsed)
 	{
-		// If the key read from the key file is 16 bytes long instead of 32, consider the file as
-		// binary (".key") and so not needing any further conversion from hex string to bytes
-		if (key_len == key.size())
-		{
-			std::memcpy(key.data(), key_str.data(), key.size());
-		}
-		else
-		{
-			std::string error;
-			hex_to_bytes(key.data(), std::string_view(key_str.data(), key_str.size()), key_str.size(), &error);
+		iso_log.error("get_key(%s): not a key: %s", key_path, key_data.size() > 256 ? "longer than a key file" : why.c_str());
+		return iso_type_status::ERROR_PROCESSING_KEY;
+	}
 
-			if (!error.empty())
-			{
-				iso_log.error("get_key(%s): %s", key_path, error);
-				return iso_type_status::ERROR_PROCESSING_KEY;
-			}
-		}
+	const std::array<u8, 16> key = *parsed;
 
+	{
 		aes_context aes_dec {};
 
 		// If "aes_ctx" not requested
@@ -359,34 +524,322 @@ iso_type_status iso_file_decryption::check_type(const std::string& path, std::st
 		return iso_type_status::NOT_ISO;
 	}
 
-	// Remove file extension from file path
-	const usz ext_pos = path.rfind('.');
-	const std::string name_path = ext_pos == umax ? path : path.substr(0, ext_pos);
+	// PS5SX3 TB19.6: a key named like the image (any case of .dkey / .key, .txt after it too) next to it, then in the redump key folder, is
+	// taken as it is (RPCS3's rule: <name>.dkey, <name>.key, the same in the key folder)
+	const std::vector<iso_keys::folder> folders = key_folders(path, false);
 
-	// Detect file name (with no parent folder and no file extension)
-	const usz name_pos = name_path.rfind('/');
-	const std::string name = name_pos == umax ? name_path : name_path.substr(name_pos);
-
-	const std::array<std::string, 4> key_paths {
-		name_path + ".dkey",
-		name_path + ".key",
-		rpcs3::utils::get_redump_key_dir() + name + ".dkey",
-		rpcs3::utils::get_redump_key_dir() + name + ".key"
-	};
-
-	for (const std::string& path : key_paths)
+	for (const iso_keys::candidate& c : iso_keys::order_candidates(iso_keys::image_stem(path), {}, folders))
 	{
-		if (fs::is_file(path))
+		if (c.how != iso_keys::rule::same_name)
+		{
+			break;
+		}
+
+		if (key_path)
+		{
+			*key_path = c.path;
+		}
+
+		return get_key(c.path, aes_ctx);
+	}
+
+	// A key under another name counts when it decrypts the image: the archive's own look (find_key, remembered per image) says
+	if (has_key_candidates(path))
+	{
+		iso_archive archive(path);
+
+		if (archive.is_valid() && archive.decryption() && archive.decryption()->key_status() == iso_type_status::REDUMP_ISO)
 		{
 			if (key_path)
 			{
-				*key_path = path;
+				*key_path = archive.decryption()->key_path();
 			}
 
-			return get_key(path, aes_ctx);
+			return get_key(archive.decryption()->key_path(), aes_ctx);
 		}
 	}
 
+	return iso_type_status::ERROR_OPENING_KEY;
+}
+
+// PS5SX3 TB19.6: the folders a key may be in, with their key files (ISO_keys.h's rules): the image's folder, the folder above it (only for a
+// key named after the serial; left out when `with_above` is false) and RPCS3's redump key folder. A folder named twice is listed once.
+std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string& path, bool with_above)
+{
+	std::vector<iso_keys::folder> out;
+
+	const usz slash = path.find_last_of('/');
+	const std::string beside = slash == umax ? std::string("./") : path.substr(0, slash + 1);
+	std::string above;
+
+	if (with_above && beside.size() > 1)
+	{
+		const usz up = beside.find_last_of('/', beside.size() - 2);
+
+		if (up != umax)
+		{
+			above = beside.substr(0, up + 1);
+		}
+	}
+
+	std::string key_dir = rpcs3::utils::get_redump_key_dir();
+
+	if (!key_dir.empty() && key_dir.back() != '/')
+	{
+		key_dir += '/';
+	}
+
+	const std::pair<std::string, int> wanted[] = {{beside, 0}, {above, 1}, {key_dir, 2}};
+
+	for (const auto& [dir, kind] : wanted)
+	{
+		if (dir.empty())
+		{
+			continue;
+		}
+
+		iso_keys::folder* f = nullptr;
+
+		for (iso_keys::folder& known : out)
+		{
+			if (known.dir == dir)
+			{
+				f = &known;
+			}
+		}
+
+		if (!f)
+		{
+			out.push_back({.dir = dir});
+			f = &out.back();
+
+			usz listed = 0;
+
+			for (auto&& entry : fs::dir(dir))
+			{
+				// At most 4096 names a folder (a games folder of thousands of files is looked at, not every file in it)
+				if (++listed > 4096)
+				{
+					break;
+				}
+
+				if (!entry.is_directory && iso_keys::key_file_name(entry.name))
+				{
+					f->names.push_back(entry.name);
+				}
+			}
+		}
+
+		f->beside_image = f->beside_image || kind == 0;
+		f->above_image = f->above_image || kind == 1;
+		f->key_folder = f->key_folder || kind == 2;
+	}
+
+	return out;
+}
+
+// PS5SX3 TB19.6: whether there is any key file the image's key could be (by name only; whether one decrypts it, only find_key says)
+bool iso_file_decryption::has_key_candidates(const std::string& path)
+{
+	return !iso_keys::order_candidates(iso_keys::image_stem(path), iso_keys::serial_of(iso_keys::image_stem(path)), key_folders(path, true)).empty();
+}
+
+namespace
+{
+	// PS5SX3 TB19.6: a sector whose decrypted start is known, as it is on the image, to prove a key with: the first sector of
+	// PS3_GAME/LICDIR/LIC.DAT ("PS3LICDA") or of PS3_GAME/USRDIR/EBOOT.BIN ("SCE"), the same files retrieve_key uses for a disc drive.
+	// A Redump image keeps its directories, PARAM.SFO and the pictures in unencrypted regions and these two files in encrypted ones.
+	struct key_proof
+	{
+		bool ok = false;    // a sector was read
+		bool plain = false; // it already reads as it should without a key (a decrypted image)
+		u64 offset = 0;
+		std::string name;
+		std::string magic;
+		std::array<u8, ISO_SECTOR_SIZE> sector {};
+	};
+
+	// The images looked at in this run: the key found (or none), as long as the image and the key files are the same
+	struct key_memo
+	{
+		std::string signature;
+		std::string key_path;
+		iso_keys::rule how = iso_keys::rule::other;
+		bool found = false;
+		bool proven = false;
+	};
+
+	std::mutex g_key_memo_mutex;
+	std::map<std::string, key_memo> g_key_memo;
+}
+
+iso_type_status iso_file_decryption::find_key(iso_archive& archive, const std::string& path, std::string& key_path, aes_context& aes_ctx)
+{
+	key_proof proof;
+
+	{
+		static const std::pair<const char*, const char*> k_known[] = {
+			{"PS3_GAME/LICDIR/LIC.DAT", "PS3LICDA"},
+			{"PS3_GAME/USRDIR/EBOOT.BIN", "SCE"},
+		};
+
+		for (const auto& [file, magic] : k_known)
+		{
+			if (iso_fs_node* node = archive.retrieve(file))
+			{
+				iso_file f(archive.path(), fs::read, *node);
+
+				if (f && f.read(proof.sector.data(), ISO_SECTOR_SIZE) == ISO_SECTOR_SIZE)
+				{
+					proof.ok = true;
+					proof.offset = f.file_offset(0);
+					proof.name = file;
+					proof.magic = magic;
+					proof.plain = std::memcmp(proof.sector.data(), proof.magic.data(), proof.magic.size()) == 0;
+					break;
+				}
+			}
+		}
+	}
+
+	const std::string stem = iso_keys::image_stem(path);
+	const std::vector<iso_keys::folder> folders = key_folders(path, true);
+
+	// The serial: PARAM.SFO (an unencrypted region) first, the file name's "(BLUS30902)" if it has none
+	std::string serial;
+
+	if (!proof.plain)
+	{
+		const psf::registry sfo = archive.open_psf("PS3_GAME/PARAM.SFO");
+		serial = iso_keys::serial_of(psf::get_string(sfo, "TITLE_ID"));
+	}
+
+	if (serial.empty())
+	{
+		serial = iso_keys::serial_of(stem);
+	}
+
+	const std::vector<iso_keys::candidate> candidates = iso_keys::order_candidates(stem, serial, folders);
+
+	if (proof.plain)
+	{
+		// RPCS3 put a key named like it over a decrypted image too, and then read nothing that made sense: no key for one that reads plainly
+		if (!candidates.empty())
+		{
+			iso_log.notice("find_key: '%s' reads without a key (%s is not encrypted): its %u key file(s) are not used", path, proof.name, candidates.size());
+		}
+
+		return iso_type_status::ERROR_OPENING_KEY;
+	}
+
+	// What it was looked at with: the image and every candidate key file (name, size, time)
+	std::string signature;
+	{
+		fs::stat_t st {};
+		fs::get_stat(path, st);
+		signature = fmt::format("%u/%d", st.size, st.mtime);
+
+		for (const iso_keys::candidate& c : candidates)
+		{
+			fs::stat_t ks {};
+			fs::get_stat(c.path, ks);
+			signature += fmt::format("|%s/%u/%d", c.path, ks.size, ks.mtime);
+		}
+	}
+
+	{
+		std::lock_guard lock(g_key_memo_mutex);
+
+		if (const auto it = g_key_memo.find(path); it != g_key_memo.end() && it->second.signature == signature)
+		{
+			if (!it->second.found)
+			{
+				return iso_type_status::ERROR_OPENING_KEY;
+			}
+
+			key_path = it->second.key_path;
+			m_key_rule = iso_keys::rule_name(it->second.how);
+			return get_key(key_path, &aes_ctx);
+		}
+	}
+
+	auto remember = [&](const iso_keys::candidate* c, bool proven)
+	{
+		std::lock_guard lock(g_key_memo_mutex);
+		key_memo& m = g_key_memo[path];
+		m.signature = signature;
+		m.found = c != nullptr;
+		m.key_path = c ? c->path : std::string();
+		m.how = c ? c->how : iso_keys::rule::other;
+		m.proven = proven;
+	};
+
+	// The first candidate that decrypts the image's known sector (ISO_keys.h's choose has the order and the fall-backs)
+	const iso_keys::choice choice = iso_keys::choose(candidates, proof.ok,
+		[](const std::string& file, std::string& data)
+		{
+			fs::file kf(file);
+
+			if (!kf)
+			{
+				return false;
+			}
+
+			data.resize(257);
+			data.resize(kf.read(data.data(), data.size()));
+			return true;
+		},
+		[&](const std::array<u8, 16>& key)
+		{
+			aes_context ctx {};
+			std::array<u8, ISO_SECTOR_SIZE> sector = proof.sector;
+			std::array<u8, ISO_SECTOR_SIZE> plain {};
+
+			return aes_setkey_dec(&ctx, key.data(), 128) == 0 && decrypt_data(ctx, proof.offset, sector, plain, ISO_SECTOR_SIZE) &&
+				std::memcmp(plain.data(), proof.magic.data(), proof.magic.size()) == 0;
+		});
+
+	if (choice.index >= 0)
+	{
+		const iso_keys::candidate& c = candidates[choice.index];
+		const std::string before = choice.tried.empty() ? std::string() : fmt::format(" (tried before it: %s)", choice.tried);
+
+		if (choice.proven)
+		{
+			iso_log.warning("find_key: '%s': key '%s' (%s) decrypts its %s%s", path, c.path, iso_keys::rule_name(c.how), proof.name, before);
+		}
+		else if (!proof.ok)
+		{
+			iso_log.warning("find_key: '%s': key '%s' (%s), not proven: no LIC.DAT or EBOOT.BIN sector to check it on%s", path, c.path, iso_keys::rule_name(c.how), before);
+		}
+		else
+		{
+			iso_log.error("find_key: '%s': no key file decrypts its %s; '%s' (named like the image) is used anyway, as before%s", path, proof.name, c.path, before);
+		}
+
+		key_path = c.path;
+		m_key_rule = iso_keys::rule_name(c.how);
+		remember(&c, choice.proven);
+		return get_key(key_path, &aes_ctx);
+	}
+
+	if (candidates.empty())
+	{
+		iso_log.warning("find_key: '%s': no key file next to it, above it or in the key folder (%s)", path, rpcs3::utils::get_redump_key_dir());
+	}
+	else
+	{
+		iso_log.error("find_key: '%s': none of its %u key file(s) decrypts its %s. Tried: %s", path, candidates.size(), proof.ok ? proof.name : "image", choice.tried);
+	}
+
+	if (choice.unreadable >= 0)
+	{
+		// RPCS3's "key file error" for a key named like the image that is not one (not remembered: it is read again next time)
+		key_path = candidates[choice.unreadable].path;
+		return iso_type_status::ERROR_PROCESSING_KEY;
+	}
+
+	remember(nullptr, false);
 	return iso_type_status::ERROR_OPENING_KEY;
 }
 
@@ -463,11 +916,20 @@ bool iso_file_decryption::init(const std::string& path, iso_archive* archive)
 	{
 		status = retrieve_key(*archive, key_path, m_aes_dec);
 	}
+	else if (archive)
+	{
+		// PS5SX3 TB19.6: the key under any name, the first that decrypts the image (find_key; ISO_keys.h has the rules). If so, the
+		// decryption context is set into "m_aes_dec"
+		status = find_key(*archive, path, key_path, m_aes_dec);
+	}
 	else
 	{
 		// Try to detect the Redump type. If so, the decryption context is set into "m_aes_dec"
 		status = check_type(path, &key_path, &m_aes_dec);
 	}
+
+	m_key_status = status;
+	m_key_path = status == iso_type_status::REDUMP_ISO ? key_path : std::string();
 
 	switch (status)
 	{
@@ -705,6 +1167,11 @@ u64 iso_file_encrypted::read_at(u64 offset, void* buffer, u64 size)
 			iso_log.error("read_at: %s: Error reading from file - O: %llu (%llu), S: %llu/%llu/%llu (%llu), TR: %llu", m_meta.name,
 				offset, first_sec.address_aligned, first_sec.size_aligned, max_size, size, total_size, total_read);
 
+			if (!m_raw_device)
+			{
+				log_image_cut_short(m_file, m_meta.name, archive_first_offset, max_size);
+			}
+
 			return 0;
 		}
 
@@ -779,6 +1246,11 @@ u64 iso_file_encrypted::read_at(u64 offset, void* buffer, u64 size)
 		iso_log.error("read_at: %s: Error reading from file - O: %llu (%llu), S: %llu/%llu/%llu (%llu), TR: %llu/%llu", m_meta.name,
 			offset, first_sec.address_aligned, last_sec.size_aligned, max_size, size, total_size,
 			total_read, ISO_SECTOR_SIZE + ISO_SECTOR_SIZE + (sector_count - 2) * ISO_SECTOR_SIZE);
+
+		if (!m_raw_device)
+		{
+			log_image_cut_short(m_file, m_meta.name, archive_first_offset, max_size);
+		}
 
 		return 0;
 	}
@@ -1261,12 +1733,25 @@ std::unique_ptr<fs::file_base> iso_archive::get_iso_file(const std::string& path
 		return nullptr;
 	}
 
+	std::unique_ptr<iso_file> file;
+
 	if (m_dec->get_enc_type() == iso_encryption_type::NONE)
 	{
-		return std::make_unique<iso_file>(path, mode, node);
+		file = std::make_unique<iso_file>(path, mode, node);
+	}
+	else
+	{
+		file = std::make_unique<iso_file_encrypted>(path, mode, node, m_dec);
 	}
 
-	return std::make_unique<iso_file_encrypted>(path, mode, node, m_dec);
+	// The image could not be opened (out of descriptors: errno 24): an error for the caller (sys_fs_open answers CELL_EMFILE/CELL_EIO)
+	// instead of a file whose first read stops the game with "Null object".
+	if (!*file)
+	{
+		return nullptr;
+	}
+
+	return file;
 }
 
 std::unique_ptr<fs::file_base> iso_archive::open(const std::string& path)
@@ -1318,7 +1803,7 @@ iso_file::iso_file(const std::string& path, bs_t<fs::open_mode> mode)
 iso_file::iso_file(const std::string& path, bs_t<fs::open_mode> mode, const iso_fs_node& node)
 	: m_meta(node.metadata)
 {
-	m_file = fs::file(path, mode);
+	m_file = open_iso_image(path, mode);
 
 	if (!m_file)
 	{
@@ -1417,6 +1902,7 @@ u64 iso_file::read_at(u64 offset, void* buffer, u64 size)
 		{
 			iso_log.error("read_at: %s: Error reading from file - O: %llu (%llu), S: %llu/%llu (%llu), TR: %llu", m_meta.name,
 				offset, archive_first_offset, max_size, size, total_size, total_read);
+			log_image_cut_short(m_file, m_meta.name, archive_first_offset, max_size);
 
 			return 0;
 		}
@@ -1731,6 +2217,16 @@ std::unique_ptr<fs::dir_base> iso_device::open_dir(const std::string& path)
 void load_iso(const std::string& path)
 {
 	sys_log.notice("Loading ISO '%s'", path);
+
+	// RPCS3-PS5 (PS5SX3 TB19): the device manager only adds a device whose name is free (fs::device_manager::set_device: try_emplace),
+	// so an image still loaded made this one a no-op and /dev_bdvd went on reading the earlier image. That happened after a game that
+	// exitspawned (a disc game's installer -> its game, Dragon Age: Origins' eclipse.self): exitspawn sets continuous mode, which only
+	// RPCS3's Qt window resets, so Kill() then kept the image loaded, and the next game the launcher started (The Darkness) booted as
+	// Dragon Age (BLUS30649) from Dragon Age's image. The image asked for replaces any other.
+	if (fs::set_virtual_device("iso_overlay_fs_dev", stx::shared_ptr<iso_device>()))
+	{
+		sys_log.warning("Load ISO: an earlier image was still loaded; it is replaced by '%s'", path);
+	}
 
 	fs::set_virtual_device("iso_overlay_fs_dev", stx::make_shared<iso_device>(path));
 

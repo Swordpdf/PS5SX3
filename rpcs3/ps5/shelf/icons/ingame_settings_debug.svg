@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-miterlimit:10}
+      .cls-2{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Ingame">
+    <g id="Settings-3" data-name="Settings" data-vc-layer="sublayer">
+      <g id="Debug" data-vc-layer="sublayer">
+        <path d="M852.908 626.139 C807.981 555.663 816.187 470.083 871.235 434.991 C926.283 399.899 1007.329 428.583 1052.256 499.059 C1097.183 569.534 1088.978 655.114 1033.929 690.206 C978.881 725.299 897.835 696.615 852.908 626.139 Z" class="cls-1"/>
+        <path d="M825.174 550.757 C901.986 566.739 977.537 518.577 995.469 442.197" class="cls-2"/>
+        <path d="M1033.912 690.218 L936.76 537.818" class="cls-2"/>
+        <path d="M791.84 428.15 L840.701 457.566" class="cls-2"/>
+        <path d="M898.321 360.271 L904.364 416.982" class="cls-2"/>
+        <path d="M1036.545 474.498 L1069.608 438.075" class="cls-2"/>
+        <path d="M836.772 601.85 L789.796 616.449" class="cls-2"/>
+        <path d="M1064.395 517.818 L1105.875 491.376" class="cls-2"/>
+        <path d="M864.289 645.382 L822.809 671.825" class="cls-2"/>
+        <path d="M1082.248 563.251 L1130.323 552.829" class="cls-2"/>
+        <path d="M897.94 680.744 L868.2 719.927" class="cls-2"/>
+      </g>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

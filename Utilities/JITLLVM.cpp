@@ -56,6 +56,14 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "Emu/CPU/Backends/AArch64/AArch64Common.h"
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h"
+#include "ps5/platform/ps5_llvm_symbols.h"
+// PS5SX3 TB9: the checks of the object cache (a damaged cached object is compiled again, never handed to LLVM).
+#include "ps5/platform/ps5_jit_cache.h"
+#include "ps5/filesystem/ps5_cache_full.h"
+#endif
+
 namespace
 {
 	thread_local std::string* g_llvm_fatal_message = nullptr;
@@ -100,6 +108,11 @@ const bool jit_initialize = []() -> bool
 	llvm::InitializeNativeTargetAsmPrinter();
 	llvm::InitializeNativeTargetAsmParser();
 	LLVMLinkInMCJIT();
+#ifdef RPCS3_PLATFORM_PS5
+	// No dlsym() on the PS5: the C library and compiler runtime functions LLVM's code may call are registered by
+	// the title (ps5/platform/ps5_llvm_symbols.cpp).
+	ps5::jit::register_llvm_symbols();
+#endif
 	return true;
 }();
 
@@ -114,6 +127,27 @@ namespace vm
 }
 
 static shared_mutex null_mtx;
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the line for a name LLVM's code asks for that nothing gives it. TB15.3: "__mfspr_<n>" / "__mtspr_<n>" are what
+// PPUTranslator emits for a special-purpose register it does not emulate (the default of MFSPR / MTSPR: not XER, LR, CTR, VRSAVE or the
+// time base). No build of RPCS3 has such a function (upstream's link table neither: on a desktop the name also ends in the null function,
+// and the interpreter stops on the same instruction with "MTSPR 0x<n>"), so it is not something ps5_llvm_symbols.cpp lacks: the line says
+// what it is. A TB15.2 tester's God of War: Ascension compiled '__mtspr_64' four times and never reached it in 80+ minutes.
+static void log_missing_symbol(const std::string& name, const char* where)
+{
+	if (name.starts_with("__mtspr_") || name.starts_with("__mfspr_"))
+	{
+		jit_log.warning("LLVM: '%s': the game's code has an %s of SPR %s, which RPCS3 does not emulate (no build has this function, upstream's "
+			"neither): the emulation stops with \"Null function\" only if that instruction runs%s", name, name[3] == 't' ? "mtspr" : "mfspr",
+			name.substr(8), where);
+		return;
+	}
+
+	jit_log.error("LLVM: '%s' is not among the functions the PS5 build gives LLVM's code (ps5_llvm_symbols.cpp): calling it ends the program%s",
+		name, where);
+}
+#endif
 
 static std::unordered_map<std::string, u64> null_funcs;
 
@@ -236,6 +270,30 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 	u64 data_ro_ptr = 0;
 	u64 data_rw_ptr = 0;
 
+	static void commit_memory(u8* ptr, u64 size, utils::protection prot)
+	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5's executable mappings are committed by sceKernelMprotect.  Large
+		// WX ranges (the normal LLVM allocation unit is 512 KiB/2 MiB) fail on
+		// retail firmware even though the enclosing address range is reserved.
+		// Commit code in the console's 64 KiB granularity instead.  Data keeps
+		// the regular bulk path so this has no cost outside JIT code creation.
+		// (2 MiB while ps5.yml's "Large Commits" covers code, which asks for 2 MiB pages: ps5::mem::code_commit_unit().)
+		if (prot == utils::protection::wx)
+		{
+			const u64 ps5_jit_page_size = ps5::mem::code_commit_unit();
+
+			for (u64 offset = 0; offset < size; offset += ps5_jit_page_size)
+			{
+				utils::memory_commit(ptr + offset, std::min(ps5_jit_page_size, size - offset), prot);
+			}
+
+			return;
+		}
+#endif
+		utils::memory_commit(ptr, size, prot);
+	}
+
 	// First fallback for non-existing symbols
 	// May be a memory container internally
 	std::function<u64(const std::string&)> m_symbols_cement;
@@ -244,6 +302,14 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 		: m_symbols_cement(std::move(symbols_cement))
 	{
 		auto ptr = reinterpret_cast<u8*>(utils::memory_reserve(c_max_size * 3, true));
+#ifdef RPCS3_PLATFORM_PS5
+		if (!ptr)
+		{
+			// The console's address space for reservations is finite (ps5/memory/vm_ps5.cpp logged how full it is): say what ends
+			// this compile, instead of the commit at address 0 that follows.
+			jit_log.error("LLVM: no address space is left for a block of JIT code (0x%x bytes)", c_max_size * 3);
+		}
+#endif
 		m_code_mems = ptr;
 		// ptr += c_max_size;
 		// m_data_ro_mems = ptr;
@@ -257,12 +323,24 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 
 	~MemoryManager1() override
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// The address space is given back. The other platforms keep it (the #else branch), which costs them nothing in 47 bits; the
+		// console's reservations share 152 GiB (ps5/memory/vm_ps5.h), and every module part of a PPU compile makes a compiler of its own
+		// (ppu_initialize's "jit2"): 768 MiB each, several hundred for one game, which filled the arenas at file 72 of 75 of GTA IV's first
+		// compile. What the dump of jit_announce keeps apart by address (a debugging aid, off here) does not matter on the console.
+		// The release also returns what was committed: the pages are unmapped with the range.
+		if (m_code_mems)
+		{
+			utils::memory_release(m_code_mems, c_max_size * 3);
+		}
+#else
 		// Hack: don't release to prevent reuse of address space, see jit_announce
 		// constexpr auto how_much = [](u64 pos) { return utils::align(pos, pos < c_page_size ? c_page_size / 4 : c_page_size); };
 		// utils::memory_decommit(m_code_mems, how_much(code_ptr));
 		// utils::memory_decommit(m_data_ro_mems, how_much(data_ro_ptr));
 		// utils::memory_decommit(m_data_rw_mems, how_much(data_rw_ptr));
 		utils::memory_decommit(m_code_mems, c_max_size * 3, true);
+#endif
 	}
 
 	llvm::JITSymbol findSymbol(const std::string& name) override
@@ -276,6 +354,9 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 
 		if (!addr)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			log_missing_symbol(name, "");
+#endif
 			addr = make_null_function(name);
 
 			if (!addr)
@@ -329,7 +410,7 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 		{
 			const u64 pagea = utils::align(oldp, page_quarter);
 			const u64 psize = utils::align(std::min(newp, c_page_size) - pagea, page_quarter);
-			utils::memory_commit(reinterpret_cast<u8*>(block) + (pagea % c_max_size), psize, prot);
+			commit_memory(reinterpret_cast<u8*>(block) + (pagea % c_max_size), psize, prot);
 
 			// Advance
 			oldp = pagea + psize;
@@ -340,7 +421,7 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 			// Allocate pages on demand
 			const u64 pagea = utils::align(oldp, c_page_size);
 			const u64 psize = utils::align(newp - pagea, c_page_size);
-			utils::memory_commit(reinterpret_cast<u8*>(block) + (pagea % c_max_size), psize, prot);
+			commit_memory(reinterpret_cast<u8*>(block) + (pagea % c_max_size), psize, prot);
 		}
 
 		return reinterpret_cast<u8*>(block) + (olda % c_max_size);
@@ -403,6 +484,9 @@ struct MemoryManager2 : llvm::RTDyldMemoryManager
 
 		if (!addr)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			log_missing_symbol(name, " (MM2)");
+#endif
 			addr = make_null_function(name);
 
 			if (!addr)
@@ -469,6 +553,23 @@ public:
 
 		ensure(m_compiler);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB11): on a full storage the object's writes return short instead of ending the emulator (Utilities/File.h,
+		// fs::cache_writes); the object is then not kept (its temporary file goes with module_file) and is compiled again at the next start.
+		fs::cache_writes cache_scope;
+		const auto storage_full = [&]()
+		{
+			if (!cache_scope.full())
+			{
+				return false;
+			}
+
+			jit_log.warning("LLVM: the storage is full: the module file %s is not kept, and its module is compiled again at the next start", name);
+			ps5::cachefull::tell("PPU cache", name);
+			return true;
+		};
+#endif
+
 		fs::pending_file module_file;
 
 		if (!module_file.open((name)))
@@ -488,6 +589,13 @@ public:
 
 		if (!zip(obj.getBufferStart(), obj.getBufferSize(), module_file.file))
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (storage_full())
+			{
+				ensure(m_compiler->add_sub_disk_space(max_size)); // (nothing of it is kept)
+				return;
+			}
+#endif
 			jit_log.error("LLVM: Failed to compress module: %s", std::string(_module->getName()));
 			return;
 		}
@@ -496,9 +604,140 @@ public:
 
 		// Restore space that was overestimated
 		ensure(m_compiler->add_sub_disk_space(max_size - module_file.file.size()));
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB9): fs::pending_file writes the object beside its real name ("＄<name>.<number>.tmp"), syncs it and renames it, so
+		// a title closed or killed in the middle of the write leaves only the temporary file (ppu_initialize removes those at the next start).
+		// Before the rename, the temporary file must also read back as the whole object LLVM made: zip() does not check the result of its last
+		// writes, and a cached object that is not whole costs a recompile at the next start (load() below), or at worst a title that ends.
+		if (const std::string why = verify_written(module_file.file, obj); !why.empty())
+		{
+			if (storage_full())
+			{
+				return; // the temporary file goes with module_file
+			}
+
+			jit_log.error("LLVM: the module file %s was not written whole (%s): it is not kept, and its module is compiled again at the next start", name, why);
+			return; // the temporary file goes with module_file
+		}
+
+		if (!module_file.commit())
+		{
+			jit_log.error("LLVM: the module file %s could not be given its name (%s)", name, fs::g_tls_error);
+		}
+#else
 		module_file.commit();
+#endif
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// Why the file `written` does not hold `obj` whole, gzip-compressed ("" when it does).
+	static std::string verify_written(const fs::file& written, llvm::MemoryBufferRef obj)
+	{
+		const u64 size = written.size();
+		std::vector<u8> bytes(size);
+		std::vector<u8> back;
+		std::string why;
+
+		if (written.read_at(0, bytes.data(), size) != size)
+		{
+			return "it cannot be read back";
+		}
+
+		if (!ps5::jit_cache::gunzip_whole(bytes.data(), bytes.size(), back, why))
+		{
+			return why;
+		}
+
+		if (back.size() != obj.getBufferSize() || std::memcmp(back.data(), obj.getBufferStart(), back.size()) != 0)
+		{
+			return "it reads back as other bytes than the object LLVM made";
+		}
+
+		return {};
+	}
+
+	// The CPU of the objects (ELF's e_machine): the console's.
+	static constexpr u16 c_object_machine = ps5::jit_cache::elf_machine_x86_64;
+
+	// RPCS3-PS5 (PS5SX3 TB9): a cached object reaches LLVM only whole (ps5/platform/ps5_jit_cache.h has the story: a cached file that did not
+	// begin with gzip's signature came out of unzip() as a buffer of zeros, LLVM read that as an empty COFF object, check() took it for a good
+	// one, and RuntimeDyld ended the title with "Incompatible object format!" at every start). A file that is not whole is logged and deleted,
+	// and nullptr makes the caller compile its module again: check() puts it in ppu_initialize's workload, getObject() lets MCJIT compile it.
+	// `file_read` gets the name of the file the object came from.
+	static std::unique_ptr<llvm::MemoryBuffer> load(const std::string& path, std::string* file_read = nullptr)
+	{
+		ps5::jit_cache::cached_object cached = ps5::jit_cache::read_cached_object(path, c_object_machine);
+
+		if (!cached.problem.empty())
+		{
+			jit_log.error("LLVM: the cached object %s is damaged (%s): %s, so that its module is compiled again", cached.file, cached.problem,
+				cached.removed ? std::string("it is deleted") : "it could not be deleted (" + cached.remove_error + ")");
+			return nullptr;
+		}
+
+		if (cached.file.empty())
+		{
+			return nullptr; // never compiled
+		}
+
+		if (file_read)
+		{
+			*file_read = cached.file;
+		}
+
+		auto buf = llvm::WritableMemoryBuffer::getNewUninitMemBuffer(cached.bytes.size());
+		std::memcpy(buf->getBufferStart(), cached.bytes.data(), cached.bytes.size());
+		return buf;
+	}
+
+	// RPCS3-PS5 (PS5SX3 TB9): what RuntimeDyld::loadObject() ends the program over with report_fatal_error("Incompatible object format!"):
+	// the first object a RuntimeDyld loads fixes the format (ELF: MCJIT's objects here) and every later one must have it. load() refuses such
+	// files already; this asks LLVM's own reading of the object, so that no difference between the two can reach report_fatal_error(). ""
+	// when the object can be loaded.
+	static std::string incompatibility(const llvm::object::ObjectFile& obj)
+	{
+		if (!obj.isELF())
+		{
+			return "LLVM does not read it as an ELF object";
+		}
+
+		if (obj.getArch() != llvm::Triple(jit_compiler::triple1()).getArch())
+		{
+			return "LLVM reads it as an object for another CPU";
+		}
+
+		return {};
+	}
+
+	// A cached object that LLVM refuses although load() took it: deleted, like a damaged one.
+	static void refuse(const std::string& file, const std::string& why)
+	{
+		std::string error;
+		const bool removed = ps5::jit_cache::remove_file(file, error);
+		jit_log.error("LLVM: the cached object %s cannot be loaded (%s): %s, so that its module is compiled again", file, why,
+			removed ? std::string("it is deleted") : "it could not be deleted (" + error + ")");
+	}
+
+	// An object that load() took, read by LLVM: nullptr (and the file deleted) when LLVM cannot read it or RuntimeDyld would refuse it.
+	static std::unique_ptr<llvm::object::ObjectFile> open_loadable(const llvm::MemoryBuffer& buf, const std::string& file)
+	{
+		auto object_file = llvm::object::ObjectFile::createObjectFile(buf.getMemBufferRef());
+
+		if (!object_file)
+		{
+			refuse(file, "LLVM cannot read it: " + llvm::toString(object_file.takeError()));
+			return nullptr;
+		}
+
+		if (const std::string why = incompatibility(**object_file); !why.empty())
+		{
+			refuse(file, why);
+			return nullptr;
+		}
+
+		return std::move(*object_file);
+	}
+#else
 	static std::unique_ptr<llvm::MemoryBuffer> load(const std::string& path)
 	{
 		if (fs::file cached{path + ".gz", fs::read})
@@ -537,13 +776,22 @@ public:
 
 		return nullptr;
 	}
+#endif
 
 	std::unique_ptr<llvm::MemoryBuffer> getObject(const llvm::Module* _module) override
 	{
 		std::string path = m_path;
 		path.append(_module->getName().data());
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB9): MCJIT loads what this returns without asking (a fatal error when it is not loadable); nullptr makes it
+		// compile the module instead.
+		std::string file;
+
+		if (auto buf = load(path, &file); buf && open_loadable(*buf, file))
+#else
 		if (auto buf = load(path))
+#endif
 		{
 			jit_log.notice("LLVM: Loaded module: %s", _module->getName().data());
 			return buf;
@@ -635,6 +883,10 @@ std::string jit_compiler::triple1()
 {
 #if defined(_WIN32)
 	return llvm::Triple::normalize(llvm::sys::getProcessTriple());
+#elif defined(RPCS3_PLATFORM_PS5)
+	// The console's own triple (x86_64-sie-ps5, the PS5 LLVM's host triple) would ask for the PlayStation
+	// platform's conventions; RPCS3's code is plain x86-64 System V, which the PS5 shares, in ELF objects.
+	return llvm::Triple::normalize("x86_64-unknown-linux-gnu");
 #elif defined(__APPLE__) && defined(ARCH_X64)
 	return llvm::Triple::normalize("x86_64-unknown-linux-gnu");
 #elif (defined(__ANDROID__) || defined(__APPLE__)) && defined(ARCH_ARM64)
@@ -650,6 +902,8 @@ std::string jit_compiler::triple2()
 {
 #if defined(_WIN32) && defined(ARCH_X64)
 	return llvm::Triple::normalize("x86_64-unknown-linux-gnu");
+#elif defined(RPCS3_PLATFORM_PS5)
+	return llvm::Triple::normalize("x86_64-unknown-linux-gnu"); // as triple1()
 #elif defined(_WIN32) && defined(ARCH_ARM64)
 	return llvm::Triple::normalize("aarch64-unknown-linux-gnu");
 #elif defined(__APPLE__) && defined(ARCH_X64)
@@ -904,6 +1158,28 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, std::string& e
 
 bool jit_compiler::add(const std::string& path)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): the object goes to RuntimeDyld only when load() found it whole and LLVM reads it as an object RuntimeDyld
+	// takes; MCJIT::addObjectFile() has no way to refuse one but report_fatal_error(), which ended the title. check() made the same tests
+	// before ppu_initialize chose what to compile, so this refuses only a file that changed since.
+	std::string file;
+	auto cache = ObjectCache::load(path, &file);
+
+	if (!cache)
+	{
+		jit_log.error("ObjectCache: %s cannot be loaded: it is not there, or it was damaged (see above)", path);
+		return false;
+	}
+
+	if (auto object_file = ObjectCache::open_loadable(*cache, file))
+	{
+		m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(object_file), std::move(cache)));
+		jit_log.trace("ObjectCache: Successfully added %s", path);
+		return true;
+	}
+
+	return false;
+#else
 	auto cache = ObjectCache::load(path);
 
 	if (!cache)
@@ -923,10 +1199,23 @@ bool jit_compiler::add(const std::string& path)
 		jit_log.error("ObjectCache: Adding failed: %s", path);
 		return false;
 	}
+#endif
 }
 
 bool jit_compiler::check(const std::string& path)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): a cached object counts only when it is whole and loadable (load() and open_loadable() delete the file
+	// otherwise); false puts the module in ppu_initialize's workload, so it is compiled again as if it had never been cached.
+	std::string file;
+
+	if (auto cache = ObjectCache::load(path, &file))
+	{
+		return ObjectCache::open_loadable(*cache, file) != nullptr;
+	}
+
+	return false;
+#else
 	if (auto cache = ObjectCache::load(path))
 	{
 		if (auto object_file = llvm::object::ObjectFile::createObjectFile(*cache))
@@ -941,6 +1230,7 @@ bool jit_compiler::check(const std::string& path)
 	}
 
 	return false;
+#endif
 }
 
 void jit_compiler::update_global_mapping(const std::string& name, u64 addr)

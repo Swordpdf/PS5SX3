@@ -1,0 +1,8 @@
+# PlayStation Home (NPIA00005). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen
+# for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# PS5SX3 TB19.4 (the owner, 2026-10-31: clubs on for Home only): Home's clubs ("clans") need RPCS3's clans server. RPCS3 only talks to it with
+# Net: Clans Enabled on, and it is off by default (upstream too), so club names and club spaces stayed empty for the testers (#bugs, 2026-10-27
+# to 2026-10-31). With it on, sceNpClans sends the player's RPCN login ticket to clans.rpcs3.net (Emu/NP/clans_client.cpp; upstream's client
+# does not check the server's certificate). The player must be signed in to RPCN. Not yet run on a console with this setting.
+Net:
+  Clans Enabled: true

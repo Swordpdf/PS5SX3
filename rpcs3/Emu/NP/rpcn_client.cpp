@@ -16,6 +16,12 @@
 #include "Emu/system_config.h"
 #include "Emu/RSX/Overlays/overlay_message.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_platform.h"
+#include "ps5/platform/ps5_friends.h"
+#include <ctime>
+#endif
+
 #include "generated/np2_structs.pb.h"
 
 #ifdef _WIN32
@@ -38,6 +44,9 @@
 #include <netdb.h>
 #ifdef __clang__
 #pragma clang diagnostic pop
+#endif
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+#include "ps5/platform/libc/ps5_socket.h"
 #endif
 #endif
 
@@ -164,6 +173,7 @@ void fmt_class_string<rpcn::CommandType>::format(std::string& out, u64 arg)
 			case rpcn::CommandType::UnlockTrophy: return "UnlockTrophy";
 			case rpcn::CommandType::SyncTrophies: return "SyncTrophies";
 			case rpcn::CommandType::DeleteTrophies: return "DeleteTrophies";
+			case rpcn::CommandType::GetTss: return "GetTss";
 			}
 
 			return unknown;
@@ -260,7 +270,7 @@ namespace rpcn
 		rpcn_log.notice("online: %s, pr_com_id: %s, pr_title: %s, pr_status: %s, pr_comment: %s, pr_data: %s", online ? "true" : "false", pr_com_id.data, pr_title, pr_status, pr_comment, fmt::buf_to_hexstring(pr_data.data(), pr_data.size()));
 	}
 
-	constexpr u32 RPCN_PROTOCOL_VERSION = 32;
+	constexpr u32 RPCN_PROTOCOL_VERSION = 34;
 	constexpr usz RPCN_HEADER_SIZE = 15;
 
 	const char* error_to_explanation(rpcn::ErrorType error)
@@ -496,7 +506,12 @@ namespace rpcn
 					}
 				}
 
-				if (authentified && !Emu.IsStopped())
+				// PS5SX3: ping only while the game's p2p_context exists. "!Emu.IsStopped()" is already true at "ready", while the
+				// boot has reset g_fxo to trap bytes and not yet built p2p_context: get_rpcn_msgs() then locked list_p2p_ports_mutex
+				// in that memory and the thread died ("shared_mutex underflow", TB24 C-RPCN-BOOT-P2P). The XMB stays signed in since
+				// TB24, so this thread is alive at every game boot. Not "running only": a savestate's np_handler waits for the ping's
+				// reply (get_addr_sig) during the boot. A stop sets "stopping" long before g_fxo is cleared.
+				if (authentified && !Emu.IsStopped() && rpcn_p2p_context_ready())
 				{
 					// Ping the UDP Signaling Server if we're authentified & ingame
 					const auto now = steady_clock::now();
@@ -609,6 +624,14 @@ namespace rpcn
 					{
 					}
 				}
+				else
+				{
+					// PS5SX3: signed in with no game up (the XMB, or a game booting before p2p_context exists). The loop had no
+					// wait here and spun a core; poll every 100 ms instead (a release of sem_rpcn still wakes it at once).
+					if (!sem_rpcn.try_acquire_for(100ms))
+					{
+					}
+				}
 			}
 		}
 	}
@@ -689,6 +712,14 @@ namespace rpcn
 					std::lock_guard lock(mutex_replies);
 					replies.insert(std::make_pair(static_cast<u32>(packet_id), std::make_pair(command, std::move(data))));
 				}
+#ifdef RPCS3_PLATFORM_PS5
+				else if (command == CommandType::RequestTicket)
+				{
+					// PS5SX3 friends: the launcher's own ticket (ps5_request_ticket, asked for with an internal id): never a game's.
+					std::lock_guard lock(mutex_replies_sync);
+					replies_sync.insert(std::make_pair(packet_id, std::make_pair(command, std::move(data))));
+				}
+#endif
 				else
 				{
 					rpcn_log.error("Tried to forward a reply whose packet_id marks it as internal to RPCN: %s:0x%x", command, packet_id);
@@ -1115,6 +1146,16 @@ namespace rpcn
 #ifdef _WIN32
 			u_long _true = 1;
 			ensure(::ioctlsocket(sockfd, FIONBIO, &_true) == 0);
+#elif defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+			// RPCS3-PS5 (m41): in a title, fcntl(F_SETFL, O_NONBLOCK) (m39) and ioctl(FIONBIO) (m40) on a socket both answer EACCES,
+			// and this ensure() ended LittleBigPlanet at its first RPCN connection both times. ps5_socket.cpp tries Sony's socket
+			// option (SO_NBIO) first; without any way, RPCN is left disconnected and the game goes on. Needs proper testing.
+			if (rpcs3_ps5_set_socket_nonblocking(::narrow<int>(sockfd)) < 0)
+			{
+				rpcn_log.error("connect: the RPCN socket can't be made non-blocking (errno %d)", errno);
+				state = rpcn_state::failure_connect;
+				return false;
+			}
 #else
 			ensure(::fcntl(sockfd, F_SETFL, ::fcntl(sockfd, F_GETFL, 0) | O_NONBLOCK) == 0);
 #endif
@@ -1290,6 +1331,14 @@ namespace rpcn
 
 		rpcn_log.success("You are now logged in RPCN(%s | %s)!", npid, online_name);
 		authentified = true;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 friends: not for the XMB's own sign-in (it stays signed in and signs in again after each game: its Friends column shows it).
+		if (!s_ps5_quiet_login)
+		{
+			ps5::platform::notify(fmt::format("RPCN connected: %s", npid));
+		}
+#endif
 
 		return true;
 	}
@@ -1532,9 +1581,9 @@ namespace rpcn
 		const auto error = static_cast<ErrorType>(reply.get<u8>());
 
 		if (error == ErrorType::NoError)
-			rpcn_log.success("add_friend(\"%s\") succeeded", friend_username);
+			rpcn_log.success("add_friend(\"%s\") succeeded", np::log_name(friend_username));
 		else
-			rpcn_log.error("add_friend(\"%s\") failed with error: %s", friend_username, error);
+			rpcn_log.error("add_friend(\"%s\") failed with error: %s", np::log_name(friend_username), error);
 
 		return error;
 	}
@@ -1561,7 +1610,7 @@ namespace rpcn
 			return false;
 		}
 
-		rpcn_log.success("You have successfully removed \"%s\" from your friendlist", friend_username);
+		rpcn_log.success("You have successfully removed \"%s\" from your friendlist", np::log_name(friend_username));
 		return true;
 	}
 
@@ -2213,6 +2262,43 @@ namespace rpcn
 		return forge_send(CommandType::RequestSignalingInfos, req_id, data);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 friends (ps5/platform/ps5_social.h): a ticket for `service_id` with `cookie` in it, asked for and waited for here (an internal id:
+	// handle_input keeps its reply here, never for a game). nullopt when RPCN refused or did not answer.
+	std::optional<std::vector<u8>> rpcn_client::ps5_request_ticket(std::string_view service_id, const std::vector<u8>& cookie)
+	{
+		std::vector<u8> data;
+		std::copy(service_id.begin(), service_id.end(), std::back_inserter(data));
+		data.push_back(0);
+		const le_t<u32> size = ::size32(cookie);
+		std::copy(reinterpret_cast<const u8*>(&size), reinterpret_cast<const u8*>(&size) + sizeof(le_t<u32>), std::back_inserter(data));
+		std::copy(cookie.begin(), cookie.end(), std::back_inserter(data));
+
+		std::vector<u8> reply_data;
+
+		if (!forge_send_reply(CommandType::RequestTicket, rpcn_request_counter.fetch_add(1), data, reply_data))
+		{
+			return std::nullopt;
+		}
+
+		vec_stream reply(reply_data);
+
+		if (static_cast<ErrorType>(reply.get<u8>()) != ErrorType::NoError)
+		{
+			return std::nullopt;
+		}
+
+		std::vector<u8> ticket = reply.get_rawdata();
+
+		if (reply.is_error() || ticket.empty())
+		{
+			return std::nullopt;
+		}
+
+		return ticket;
+	}
+#endif
+
 	bool rpcn_client::req_ticket(u32 req_id, std::string_view service_id, const std::vector<u8>& cookie)
 	{
 		std::vector<u8> data;
@@ -2634,6 +2720,15 @@ namespace rpcn
 		pb_req.SerializeToString(&serialized);
 
 		return forge_request_with_com_id(serialized, communication_id, CommandType::TusDeleteMultiSlotData, req_id);
+	}
+
+	bool rpcn_client::get_tss(u32 req_id, const SceNpCommunicationId& communication_id, s32 slot_id, u64 timestamp)
+	{
+		std::vector<u8> data(COMMUNICATION_ID_SIZE + sizeof(s32) + sizeof(u64));
+		rpcn_client::write_communication_id(communication_id, data);
+		write_to_ptr<le_t<s32>>(data, COMMUNICATION_ID_SIZE, slot_id);
+		write_to_ptr<le_t<u64>>(data, COMMUNICATION_ID_SIZE + sizeof(s32), timestamp);
+		return forge_send(CommandType::GetTss, req_id, data);
 	}
 
 	bool rpcn_client::send_presence(const SceNpCommunicationId& pr_com_id, const std::string& pr_title, const std::string& pr_status, const std::string& pr_comment, const std::vector<u8>& pr_data)
@@ -3249,6 +3344,37 @@ namespace rpcn
 			return;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 friends (ps5/platform/ps5_friends.h): PS5SX3's own messages end here (kept, shown, or dropped from a player who is no friend);
+		// a game never sees them.
+		{
+			bool from_friend = false;
+			std::string presence_title; // (2026-11-22) the game the sender's presence says, when it is the message's
+			{
+				std::lock_guard lock(mutex_friends);
+
+				if (const auto it = friend_infos.friends.find(sender); it != friend_infos.friends.end())
+				{
+					from_friend = true;
+
+					if (std::memcmp(it->second.pr_com_id.data, communication_id->data, sizeof(communication_id->data)) == 0)
+					{
+						presence_title = it->second.pr_title;
+					}
+				}
+			}
+
+			const std::string& pb_data = pb_mdata->data();
+
+			if (ps5::friends::on_message(g_cfg_rpcn.npid.to_string(), sender, pb_mdata->communicationid(), pb_mdata->subject(), pb_mdata->body(), from_friend,
+				std::time(nullptr), static_cast<u16>(pb_mdata->maintype().value()), static_cast<u16>(pb_mdata->subtype().value()), pb_mdata->msgfeatures(),
+				std::string_view(pb_data.data(), pb_data.size()), presence_title))
+			{
+				return;
+			}
+		}
+#endif
+
 		message_data mdata = {
 			.msgId = message_counter,
 			.mainType = ::narrow<u16>(pb_mdata->maintype().value()),
@@ -3260,8 +3386,13 @@ namespace rpcn
 		mdata.commId = *communication_id;
 		mdata.data.assign(pb_mdata->data().begin(), pb_mdata->data().end());
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5: no sender and no message text in the log (np_helpers.h log_npid).
+		rpcn_log.notice("Received a message from %s: mainType %d, subType %d, %u bytes of data", np::log_name(sender), mdata.mainType, mdata.subType, static_cast<u32>(mdata.data.size()));
+#else
 		rpcn_log.notice("Received message from %s:", sender);
 		mdata.print();
+#endif
 
 		// Save the message and call callbacks
 		{
@@ -3282,6 +3413,31 @@ namespace rpcn
 			}
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// (2026-11-22, PS5SX3 "Join and invite") a message PS5SX3 kept (the invite a game was started with) in the list as if it came now.
+	u64 rpcn_client::add_local_message(std::string sender, message_data mdata)
+	{
+		std::lock_guard lock(mutex_messages);
+		const u64 msg_id = message_counter++;
+		mdata.msgId = msg_id;
+		auto id_and_msg = stx::make_shared<std::pair<std::string, message_data>>(std::make_pair(std::move(sender), std::move(mdata)));
+		messages.emplace(msg_id, id_and_msg);
+		new_messages.push_back(msg_id);
+		active_messages.insert(msg_id);
+
+		const auto& msg = id_and_msg->second;
+		for (const auto& message_cb : message_cbs)
+		{
+			if (msg.mainType == message_cb.type_filter && (message_cb.inc_bootable || !(msg.msgFeatures & SCE_NP_BASIC_MESSAGE_FEATURES_BOOTABLE)))
+			{
+				message_cb.cb_func(message_cb.cb_param, id_and_msg, msg_id);
+			}
+		}
+
+		return msg_id;
+	}
+#endif
 
 	std::optional<shared_ptr<std::pair<std::string, message_data>>> rpcn_client::get_message(u64 id) const
 	{

@@ -255,7 +255,16 @@ std::string vfs::get(std::string_view vpath, std::vector<std::string>* out_dir, 
 					result.erase(result.begin(), result.begin() + (std::distance(it, rend) - 1));
 
 					// Extract mounted subdirectories (TODO)
+#ifdef RPCS3_PLATFORM_PS5
+					// PS5SX3 TB14.1: only for the mount point itself (the path's last part), not for a folder below it that no mount names:
+					// Inversion (BLES01495, BLUS30360) opens "/dev_bdvd/ps3_game/usrdir/common/shaders_2/" (its fallback when SHADERS_2 is not
+					// there), which matches no mount (they are "/dev_bdvd" and "/dev_bdvd/PS3_GAME"): sys_fs_opendir got /dev_bdvd's "PS3_GAME"
+					// as the folder's only entry, the game went into it, got it again, and so on until the path was too long (a fatal
+					// "Invalid arguments" in sys_fs_opendir, every TB14 run of the game). Now that folder is not there (ENOENT).
+					if (out_dir && it == list.rbegin())
+#else
 					if (out_dir)
+#endif
 					{
 						for (auto& pair : dir->dirs)
 						{

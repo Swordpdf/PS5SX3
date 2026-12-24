@@ -3,6 +3,13 @@
 #include "VKGSRender.h"
 #include "VKCommandStream.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h" // TB16: free_direct_bytes, for vmm_determine_memory_load_severity
+
+#include <atomic>
+#include <chrono>
+#endif
+
 namespace vk
 {
 	struct vmm_memory_stats
@@ -198,6 +205,21 @@ namespace vk
 		return vmm_get_application_pool_usage_impl(pool);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	u64 vmm_ps5_total_usage()
+	{
+		reader_lock lock(g_vmm_stats.mutex);
+		u64 result = 0;
+
+		for (const auto& [type_index, size] : g_vmm_stats.memory_usage)
+		{
+			result += size.observe();
+		}
+
+		return result;
+	}
+#endif
+
 	rsx::problem_severity vmm_determine_memory_load_severity()
 	{
 		reader_lock lock(g_vmm_stats.mutex);
@@ -259,6 +281,48 @@ namespace vk
 				rsx_log.warning("Video memory usage is at %d%%. Will attempt to reclaim some resources.", static_cast<int>(vmm_load));
 			}
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB16 (AI-assisted, upstream RPCS3 #19391): the figures above are the driver's 8 GB device-local heap, but the console's
+		// direct memory (12 GB: the PS3's memory, the title heap, the system cache in RAM and the GPU's) runs out first: Resistance: Fall of
+		// Man's render targets reached 7 GB with 11.9 GB of it used, more than the heap's figures can see. The console's free direct memory raises the
+		// severity: moderate under 1536 MB (the surface cache's c_headroom, VKRenderTargets.cpp), severe under 1024 MB, fatal under 512 MB;
+		// only while RPCS3's own Vulkan memory is 1 GB or more, so that memory taken by something else does not make the renderer throw its
+		// caches away. The system cache keeps 2 GB free by default ("System Cache Memory Floor MB"), so a run that is not short sees none of it.
+		{
+			u64 own_bytes = 0;
+			for (const auto& [type_index, size] : g_vmm_stats.memory_usage)
+			{
+				own_bytes += size.observe();
+			}
+
+			if (own_bytes >= (1ull << 30))
+			{
+				const u64 free_bytes = ps5::mem::free_direct_bytes();
+				const rsx::problem_severity direct_severity =
+					free_bytes < (512ull << 20) ? rsx::problem_severity::fatal :
+					free_bytes < (1024ull << 20) ? rsx::problem_severity::severe :
+					free_bytes < (1536ull << 20) ? rsx::problem_severity::moderate :
+					rsx::problem_severity::low;
+
+				if (direct_severity > load_severity)
+				{
+					static std::atomic<u64> s_log_ms{0};
+					const u64 now_ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+
+					if (const u64 last = s_log_ms.load(std::memory_order_relaxed); !last || now_ms - last >= 1000)
+					{
+						s_log_ms.store(now_ms, std::memory_order_relaxed);
+						rsx_log.warning("PS5: %lluM of direct memory free (RPCS3's Vulkan memory %lluM, the driver's heap at %d%%): memory pressure raised to %s",
+							free_bytes / 0x100000, own_bytes / 0x100000, static_cast<int>(vmm_load),
+							direct_severity == rsx::problem_severity::fatal ? "fatal" : direct_severity == rsx::problem_severity::severe ? "severe" : "moderate");
+					}
+
+					load_severity = direct_severity;
+				}
+			}
+		}
+#endif
 
 		return load_severity;
 	}

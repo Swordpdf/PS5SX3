@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# RPCS3-PS5 compiler wrapper (C and, as ps5-clang++, C++).
+#
+# Host clang >= 19 targeting x86_64-sie-ps5 against the PS5 payload SDK. The flags are the ones every PS5 title
+# of the PS5_Vulkan family is built with (PS5_Vulkan/tooling/prospero-clang18, the SDK's prospero-clang++), with
+# two differences: the C++ standard library is the libc++ built for the PS5 by tools/ps5/build-libcxx.sh
+# (RPCS3 needs libc++ >= 19; the SDK ships 18), and exceptions and RTTI are on by default as on other Unix
+# targets, so that RPCS3's own -fno-exceptions and per-file -fexceptions keep their meaning.
+#
+# Environment:
+#   PS5_PAYLOAD_SDK   the payload SDK (ps5-payload-dev v0.42 with Mihawk's platform layer)
+#   PS5_LLVM_DIR      prefix of the host clang/lld
+#   PS5_LIBCXX_DIR    prefix of the PS5 libc++ build; "none" while that libc++ itself is being built
+set -u
+name=${0##*/}
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+
+die() { echo "$name: $*" >&2; exit 2; }
+[[ -n ${PS5_PAYLOAD_SDK:-} && -d $PS5_PAYLOAD_SDK/target/include ]] || die "PS5_PAYLOAD_SDK does not name a payload SDK"
+[[ -n ${PS5_LLVM_DIR:-} && -x $PS5_LLVM_DIR/bin/clang ]] || die "PS5_LLVM_DIR does not name a clang prefix"
+
+cxx=false
+[[ $name == *++ ]] && cxx=true
+
+# The PS5 driver runs "prospero-lld" for links; ours (next to this script) is the host ld.lld.
+export PATH="$here:$PATH"
+
+args=(-target x86_64-sie-ps5 --sysroot="$PS5_PAYLOAD_SDK"
+      -fno-stack-protector -fno-plt -femulated-tls
+      -fdenormal-fp-math=ieee -fvisibility-nodllstorageclass=default)
+
+link=true
+for arg in "$@"; do
+    case $arg in
+        -c|-S|-E|-M|-MM|-fsyntax-only) link=false ;;
+    esac
+done
+
+libs=()
+if $cxx; then
+    libcxx=${PS5_LIBCXX_DIR:-}
+    [[ -n $libcxx ]] || die "PS5_LIBCXX_DIR is not set"
+    args+=(-fexceptions -frtti)
+    if [[ $libcxx != none ]]; then
+        [[ -d $libcxx/include/c++/v1 ]] || die "no libc++ headers in $libcxx"
+        args+=(-nostdinc++ -isystem "$libcxx/include/c++/v1")
+        if $link; then
+            libs+=(-L"$libcxx/lib" -lc++ -lc++abi -lunwind)
+        fi
+    fi
+    exec "$PS5_LLVM_DIR/bin/clang++" "${args[@]}" "$@" "${libs[@]}"
+fi
+exec "$PS5_LLVM_DIR/bin/clang" "${args[@]}" "$@"

@@ -38,6 +38,18 @@ socket_type lv2_socket::get_socket() const
 	return native_socket;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+u16 lv2_socket::get_bound_port() const
+{
+	if (last_bound_addr.sa_family != SYS_NET_AF_INET)
+	{
+		return 0;
+	}
+
+	return reinterpret_cast<const sys_net_sockaddr_in*>(&last_bound_addr)->sin_port;
+}
+#endif
+
 #ifdef _WIN32
 bool lv2_socket::is_connecting() const
 {
@@ -124,6 +136,29 @@ void lv2_socket::handle_events(const pollfd& native_pfd, [[maybe_unused]] bool u
 		events_happening += lv2_socket::poll_t::write;
 	if (native_pfd.revents & POLLERR && events.test_and_reset(lv2_socket::poll_t::error))
 		events_happening += lv2_socket::poll_t::error;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5: an error or a hang-up also ends a wait for writing (a connect() in progress, a send) or reading. Linux reports POLLOUT
+	// together with POLLERR/POLLHUP when a connect fails; when a kernel reports only the error, the waiter was never woken and the
+	// network thread polled the same ready socket in a loop: Test Drive Unlimited 2 1.04 (BLES00884) connects a blocking TCP socket
+	// to 127.0.0.1:23 at startup, and on the console its main thread never came back from connect() while "Network Thread" used a
+	// whole core (endless loading screen, TB16.3). The waiter reads the result itself (SO_ERROR, or the error of its send/recv).
+	if (native_pfd.revents & (POLLERR | POLLHUP | POLLNVAL) && events.test_and_reset(lv2_socket::poll_t::write))
+		events_happening += lv2_socket::poll_t::write;
+	if (native_pfd.revents & (POLLERR | POLLNVAL) && events.test_and_reset(lv2_socket::poll_t::read))
+		events_happening += lv2_socket::poll_t::read;
+
+	if (native_pfd.revents && !events_happening && !queue.empty())
+	{
+		// Name what the console reports when a ready socket wakes nobody (the first few times only)
+		static atomic_t<u32> s_unhandled{0};
+
+		if (const u32 n = ++s_unhandled; n <= 4)
+		{
+			sys_net.warning("PS5: socket %d: poll() reported 0x%x for the events 0x%x and no waiter was woken (%u)", lv2_id, native_pfd.revents, native_pfd.events, n);
+		}
+	}
+#endif
 
 	if (events_happening || (!queue.empty() && (so_rcvtimeo || so_sendtimeo)))
 	{

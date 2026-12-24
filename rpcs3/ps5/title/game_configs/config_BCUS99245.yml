@@ -1,0 +1,14 @@
+# Ratchet & Clank: Into the Nexus (BCUS99245, the US disc). Shipped with the title: the launcher writes these into the game's custom
+# configuration, with the options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB23 (AI-assisted, the R&C chat's bench 2026-11-21): Minimum Scalable Dimension 360, as A Crack in Time (the same engine):
+# at a scale above 100 %, render targets whose larger side is under 360 pixels stay at the game's size. It needs the RSX Fast
+# Paths "aaflat pitchkeep" in ps5-defaults.yml's Title Steps (A Crack in Time's box-explosion dust cloud and smoke). Benched on
+# BCES01908 on the owner's PS5 Pro at 4K; at 100 % it changes nothing.
+# Core: Accurate SPU Reservations false and SPU Block Size Mega: the box smash's second 45 -> 47-49 fps on the Pro (the owner played
+# it with both, 2026-11-21). The first start recompiles the SPU cache and boots about 5 s slower. Reservations off gave Grand Theft
+# Auto IV black flashes; none were seen here.
+Core:
+  Accurate SPU Reservations: false
+  SPU Block Size: Mega
+Video:
+  Minimum Scalable Dimension: 360

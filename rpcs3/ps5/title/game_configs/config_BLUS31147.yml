@@ -1,0 +1,15 @@
+# Batman: Arkham Origins (BLUS31147). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them.
+# PS5SX3 TB22 (2026-11-15, the testers' TB19.8-TB21 reports, every report downloaded): the game's most common problem is a hang with no
+# frame: 31 of its 42 hang reports (H-BUSY), 0-140 minutes in. The game's main thread and its RenderingThread poll with sys_timer_usleep,
+# the SPURS kernels wait for events, rsx::thread waits for commands and the RSX Offloader spins idle: nothing in RPCS3 is stuck, the game
+# waits for something that never comes. Multithreaded RSX was on in 32 of the 42 (the Offloader is that setting's thread), and of all the
+# game's runs with the setting known, 24 of 63 hung with it on (38 %, median 1.5 minutes played) and 7 of 38 with it off (18 %, 5.0
+# minutes). It is not a default for the game (ps5-defaults.yml's Multithreaded RSX Games is empty): testers turn it on themselves,
+# mostly with Settings > Display Settings' On for every game. Batman: Arkham Asylum GOTY (8 of 8 runs with it on hung, 1 of 7 off) and
+# Saints Row 2 (18 of 20 against 3 of 6) look the same; God of War: Ascension hangs less with it on (3 % against 12 %), so it stays a
+# setting of the game's, not of every game. Upstream RPCS3 has no report of it for this game.
+# Off and required ("# required"): it goes over Display Settings' On and over a configuration file of the person's own; the game's own
+# row in Game Settings still wins. Untested on a console: TB22's reports of the game should show fewer H-BUSY hangs.
+Video:
+  Multithreaded RSX: false  # required

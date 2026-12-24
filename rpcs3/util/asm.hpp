@@ -208,11 +208,24 @@ namespace utils
 	}
 #endif
 		
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m62): ps5.yml's PS5 "Busy Wait Scale", in percent (100: the ticks RPCS3 asks for). RPCS3 counts its spin waits in TSC ticks,
+	// which run near the core clock on a desktop; the console's TSC runs at 1596 MHz under a 3.5-3.85 GHz core, so each wait lasts 2.2-2.4
+	// times longer than RPCS3 meant. 44 brings them back. A test mode can change it.
+	inline std::atomic<u32> ps5_busy_wait_scale{100};
+#endif
+
 	inline void busy_wait(u64 cycles = 3000)
 	{
 #ifdef ARCH_ARM64
 		const u64 stop = get_tsc() + ((cycles / 100) * arm_timer_scale);
 #else
+#ifdef RPCS3_PLATFORM_PS5
+		if (const u32 scale = ps5_busy_wait_scale.load(std::memory_order_relaxed); scale != 100) [[unlikely]]
+		{
+			cycles = cycles * scale / 100;
+		}
+#endif
 		const u64 stop = get_tsc() + cycles;
 #endif
 		do pause();
@@ -419,6 +432,14 @@ namespace utils
 	constexpr std::make_unsigned_t<std::common_type_t<T, U>> align(T value, U align)
 	{
 		return static_cast<std::make_unsigned_t<std::common_type_t<T, U>>>((value + (align - 1)) & (T{0} - align));
+	}
+
+	// Align to power of 2 but also promotes already aligned values
+	template <typename T, typename U>
+		requires std::is_unsigned_v<T>
+	constexpr std::make_unsigned_t<std::common_type_t<T, U>> align_forced(T value, U align)
+	{
+		return static_cast<std::make_unsigned_t<std::common_type_t<T, U>>>((value | (align - 1)) + 1);
 	}
 
 	// General purpose aligned division, the result is rounded up not truncated

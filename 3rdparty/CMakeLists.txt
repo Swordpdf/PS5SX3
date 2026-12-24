@@ -51,7 +51,9 @@ else()
 endif()
 
 # libusb
-if(CMAKE_SYSTEM_NAME MATCHES "DragonFly|FreeBSD")
+if(RPCS3_PLATFORM_PS5)
+	# PS5: the submodule with libusb's null backend (3rdparty/libusb/os.cmake)
+elseif(CMAKE_SYSTEM_NAME MATCHES "DragonFly|FreeBSD")
 	pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0 )
 	cmake_dependent_option(USE_SYSTEM_LIBUSB "Use system libusb-1.0 as shared library" ON
 			"LIBUSB_FOUND" OFF)
@@ -60,7 +62,7 @@ else()
 	cmake_dependent_option(USE_SYSTEM_LIBUSB "Use system libusb-1.0 as shared library" OFF
 			"LIBUSB_FOUND" OFF)
 endif()
-if(CMAKE_SYSTEM_NAME MATCHES "DragonFly|FreeBSD")
+if(CMAKE_SYSTEM_NAME MATCHES "DragonFly|FreeBSD" AND NOT RPCS3_PLATFORM_PS5)
 	# Always use system libusb as reference implementation isn't supported
 	add_library(usb-1.0-shared INTERFACE)
 	target_link_libraries(usb-1.0-shared INTERFACE PkgConfig::LIBUSB)
@@ -86,7 +88,12 @@ endif()
 
 
 # hidapi
-add_subdirectory(hidapi)
+if(RPCS3_PLATFORM_PS5)
+	# Only the desktop frontend's HID pad handlers use hidapi; the PS5 reads its controllers through scePad.
+	add_library(3rdparty_hidapi INTERFACE)
+else()
+	add_subdirectory(hidapi)
+endif()
 
 # glslang
 add_subdirectory(glslang EXCLUDE_FROM_ALL)
@@ -97,7 +104,7 @@ add_subdirectory(yaml-cpp)
 
 # OpenGL
 
-if (NOT ANDROID AND NOT APPLE)
+if (NOT ANDROID AND NOT APPLE AND NOT RPCS3_PLATFORM_PS5)
 	find_package(OpenGL REQUIRED OPTIONAL_COMPONENTS EGL)
 
 	add_library(3rdparty_opengl INTERFACE)
@@ -182,25 +189,34 @@ if(USE_VULKAN)
 		endif()
 	endif()
 
-	find_package(Vulkan)
-	if(VULKAN_FOUND)
+	if(RPCS3_PLATFORM_PS5)
+		# No loader on the console: the headers only (buildfiles/cmake/PS5.cmake); the commands RPCS3 calls are
+		# defined by rpcs3/ps5/video, and the driver is linked into the title.
 		add_library(3rdparty_vulkan INTERFACE)
 		target_compile_definitions(3rdparty_vulkan INTERFACE -DHAVE_VULKAN)
-		target_link_libraries(3rdparty_vulkan INTERFACE Vulkan::Vulkan)
-
-		if(UNIX AND NOT APPLE AND NOT ANDROID)
-			find_package(Wayland)
-			if (WAYLAND_FOUND)
-				target_include_directories(3rdparty_vulkan
-					SYSTEM INTERFACE ${WAYLAND_INCLUDE_DIR})
-			endif()
-		endif()
-
+		target_include_directories(3rdparty_vulkan SYSTEM INTERFACE "${PS5_VULKAN_HEADERS_DIR}/include")
 		set(VULKAN_TARGET 3rdparty_vulkan)
 	else()
-		message(WARNING "USE_VULKAN was enabled, but libvulkan was not found. RPCS3 will be compiled without Vulkan support.")
-		if(APPLE)
-			message(FATAL_ERROR "To build without Vulkan support on macOS, please disable USE_VULKAN.")
+		find_package(Vulkan)
+		if(VULKAN_FOUND)
+			add_library(3rdparty_vulkan INTERFACE)
+			target_compile_definitions(3rdparty_vulkan INTERFACE -DHAVE_VULKAN)
+			target_link_libraries(3rdparty_vulkan INTERFACE Vulkan::Vulkan)
+
+			if(UNIX AND NOT APPLE AND NOT ANDROID)
+				find_package(Wayland)
+				if (WAYLAND_FOUND)
+					target_include_directories(3rdparty_vulkan
+						SYSTEM INTERFACE ${WAYLAND_INCLUDE_DIR})
+				endif()
+			endif()
+
+			set(VULKAN_TARGET 3rdparty_vulkan)
+		else()
+			message(WARNING "USE_VULKAN was enabled, but libvulkan was not found. RPCS3 will be compiled without Vulkan support.")
+			if(APPLE)
+				message(FATAL_ERROR "To build without Vulkan support on macOS, please disable USE_VULKAN.")
+			endif()
 		endif()
 	endif()
 endif()
@@ -232,11 +248,15 @@ if(USE_SDL)
 endif()
 
 # OpenAL
-if (NOT ANDROID)
+if (NOT ANDROID AND NOT RPCS3_PLATFORM_PS5)
 	add_subdirectory(OpenAL EXCLUDE_FROM_ALL)
 else()
 	add_library(3rdparty_openal INTERFACE)
 	target_compile_definitions(3rdparty_openal INTERFACE WITHOUT_OPENAL=1)
+	if (RPCS3_PLATFORM_PS5)
+		# No OpenAL library on the PS5: cellMic uses its WITHOUT_OPENAL path and only needs the headers' types.
+		target_include_directories(3rdparty_openal INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/OpenAL/openal-soft/include/AL")
+	endif()
 endif()
 
 # FAudio
@@ -282,7 +302,17 @@ if(NOT ANDROID)
 	add_library(3rdparty_ffmpeg INTERFACE)
 
 	# Select the version of ffmpeg to use, default is builtin
-	if(USE_SYSTEM_FFMPEG)
+	if(RPCS3_PLATFORM_PS5)
+		# PS5: the same FFmpeg release as ffmpeg-core, cross-built by tools/ps5/build-ffmpeg.sh
+		message(STATUS "RPCS3: using ffmpeg from ${PS5_FFMPEG_DIR}")
+		target_include_directories(3rdparty_ffmpeg SYSTEM INTERFACE "${PS5_FFMPEG_DIR}/include")
+		target_link_libraries(3rdparty_ffmpeg INTERFACE
+			"${PS5_FFMPEG_DIR}/lib/libavformat.a"
+			"${PS5_FFMPEG_DIR}/lib/libavcodec.a"
+			"${PS5_FFMPEG_DIR}/lib/libswscale.a"
+			"${PS5_FFMPEG_DIR}/lib/libswresample.a"
+			"${PS5_FFMPEG_DIR}/lib/libavutil.a")
+	elseif(USE_SYSTEM_FFMPEG)
 		message(STATUS "RPCS3: using shared ffmpeg")
 		find_package(FFMPEG REQUIRED)
 
@@ -323,7 +353,7 @@ endif()
 
 # GLEW
 add_library(3rdparty_glew INTERFACE)
-if(NOT MSVC AND NOT ANDROID AND NOT APPLE)
+if(NOT MSVC AND NOT ANDROID AND NOT APPLE AND NOT RPCS3_PLATFORM_PS5)
 	find_package(GLEW REQUIRED)
 	target_link_libraries(3rdparty_glew INTERFACE GLEW::GLEW)
 endif()

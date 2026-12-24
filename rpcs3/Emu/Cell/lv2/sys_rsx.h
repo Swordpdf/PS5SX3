@@ -65,6 +65,15 @@ enum : u64
 	SYS_RSX_IO_MAP_IS_STRICT = 1ull << 60
 };
 
+// Bits of the system mode given to sys_rsx_context_allocate (RsxDriverInfo::systemModeFlags), as far as they are known
+enum : u32
+{
+	// The command buffer is in local memory: the FIFO's get, put and jump targets are local memory offsets. It is what
+	// the firmware's libgcm asks for when it is not given a buffer to map (its initialisation variant with a
+	// zero fifth argument; GTA IV v1.00 calls it) and allocates the context with system mode 0x10.
+	SYS_RSX_SYSTEM_MODE_LOCAL_COMMAND_BUFFER = 0x10,
+};
+
 // Unofficial event names
 enum : u64
 {
@@ -137,3 +146,19 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 error_code sys_rsx_device_map(cpu_thread& cpu, vm::ptr<u64> dev_addr, vm::ptr<u64> a2, u32 dev_id);
 error_code sys_rsx_device_unmap(cpu_thread& cpu, u32 dev_id);
 error_code sys_rsx_attribute(cpu_thread& cpu, u32 packageId, u32 a2, u32 a3, u32 a4, u32 a5);
+
+#ifdef RPCS3_PLATFORM_PS5
+#include <string>
+#include <vector>
+
+// PS5: called by the lv2 event queue when it hands an event to a PPU thread (receiver_id); a USER_CMD event of the RSX carries its
+// parameter, which is written to driverInfo.userCmdParam here, and data3 goes back to 0; an RSX event other than VBLANK carries its number
+// in the trail of the FIFO-empty report in data1, which goes back to 0 (sys_rsx.cpp).
+void sys_rsx_ps5_deliver_event(u32 queue_id, u64& data1, u64 data2, u64& data3, u32 receiver_id);
+
+// PS5: every PPU system call, before it runs (lv2.cpp): the trail's wake-ups and the system calls of the game's interrupt thread.
+void sys_rsx_ps5_note_syscall(ppu_thread& ppu, u64 code);
+
+// PS5: the trail as log lines, for the FIFO-empty report (RSXThread.cpp, rsx::thread::ps5_report_long_empty_fifo).
+std::vector<std::string> sys_rsx_ps5_trail_lines();
+#endif

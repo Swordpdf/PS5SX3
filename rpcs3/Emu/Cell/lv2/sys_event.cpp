@@ -4,11 +4,16 @@
 #include "Emu/IdManager.h"
 #include "Emu/IPC.h"
 #include "Emu/System.h"
+#include "Emu/system_config.h"
 
 #include "Emu/Cell/ErrorCodes.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
+#include "Emu/Cell/timers.hpp"
 #include "sys_process.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "sys_rsx.h"
+#endif
 
 #include "util/asm.hpp"
 
@@ -180,6 +185,17 @@ CellError lv2_event_queue::send(lv2_event event, bool* notified_thread, lv2_even
 		}
 
 		std::tie(ppu.gpr[4], ppu.gpr[5], ppu.gpr[6], ppu.gpr[7]) = event;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// The RSX's USER_CMD parameter, written as the event reaches the interrupt thread, and the FIFO-empty report's trail (sys_rsx.cpp)
+		sys_rsx_ps5_deliver_event(id, ppu.gpr[5], ppu.gpr[6], ppu.gpr[7], ppu.id);
+#endif
+
+		if (const u32 delay = g_cfg.core.ppu_event_wakeup_delay; delay && cpu_thread::get_current<spu_thread>())
+		{
+			// measured about 19us from the SPU mailbox write to the PPU receive return on real hardware
+			ppu.event_wakeup_time = get_system_time() + delay;
+		}
 
 		awake(&ppu);
 
@@ -451,6 +467,16 @@ error_code sys_event_queue_tryreceive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sy
 		auto& dest = events[count++];
 		std::tie(dest.source, dest.data1, dest.data2, dest.data3) = queue->events.front();
 		queue->events.pop_front();
+
+#ifdef RPCS3_PLATFORM_PS5
+		{
+			u64 data1 = dest.data1;
+			u64 data3 = dest.data3;
+			sys_rsx_ps5_deliver_event(queue->id, data1, dest.data2, data3, ppu.id);
+			dest.data1 = data1;
+			dest.data3 = data3;
+		}
+#endif
 	}
 
 	lock.unlock();
@@ -498,6 +524,9 @@ error_code sys_event_queue_receive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sys_e
 
 		std::tie(ppu.gpr[4], ppu.gpr[5], ppu.gpr[6], ppu.gpr[7]) = queue.events.front();
 		queue.events.pop_front();
+#ifdef RPCS3_PLATFORM_PS5
+		sys_rsx_ps5_deliver_event(queue.id, ppu.gpr[5], ppu.gpr[6], ppu.gpr[7], ppu.id);
+#endif
 		return {};
 	});
 
@@ -585,6 +614,14 @@ error_code sys_event_queue_receive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sys_e
 		else
 		{
 			ppu.state.wait(state);
+		}
+	}
+
+	if (const u64 wakeup_time = std::exchange(ppu.event_wakeup_time, 0))
+	{
+		if (const u64 current = get_system_time(); current < wakeup_time)
+		{
+			thread_ctrl::wait_for_accurate(wakeup_time - current);
 		}
 	}
 

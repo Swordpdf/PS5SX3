@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-linejoin:round}
+      .cls-2{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+      .cls-3{fill:#ffffff}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Ingame">
+    <g id="Settings-3" data-name="Settings" data-vc-layer="sublayer">
+      <g id="Gauge" data-vc-layer="sublayer">
+        <path d="M780 616.669 C780 518.207 859.819 438.389 958.28 438.389 C999.449 438.389 1037.358 452.343 1067.536 475.779 M1123.493 549.547 C1131.918 570.265 1136.56 592.925 1136.56 616.669" class="cls-1"/>
+        <path d="M950.68 606.508 L1139.097 481.327" class="cls-2"/>
+        <path d="M966.453 626.437 L1139.097 481.327" class="cls-2"/>
+        <path d="M932.624 616.657 C932.624 602.444 944.146 590.922 958.359 590.922 C972.572 590.922 984.094 602.444 984.094 616.657 C984.094 630.87 972.572 642.392 958.359 642.392 C944.146 642.392 932.624 630.87 932.624 616.657 Z" class="cls-3"/>
+      </g>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

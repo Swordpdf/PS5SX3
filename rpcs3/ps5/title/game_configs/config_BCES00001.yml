@@ -1,0 +1,17 @@
+# Resistance: Fall of Man (BCES00001). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# TB15.2 (a tester, BCUS98107 01.00, 100%, MSAA Auto, Vulkan): in the second mission's tank section the surface cache (render targets,
+# "rtt_mib" in the session CSV) grew from 0.7-2.0 GB to 5.9-7.0 GB within 20-30 s while textures stayed near 150 MB; direct memory
+# reached 11.6-11.9 GB of the 12 GB and RPCS3.log ended in "Surface cache memory usage is 6670M" / "Surface cache will attempt to spill
+# 3568322368 bytes." several times a millisecond, nothing freed, until the process died (no closing line in the session log). Upstream
+# RPCS3 #19391 (this game's surface cache runaway, a regression from the blit engine rework, PR #19013) and #10419 (the same game running
+# out of video memory on Vulkan; kd-11 tied it to Insomniac's engine and advised MSAA off).
+# Not yet run on a console with these settings: if a report shows the runaway again with them, mark them "# required".
+Video:
+  # MSAA multiplies the memory of every render target the game asks to be antialiased (Auto gives them their samples): off, as upstream
+  # advised for this engine.
+  MSAA: Disabled
+  # The native size: each step up multiplies the surfaces again (150% = 2.25 times the memory) and the cache had no room left at 100%.
+  Resolution Scale: 100
+  # Asked for with the two above (TB15.3); its effect on this game is unmeasured on the console.
+  Write Color Buffers: true

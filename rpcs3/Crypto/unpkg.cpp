@@ -15,6 +15,18 @@
 
 #include <filesystem>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_install_writer.h"
+#include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_pkg_version.h"
+#include "ps5/platform/ps5_pkg.h"
+#include "ps5/platform/ps5_pkg_games.h"
+#include "ps5/filesystem/ps5_paths.h"
+
+#include <cctype>
+#include <chrono>
+#endif
+
 LOG_CHANNEL(pkg_log, "PKG");
 
 // Every path in here is UTF-8, and these two conversions never fail: on Windows a byte no sequence accounts for
@@ -720,6 +732,46 @@ bool package_reader::read_param_sfo()
 	return false;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+namespace
+{
+	// RPCS3-PS5 (PS5SX3 TB19.9): a game installed in a folder of dev_hdd0/game named otherwise than `title_id`, whose PARAM.SFO is that title's
+	// and an HG one (ps5_pkg_version.h, other_folder_newer): the first such folder in the directory's order, with its CATEGORY and APP_VER.
+	// Only names of letters and digits (a title ID's kind): the name becomes the patch's install folder.
+	void find_other_folder(const std::string& title_id, ps5::pkg::version_facts& facts)
+	{
+		const std::string games = rpcs3::utils::get_hdd0_dir() + "game/";
+
+		for (const fs::dir_entry& entry : fs::dir(games))
+		{
+			if (!entry.is_directory || entry.name.empty() || entry.name == title_id ||
+				!std::all_of(entry.name.begin(), entry.name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; }))
+			{
+				continue;
+			}
+
+			const std::string path = games + entry.name + "/PARAM.SFO";
+			const fs::file file(path);
+
+			if (!file)
+			{
+				continue;
+			}
+
+			const psf::registry sfo = psf::load_object(file, path);
+
+			if (psf::get_string(sfo, "TITLE_ID", "") == title_id && psf::get_string(sfo, "CATEGORY", "") == "HG")
+			{
+				facts.other_folder = entry.name;
+				facts.other_category = "HG";
+				facts.other_app_ver = std::string(psf::get_string(sfo, "APP_VER", ""));
+				return;
+			}
+		}
+	}
+}
+#endif
+
 package_install_result package_reader::check_target_app_version() const
 {
 	if (!m_is_valid)
@@ -727,6 +779,199 @@ package_install_result package_reader::check_target_app_version() const
 		return {package_install_result::error_type::other};
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): ps5::pkg::decide_version decides (ps5/platform/ps5_pkg_version.h). For an update it answers what the #else branch
+	// answers, and this logs the same lines and returns the same results. A disc's own package at the disc's first start (one Emulator::Load
+	// named in a ps5::pkg::disc_packages) is not refused by the rules for updates: it goes in, or, when what is installed is already as new,
+	// it stays out without an error (skip). Nine discs never started because of those refusals (the header has them).
+	using ps5::pkg::version_rule;
+
+	ps5::pkg::version_facts facts;
+	facts.category = psf::get_string(m_psf, "CATEGORY", "");
+	facts.title_id = psf::get_string(m_psf, "TITLE_ID", "");
+	facts.app_ver = psf::get_string(m_psf, "APP_VER", "");
+	facts.target_app_ver = psf::get_string(m_psf, "TARGET_APP_VER", "");
+	facts.patch = (m_metadata.package_type & pkg_flag::PKG_FLAG_PATCH) != 0u;
+	ps5::pkg::disc_packages::find(m_path, facts);
+
+	// The installed PARAM.SFO is read where the #else branch reads it: for an update (GD) with a title ID and an APP_VER
+	const std::string sfo_path = rpcs3::utils::get_hdd0_dir() + "game/" + facts.title_id + "/PARAM.SFO";
+	fs::error sfo_error{};
+
+	if (facts.category == "GD" && !facts.title_id.empty() && !facts.app_ver.empty())
+	{
+		if (const fs::file installed_sfo_file(sfo_path); installed_sfo_file)
+		{
+			const auto installed_psf = psf::load_object(installed_sfo_file, sfo_path);
+			facts.installed = true;
+			facts.installed_title_id = psf::get_string(installed_psf, "TITLE_ID", "");
+			facts.installed_app_ver = psf::get_string(installed_psf, "APP_VER", "");
+		}
+		else
+		{
+			sfo_error = fs::g_tls_error;
+
+			// PS5SX3 TB19.9: a patch's title may be installed under another name (ps5_pkg_version.h, other_folder_newer)
+			if (facts.patch)
+			{
+				find_other_folder(facts.title_id, facts);
+			}
+		}
+	}
+
+	const ps5::pkg::version_decision decision = ps5::pkg::decide_version(facts);
+
+	if (decision.unversioned_target)
+	{
+		// Let's see if this case exists
+		pkg_log.fatal("Trying to install an unversioned patch with a target app version (%s). Please contact a developer!", facts.target_app_ver);
+	}
+
+	// What a disc's own package is, for the lines below: "the disc's own update 01.84 of BLES01976 (for version 01.83) at <path>"
+	const auto disc_update = [&]()
+	{
+		return fmt::format("the disc's own update %s of %s%s at %s", facts.app_ver, facts.title_id,
+			facts.target_app_ver.empty() ? std::string() : fmt::format(" (for version %s)", facts.target_app_ver), m_path);
+	};
+
+	switch (decision.rule)
+	{
+	case version_rule::installed_not_a_number:
+	{
+		pkg_log.error("Failed to convert the installed app version to double (%s)", facts.installed_app_ver);
+		return {package_install_result::error_type::other};
+	}
+	case version_rule::app_ver_not_a_number:
+	{
+		pkg_log.error("Failed to convert the package's app version to double (%s)", facts.app_ver);
+		return {package_install_result::error_type::other};
+	}
+	case version_rule::target_not_a_number:
+	{
+		pkg_log.error("Failed to convert the package's target app version to double (%s)", facts.target_app_ver);
+		return {package_install_result::error_type::other};
+	}
+	case version_rule::needs_installed:
+	{
+		// We are unable to compare anything with the target app version
+		pkg_log.error("A target app version is required (%s), but no PARAM.SFO was found for %s. (path='%s', error=%s)", facts.target_app_ver, facts.title_id, sfo_path, sfo_error);
+		return {
+			.error = package_install_result::error_type::app_version,
+			.version = {
+				.app_ver = facts.app_ver,
+				.expected = facts.target_app_ver
+			}
+		};
+	}
+	case version_rule::older:
+	{
+		pkg_log.error("The new app version (%s) is smaller than the installed app version (%s)", facts.app_ver, facts.installed_app_ver);
+		return {
+			.error = package_install_result::error_type::app_version,
+			.version = {
+				.app_ver = facts.app_ver,
+				.installed = facts.installed_app_ver
+			}
+		};
+	}
+	case version_rule::target_not_installed:
+	{
+		pkg_log.error("The installed app version (%s) does not match the target app version (%s)", facts.installed_app_ver, facts.target_app_ver);
+		return {
+			.error = package_install_result::error_type::app_version,
+			.version = {
+				.app_ver = facts.app_ver,
+				.expected = facts.target_app_ver,
+				.installed = facts.installed_app_ver
+			}
+		};
+	}
+	case version_rule::disc_target_is_disc:
+	{
+		pkg_log.notice("Installing %s: nothing of the game is installed, and the disc is version %s", disc_update(), facts.disc_app_ver);
+		return {package_install_result::error_type::no_error};
+	}
+	case version_rule::disc_made_for_disc:
+	{
+		// Minecraft (BLES01976): its PS3_EXTRA update 1.84 is made for 1.83, and the disc is 01.00
+		const std::string line = fmt::format("Installing %s: nothing of the game is installed and the disc is version %s, but the update is "
+			"the disc's own: it goes onto the disc's game", disc_update(), facts.disc_app_ver.empty() ? "unknown" : facts.disc_app_ver);
+		pkg_log.warning("%s", line);
+		ps5::log::info("PKG", "%s", line.c_str());
+		return {package_install_result::error_type::no_error};
+	}
+	case version_rule::disc_newer:
+	{
+		const std::string line = fmt::format("Installing %s over the installed version %s, which is older: the disc's own update goes onto the "
+			"disc's game whatever version came between", disc_update(), facts.installed_app_ver);
+		pkg_log.warning("%s", line);
+		ps5::log::info("PKG", "%s", line.c_str());
+		return {package_install_result::error_type::no_error};
+	}
+	case version_rule::disc_older:
+	case version_rule::disc_not_newer:
+	{
+		// Gran Turismo 5 with 2.17 installed and the disc's 1.04: installing it would take the game back to 1.04
+		const std::string line = fmt::format("Leaving out %s: version %s is installed, which is as new or newer and stays", disc_update(),
+			facts.installed_app_ver);
+		pkg_log.warning("%s", line);
+		ps5::log::warning("PKG", "%s", line.c_str());
+
+		package_install_result result{package_install_result::error_type::no_error};
+		result.skip = true;
+		return result;
+	}
+	case version_rule::disc_other_title:
+	{
+		const std::string line = fmt::format("Leaving out %s: it is not the disc's title (%s), and nothing of %s is installed for it to go onto",
+			disc_update(), facts.disc_title_id.empty() ? "unknown" : facts.disc_title_id, facts.title_id);
+		pkg_log.warning("%s", line);
+		ps5::log::warning("PKG", "%s", line.c_str());
+
+		package_install_result result{package_install_result::error_type::no_error};
+		result.skip = true;
+		return result;
+	}
+	case version_rule::other_folder_newer:
+	{
+		// God of War: Ascension's [GO] set: the update 01.12 of BCES01741 (made for 01.11) into NPEA01741, where its game is at 01.00
+		const std::string line = fmt::format("Installing the update %s of %s into dev_hdd0/game/%s/: its game is installed there (version %s), "
+			"not in a folder of its own%s", facts.app_ver, facts.title_id, decision.folder, facts.other_app_ver,
+			facts.target_app_ver.empty() ? std::string() : fmt::format("; the update names %s as the version it is for, and goes onto %s",
+				facts.target_app_ver, facts.other_app_ver));
+		pkg_log.warning("%s", line);
+		ps5::log::info("PKG", "%s", line.c_str());
+
+		package_install_result result{package_install_result::error_type::no_error};
+		result.folder = decision.folder;
+		return result;
+	}
+	case version_rule::other_folder_not_newer:
+	{
+		const std::string line = fmt::format("Leaving out the update %s of %s: its game, installed in dev_hdd0/game/%s/, is version %s, which is "
+			"as new or newer", facts.app_ver, facts.title_id, facts.other_folder, facts.other_app_ver);
+		pkg_log.notice("%s", line);
+		ps5::log::info("PKG", "%s", line.c_str());
+
+		// The folder goes with the skip too, for the marker (the package's own folder is never made: its marker would say "gone")
+		package_install_result result{package_install_result::error_type::no_error};
+		result.skip = true;
+		result.folder = facts.other_folder;
+		return result;
+	}
+	case version_rule::not_an_update:
+	case version_rule::no_title_id:
+	case version_rule::unversioned:
+	case version_rule::nothing_to_compare:
+	case version_rule::installed_other:
+	case version_rule::dlc:
+	case version_rule::not_older:
+	case version_rule::target_is_installed:
+		break;
+	}
+
+	return {package_install_result::error_type::no_error};
+#else
 	const auto category       = psf::get_string(m_psf, "CATEGORY", "");
 	const auto title_id       = psf::get_string(m_psf, "TITLE_ID", "");
 	const auto app_ver        = psf::get_string(m_psf, "APP_VER", "");
@@ -856,7 +1101,79 @@ package_install_result package_reader::check_target_app_version() const
 			.installed = std::string(installed_app_ver)
 		}
 	};
+#endif
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (PS5SX3 TB24): whether this package is a "[GO]" one (ps5/platform/ps5_pkg_games.h), and whether every file of it is in its
+// games/<ID>/ already with its size (set_install_path, extract_data)
+void package_reader::find_games_folder()
+{
+	m_games_id.clear();
+	m_games_complete = false;
+
+	std::vector<PKGEntry> entries;
+
+	if (!read_entries(entries))
+	{
+		return;
+	}
+
+	std::vector<std::string> names;
+	names.reserve(entries.size());
+
+	for (const PKGEntry& entry : entries)
+	{
+		if (entry.name_size > PKG_MAX_FILENAME_SIZE)
+		{
+			return;
+		}
+
+		std::string name_buf(entry.name_size + BUF_PADDING, '\0');
+		const bool is_psp = (entry.type & PKG_FILE_ENTRY_PSP) != 0u;
+
+		if (decrypt(entry.name_offset, entry.name_size, is_psp ? PKG_AES_KEY2 : m_dec_key.data(), std::span<u8>{reinterpret_cast<u8*>(name_buf.data()), name_buf.size()}) < entry.name_size)
+		{
+			return;
+		}
+
+		names.emplace_back(fmt::trim_back_sv(name_buf, "\0"sv));
+	}
+
+	const std::optional<std::string> id = ps5::pkg::games_folder::title_of(names);
+
+	if (!id)
+	{
+		return;
+	}
+
+	m_games_id = *id;
+
+	const std::string dir = ps5::paths::games_dir() + m_games_id + '/';
+	bool complete = fs::is_dir(dir);
+
+	for (usz i = 0; complete && i < entries.size(); i++)
+	{
+		const u8 type = entries[i].type & 0xff;
+
+		if (type == PKG_FILE_ENTRY_FOLDER || type == 0x12)
+		{
+			continue;
+		}
+
+		const std::optional<std::string> rel = ps5::pkg::games_folder::mapped(names[i], m_games_id);
+		fs::stat_t st{};
+
+		if (!rel || rel->empty() || leaves_directory(*rel) || !fs::get_stat(dir + vfs::escape(*rel), st) || st.is_directory ||
+			st.size != entries[i].file_size)
+		{
+			complete = false;
+		}
+	}
+
+	m_games_complete = complete;
+}
+#endif
 
 bool package_reader::set_install_path()
 {
@@ -866,6 +1183,25 @@ bool package_reader::set_install_path()
 	}
 
 	m_install_path.clear();
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB24): a "[GO]" package (ps5/platform/ps5_pkg_games.h: a theme-installer package whose entries are a disc folder in
+	// dev_hdd0/GAMES/<ID>/, as Need for Speed Carbon's three parts) goes into PS5SX3's own games/<ID>/, where the shelf finds game folders
+	if (m_metadata.content_type == PKG_CONTENT_TYPE_THEME)
+	{
+		find_games_folder();
+	}
+
+	if (!m_games_id.empty())
+	{
+		const std::string games = ps5::paths::games_dir() + m_games_id + '/';
+		m_was_null = !fs::is_dir(games) || (!m_own_partial.empty() && games == m_own_partial);
+		m_install_path = games;
+		pkg_log.notice("A disc folder for dev_hdd0/GAMES/%s (a \"[GO]\" package): it goes into %s%s", m_games_id, games,
+			m_games_complete ? " (every file of it is there already: nothing is written)" : "");
+		return true;
+	}
+#endif
 
 	// Get full path
 	std::string dir = rpcs3::utils::get_hdd0_dir();
@@ -914,9 +1250,75 @@ bool package_reader::set_install_path()
 	// If false, an existing directory is being overwritten: cannot cancel the operation
 	m_was_null = !fs::is_dir(dir);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB13): the folder an earlier install of this package left (it did not end) is this one's own (take_folder_as_new)
+	if (!m_was_null && !m_own_partial.empty() && dir == m_own_partial)
+	{
+		pkg_log.notice("The installation directory %s is what an earlier installation of this package left: taken as new", dir);
+		m_was_null = true;
+	}
+#endif
+
 	m_install_path = dir;
 	return true;
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (PS5SX3 TB15.3): what fill_data would create, without creating it (see unpkg.h).
+bool package_reader::list_install_paths(std::vector<std::string>& files, std::vector<std::string>& dirs)
+{
+	files.clear();
+	dirs.clear();
+
+	if (!m_is_valid)
+	{
+		return false;
+	}
+
+	std::vector<PKGEntry> entries;
+
+	if (!read_entries(entries))
+	{
+		return false;
+	}
+
+	for (const auto& entry : entries)
+	{
+		if (entry.name_size > PKG_MAX_FILENAME_SIZE)
+		{
+			return false;
+		}
+
+		std::string name_buf(entry.name_size + BUF_PADDING, '\0');
+		const bool is_psp = (entry.type & PKG_FILE_ENTRY_PSP) != 0u;
+
+		if (decrypt(entry.name_offset, entry.name_size, is_psp ? PKG_AES_KEY2 : m_dec_key.data(), std::span<u8>{reinterpret_cast<u8*>(name_buf.data()), name_buf.size()}) < entry.name_size)
+		{
+			return false;
+		}
+
+		const std::string_view name = fmt::trim_back_sv(name_buf, "\0"sv);
+
+		if (name.empty() || leaves_directory(name))
+		{
+			return false;
+		}
+
+		const u8 entry_type = entry.type & 0xff;
+		const bool is_folder = entry_type == PKG_FILE_ENTRY_FOLDER || entry_type == 0x12;
+		std::string path = vfs::escape(name);
+
+		while (path.ends_with('/'))
+		{
+			path.pop_back();
+		}
+
+		(is_folder ? dirs : files).push_back(std::move(path));
+	}
+
+	return true;
+}
+#endif
 
 bool package_reader::fill_data(std::map<std::string, install_entry*>& all_install_entries)
 {
@@ -925,7 +1327,14 @@ bool package_reader::fill_data(std::map<std::string, install_entry*>& all_instal
 		return false;
 	}
 
-	if (!fs::create_path(m_install_path))
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): the folders are made by the install's writer too (the title's own: fs::create_path)
+	const auto make_dir = [this](const std::string& dir) { return m_writer ? m_writer->make_dir(dir) : fs::create_path(dir); };
+#else
+	const auto make_dir = [](const std::string& dir) { return fs::create_path(dir); };
+#endif
+
+	if (!make_dir(m_install_path))
 	{
 		pkg_log.error("Could not create the installation directory %s (error=%s)", m_install_path, fs::g_tls_error);
 		return false;
@@ -1008,12 +1417,42 @@ bool package_reader::fill_data(std::map<std::string, install_entry*>& all_instal
 
 		std::string_view name = fmt::trim_back_sv(name_buf, "\0"sv);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB24): a "[GO]" package's entries are named in its games/<ID>/ (set_install_path); the folders above it are left
+		// out. Every other entry (none in such a package) stays as it is, and is refused as before.
+		std::string games_name;
+
+		if (!m_games_id.empty())
+		{
+			if (const std::optional<std::string> rel = ps5::pkg::games_folder::mapped(name, m_games_id))
+			{
+				if (rel->empty())
+				{
+					continue;
+				}
+
+				games_name = *rel;
+				name = games_name;
+			}
+		}
+#endif
+
 		if (leaves_directory(name))
 		{
 			num_failures++;
 			pkg_log.error("PKG entry path escapes installation directory: '%s'", name);
 			break;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB19.9): into its game's folder (into_game_folder), the patch's own PARAM.SFO (an update's, CATEGORY GD) stays out:
+		// the game keeps its own HG one, the one the shelf shows, and extract_data puts the patch's APP_VER into it
+		if (!m_into_game.empty() && name == "PARAM.SFO")
+		{
+			pkg_log.notice("PARAM.SFO: the game's own in %s is kept (the update's APP_VER goes into it)", m_install_path);
+			continue;
+		}
+#endif
 
 		std::string path = m_install_path + vfs::escape(name);
 
@@ -1073,7 +1512,7 @@ bool package_reader::fill_data(std::map<std::string, install_entry*>& all_instal
 			{
 				pkg_log.warning("Reused existing directory %s", path);
 			}
-			else if (fs::create_path(path))
+			else if (make_dir(path))
 			{
 				pkg_log.notice("Created directory %s", path);
 			}
@@ -1203,7 +1642,14 @@ void package_reader::extract_worker()
 				pkg_log.warning("NPDRM EDAT!");
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (PS5SX3 TB9): with the install's writer (m_writer), the file is made and written by it, and `out` stays closed
+			fs::file out = m_writer ? fs::file{} : fs::file{ path, did_overwrite ? fs::rewrite : fs::write_new };
+
+			if (m_writer || out)
+#else
 			if (fs::file out{ path, did_overwrite ? fs::rewrite : fs::write_new })
+#endif
 			{
 				bool extract_success = true;
 
@@ -1282,8 +1728,16 @@ void package_reader::extract_worker()
 
 				read_cache.clear();
 
+#ifdef RPCS3_PLATFORM_PS5
+				// The writer's piece being filled, and its room (decrypt() works in 16-byte blocks: it writes a little past the data). With the
+				// writer, the 16 MB buffer below is not needed.
+				const u8* piece_data = nullptr;
+				usz piece_room = 0;
+				std::vector<u8> buffer(m_writer ? 0 : std::min<usz>(entry.file_size, 1u << 24) + BUF_PADDING);
+#else
 				// 16MB buffer
 				std::vector<u8> buffer(std::min<usz>(entry.file_size, 1u << 24) + BUF_PADDING);
+#endif
 
 				auto reader = std::make_unique<pkg_file_reader>([&, cache_off = u64{umax}](usz pos, void* ptr, usz size) mutable -> u64
 				{
@@ -1292,6 +1746,12 @@ void package_reader::extract_worker()
 						return 0;
 					}
 
+#ifdef RPCS3_PLATFORM_PS5
+					// A read into the writer's piece is decrypted into it at once (not through the cache), within the piece's room
+					const bool into_piece = piece_data && ptr == piece_data;
+#else
+					constexpr bool into_piece = false;
+#endif
 					const usz original_size = size;
 					size = std::min<u64>(entry.file_size - pos, size);
 
@@ -1320,7 +1780,7 @@ void package_reader::extract_worker()
 					}
 
 					// Try to cache for later
-					if (size <= BUF_SIZE && !size_cache_end && !read_size)
+					if (size <= BUF_SIZE && !size_cache_end && !read_size && !into_piece)
 					{
 						const u64 block_size = std::min<u64>({BUF_SIZE, std::max<u64>(size * 5 / 3, 65536), entry.file_size - pos});
 
@@ -1352,6 +1812,13 @@ void package_reader::extract_worker()
 							available_buffer_size = buffer.size() - read_size;
 							ensure(buffer.size() == original_size + BUF_PADDING);
 						}
+#ifdef RPCS3_PLATFORM_PS5
+						else if (into_piece)
+						{
+							// The block and its padding only: decrypt() clears whatever its span holds past the data it read
+							available_buffer_size = std::min<u64>(piece_room - read_size, block_size + BUF_PADDING);
+						}
+#endif
 
 						ensure(available_buffer_size >= block_size);
 
@@ -1390,14 +1857,77 @@ void package_reader::extract_worker()
 					break;
 				}
 
-				while (usz read_size = final_data.read(buffer.data(), buffer.size() - BUF_PADDING))
+#ifdef RPCS3_PLATFORM_PS5
+				if (m_writer)
 				{
-					out.write(buffer.data(), read_size);
-					m_written_bytes += read_size;
-				}
+					// RPCS3-PS5 (PS5SX3 TB9): the pieces go to the writer, which writes each one while this thread reads and decrypts the next; the
+					// writer counts what is written (m_written_bytes). A stop cuts the file short when the package's folder is removed anyway.
+					const u32 out_file = m_writer->create(path, entry.file_size, did_overwrite);
 
-				final_data.close();
-				out.close();
+					if (!out_file && m_aborted && m_was_null)
+					{
+						m_cut_short = true; // the writer was stopped by another thread's cut: the folder goes anyway
+					}
+
+					extract_success = out_file != 0 || m_cut_short;
+
+					for (u64 offset = 0; out_file;)
+					{
+						if (m_writer->failed())
+						{
+							extract_success = false;
+							break;
+						}
+
+						if (m_aborted && m_was_null)
+						{
+							// What waits to be written is dropped at once (the other threads' pieces too): the folder is removed
+							m_cut_short = true;
+							m_writer->abort();
+							break;
+						}
+
+						ps5::install::piece piece = m_writer->take();
+						piece_data = piece.data;
+						piece_room = piece.capacity;
+						const usz read_size = final_data.read(piece.data, m_writer->piece_size());
+						piece_data = nullptr;
+
+						if (!read_size)
+						{
+							m_writer->release(std::move(piece));
+							break;
+						}
+
+						piece.size = read_size;
+						m_writer->write(out_file, offset, std::move(piece));
+						offset += read_size;
+					}
+
+					final_data.close();
+
+					if (out_file)
+					{
+						m_writer->close(out_file);
+					}
+
+					if (!extract_success)
+					{
+						pkg_log.error("Failed to write file %s (%s)", path, m_writer->error());
+					}
+				}
+				else
+#endif
+				{
+					while (usz read_size = final_data.read(buffer.data(), buffer.size() - BUF_PADDING))
+					{
+						out.write(buffer.data(), read_size);
+						m_written_bytes += read_size;
+					}
+
+					final_data.close();
+					out.close();
+				}
 
 				if (extract_success)
 				{
@@ -1478,7 +2008,59 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 			return version_check;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (version_check.skip)
+		{
+			// RPCS3-PS5 (PS5SX3 TB9): a disc's own package that what is installed is already past (check_target_app_version logged why): nothing
+			// of it is written, and it counts as done, so the boot goes on and the next package goes in. PS5SX3 TB19.9: so does a patch whose
+			// game, installed under another name, is at its version already; its marker names that folder (into_game_folder).
+			reader.m_into_game = version_check.folder;
+			reader.m_result = result::success;
+			reader.m_written_bytes = reader.m_header.data_size;
+			bootable_paths.emplace_back();
+			continue;
+		}
+
+		if (reader.m_games_complete)
+		{
+			// RPCS3-PS5 (PS5SX3 TB24): a "[GO]" package whose every file is in its games/<ID>/ already with its size (an earlier install of it,
+			// or the same game installed another way): nothing is written (12 GB for Need for Speed Carbon), and it counts as done
+			reader.m_result = result::success;
+			reader.m_written_bytes = reader.m_header.data_size;
+			bootable_paths.emplace_back();
+			continue;
+		}
+
+		if (!version_check.folder.empty())
+		{
+			// RPCS3-PS5 (PS5SX3 TB19.9): a patch whose game is installed under another name goes into that game's folder (check_target_app_version)
+			reader.m_install_dir = version_check.folder;
+			reader.m_into_game = version_check.folder;
+
+			if (!reader.set_install_path())
+			{
+				reader.m_result = result::error;
+				return {package_install_result::error_type::other};
+			}
+		}
+#endif
+
 		reader.m_result = result::started;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB9): the package's folders and files go through the install's writer (ps5/filesystem/ps5_install_writer.h): the
+		// files are written on threads of their own while the installer's threads read and decrypt the next pieces, with one sync at the end.
+		const auto writer_start = std::chrono::steady_clock::now();
+		std::unique_ptr<ps5::install::writer> writer = ps5::install::make_writer({
+			.lanes = static_cast<u32>(from_optical_drive ? 1 : std::min<usz>(utils::get_thread_count(), 4)),
+			.expected_bytes = reader.m_header.data_size,
+			.label = reader.m_install_dir,
+			.on_written = [&reader](u64 bytes) { reader.m_written_bytes += bytes; },
+		});
+		reader.m_writer = writer.get();
+		reader.m_cut_short = false;
+		pkg_log.notice("Files written by %s, in pieces of %u MiB", writer->name(), writer->piece_size() >> 20);
+#endif
 
 		// Parse the files to be installed and create all paths.
 		if (!reader.fill_data(all_install_entries))
@@ -1492,7 +2074,13 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 		if (reader.m_num_failures == 0)
 		{
 			// Disc archives don't like multithreaded file reads, so let's just use a single thread here
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5: every thread of the console reading one 3 GB package and writing its 12,000 files at once took Gran Turismo 5's
+			// base-data install from 1% in 5 s down to 1% in 40 s and then to a standstill at 36% (a 4.03 console, 2026-10-11).
+			const usz thread_count = from_optical_drive ? 1 : std::min<usz>(std::min<usz>(utils::get_thread_count(), 4), reader.m_install_entries.size());
+#else
 			const usz thread_count = from_optical_drive ? 1 : std::min<usz>(utils::get_thread_count(), reader.m_install_entries.size());
+#endif
 			const usz num_threads_succeeded = map_workload("PKG Installer "sv, thread_count, [&reader]()
 			{
 				reader.extract_worker();
@@ -1505,10 +2093,38 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// Everything the writer was given is written (or, for a stopped package whose folder is removed below, dropped), then synced once.
+		const bool cut_short = reader.m_cut_short;
+		{
+			const bool removed_anyway = reader.m_aborted && reader.m_was_null && (reader.m_entry_indexer < reader.m_install_entries.size() || cut_short);
+
+			if (removed_anyway)
+			{
+				writer->abort();
+			}
+
+			if (!writer->finish() && !removed_anyway)
+			{
+				pkg_log.error("The package's files were not all written: %s", writer->error());
+				reader.m_num_failures++;
+			}
+
+			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - writer_start).count();
+			const std::string summary = writer->summary();
+			pkg_log.notice("Written: %s, in %.1f s", summary, seconds);
+			ps5::log::info("PKG", "%s: %s, in %.1f s", reader.m_install_dir.c_str(), summary.c_str(), seconds);
+			reader.m_writer = nullptr;
+			writer.reset();
+		}
+#else
+		constexpr bool cut_short = false;
+#endif
+
 		num_failures += reader.m_num_failures;
 
 		// We don't count this package as aborted if all entries were processed.
-		if (reader.m_num_failures || (reader.m_aborted && reader.m_entry_indexer < reader.m_install_entries.size()))
+		if (reader.m_num_failures || (reader.m_aborted && (reader.m_entry_indexer < reader.m_install_entries.size() || cut_short)))
 		{
 			// Clear boot path. We don't want to propagate potentially broken paths to the caller.
 			reader.m_bootable_file_path.clear();
@@ -1519,6 +2135,15 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 			{
 				pkg_log.notice("Removing partial installation ('%s')", reader.m_install_path);
 
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5 (PS5SX3 TB13): moved aside in one rename and deleted from there by a thread that stops when asked
+				// (ps5::pkg::empty_partials): the title's removal of a package's thousands of files, ~1 s each once the console slows its
+				// writes down, held a stopped install for hours.
+				if (ps5::pkg::set_aside_partial(reader.m_install_path))
+				{
+				}
+				else
+#endif
 				if (!fs::remove_all(reader.m_install_path, true))
 				{
 					pkg_log.notice("Failed to remove partial installation ('%s') (error=%s)", reader.m_install_path, fs::g_tls_error);
@@ -1547,6 +2172,44 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 			pkg_log.warning("Missing %d bytes from PKG total files size.", reader.m_header.data_size - reader.m_written_bytes);
 			reader.m_written_bytes = reader.m_header.data_size; // Mark as completed anyway
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (!reader.m_into_game.empty())
+		{
+			// RPCS3-PS5 (PS5SX3 TB19.9): the game's own PARAM.SFO, kept by fill_data, takes the patch's APP_VER (the version the shelf shows and
+			// the patches and the update check go by): God of War: Ascension's NPEA01741 goes from 01.00 to 01.12
+			const std::string sfo_path = reader.m_install_path + "PARAM.SFO";
+			const std::string app_ver(psf::get_string(reader.m_psf, "APP_VER", ""));
+			psf::registry sfo = psf::load_object(sfo_path);
+
+			if (sfo.empty() || app_ver.empty())
+			{
+				pkg_log.error("The game's PARAM.SFO in %s did not take the update's APP_VER '%s' (it did not read)", reader.m_install_path, app_ver);
+			}
+			else
+			{
+				const std::string old(psf::get_string(sfo, "APP_VER", ""));
+
+				if (const auto found = sfo.find("APP_VER"); found != sfo.end())
+				{
+					found->second = app_ver;
+				}
+				else
+				{
+					psf::assign(sfo, "APP_VER", psf::string(8, app_ver));
+				}
+
+				if (fs::write_file(sfo_path, fs::rewrite, psf::save_object(sfo)))
+				{
+					pkg_log.success("The game's PARAM.SFO in %s: APP_VER %s -> %s", reader.m_install_path, old, app_ver);
+				}
+				else
+				{
+					pkg_log.error("The game's PARAM.SFO in %s could not be written (error=%s)", reader.m_install_path, fs::g_tls_error);
+				}
+			}
+		}
+#endif
 
 		// May be empty
 		bootable_paths.emplace_back(std::move(reader.m_bootable_file_path));

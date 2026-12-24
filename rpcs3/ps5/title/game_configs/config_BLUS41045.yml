@@ -1,0 +1,17 @@
+# Dark Souls II (BLUS41045). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# The game's water shader blends its reflections from the colour buffer it is drawing into. Without strict rendering RPCS3 lets the
+# shader sample that surface while it is bound (a framebuffer feedback loop; on the console VK_EXT_attachment_feedback_loop_layout),
+# and a pixel that reads its neighbours while the same draw writes them gets undefined values: specks and broken lines on the water.
+# Upstream RPCS3 #14710 (2023, this game: artifacts all over, "more visible" on water): a developer took the water shader apart and
+# closed it as fixed by enabling strict rendering mode, with which the texture cache gives the shader a copy of the surface instead
+# (texture_cache_helpers.h, force_strict_fbo_sampling). The RPCS3 wiki's page (February 2026) recommends no settings and the config
+# database has no entry for any Dark Souls II ID (game_configs_wiki), so nothing turned it on for the game before.
+# PS5SX3 TB12.1 to TB16.2 (one console, BLUS41045, versions 01.00 and 01.10, every setting at RPCS3's default: strict rendering off,
+# no colour or depth buffer reads or writes, 100% resolution scale): the water drawn wrongly on every run, and "static" over dark
+# scenes in Things Betwixt, likely the same hazard in another effect. Not yet run with it on a console: keep it if the water is right.
+# The cost: a copy of the surface for each draw that samples it, and strict rendering's other checks (reservation locks on SPU writes
+# to RSX-mapped memory, ZCULL query scopes). The game ran at 58-59 fps with the RSX thread at half a core. Game Settings > Strict
+# rendering mode: Off turns it off for the game.
+Video:
+  Strict Rendering Mode: true

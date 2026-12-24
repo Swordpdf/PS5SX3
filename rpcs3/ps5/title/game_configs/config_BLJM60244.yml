@@ -1,0 +1,26 @@
+# Blur (BLJM60244; BLES00759, BLUS30295, demo NPEB90250 and demo NPUB90428 get the same file). Shipped with the title: the launcher writes
+# these into the game's custom configuration, with the options chosen for the game over them (a configuration file the person wrote
+# themselves replaces all of it). None of it is required.
+# PS5SX3 TB19.2: Read Color Buffers and Handle RSX Memory Tiling are off again (TB18 to TB19.1 turned them on; in TB19 testers reported
+# heavy flashing, bad enough to worry about photosensitivity). In 473 of 485 Blur boots of the reports the game binds tiled regions in
+# main memory (sys_rsx package 0x300) that its SPUs read and write: 32-bit surfaces of 1280x720 and 640x360 (its post-processing). With
+# Handle RSX Memory Tiling RPCS3 lays them out tiled, but with the wrong bank (the tile's compression base, 1 or 3 here, instead of the
+# tile word's 0: Emu/Cell/lv2/sys_rsx.cpp, upstream PR #19785, open: "tile-sized seams, misplaced blocks"), and a shader that reads the
+# SPU's output reads it as linear data ("intermittent bands", the same PR, not in RPCS3 yet); with Read Color Buffers every such surface is
+# read back into the GPU's copy, at a resolution scale above 100% through a bilinear downscale that corrupts float data (the PR's fix 3;
+# most Blur sessions run at 200-300%). Upstream: on Blur with Write + Read Color Buffers + tiling "the headlights show bright flicker"
+# (RPCS3 #6356, #14927). TB18 turned both on for the white lobby after a race (TB17.4, upstream #14927: an RSX developer named the three
+# settings in 2026-09); in the reports 72 of the 76 Blur sessions of TB18-TB19.1 ran with both (the other four with a file of the
+# player's own), 0 of the 79 of TB16-TB17.4. Off, the game is as TB3-TB17.4 ran it (Write Color Buffers and SPU XFloat Accuracy Accurate from the
+# wiki layer): the lobby after a race is washed out white again (the SPU's lighting result never reaches the GPU), but nothing flashes
+# from these surfaces. Turn them on again only with upstream's tile bank and shader-read detiling fixes in the tree.
+# Kept from the wiki layer: Write Color Buffers (the game hangs at a black screen without it) and SPU XFloat Accuracy Accurate (the wiki:
+# the sound cuts out and the game crashes in its audio without it). Frame generation: Auto leaves it off for Blur (ps5-defaults.yml).
+# BLJM60244 has no entry in RPCS3's config database (no wiki layer), so this file also holds the two settings the layer gives the other
+# serials.
+Video:
+  Write Color Buffers: true
+  Read Color Buffers: false
+  Handle RSX Memory Tiling: false
+Core:
+  SPU XFloat Accuracy: Accurate

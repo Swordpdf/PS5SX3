@@ -54,6 +54,11 @@ namespace vk
 		// For gpu_label
 		std::unique_ptr<gpu_label> m_label{};
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5: the host-sync label's slot in the shared host label pool (sync.cpp), umax when the event has none.
+		u32 m_host_label_slot = umax;
+#endif
+
 		void resolve_dependencies(const command_buffer& cmd, const VkDependencyInfoKHR& dependency);
 
 	public:
@@ -117,6 +122,7 @@ namespace vk
 
 	public:
 		gpu_label(gpu_label_pool& pool);
+		gpu_label(VkBuffer buffer, u64 offset, volatile u32* ptr);
 		virtual ~gpu_label();
 
 		void signal(const vk::command_buffer& cmd, const VkDependencyInfoKHR& dependency);

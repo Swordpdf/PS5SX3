@@ -7,8 +7,70 @@
 
 #include "Emu/RSX/Common/tiled_dma_copy.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h"
+#include "ps5/logging/ps5_log.h" // 2026-11-21 "rtcap"
+
+#include <algorithm>
+#include <chrono>
+#endif
+
 namespace vk
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB16 (AI-assisted): the surface cache's budget on the PS5 (upstream RPCS3 #19391, the blit-engine rework of #19013, leaves
+	// Resistance: Fall of Man's render targets growing from 1-2 GB to 6-7 GB in half a minute).
+	//
+	// Upstream sizes the surface cache by the device-local heap (RADV-PS5 says 8192 MB: 40% of it, 3276 MB) and, over that, spills the
+	// least recently used targets into host-visible buffers. On the PS5 both heaps are the same direct memory (12 GB for the PS3's memory,
+	// the title heap, the pipelines, the system cache in RAM and the GPU together), and a spill makes its host-visible copy before the
+	// image goes: it needs more memory, not less. The spilled targets came back on their next use and the draw asked again: a loop of
+	// "Surface cache will attempt to spill ..." several times a millisecond until the console ended the game (no fatal line), or
+	// VK_ERROR_OUT_OF_DEVICE_MEMORY.
+	//
+	// So on the PS5: no spill. Under severe or fatal pressure (on_vram_exhausted) the least recently used targets that are not bound are
+	// dropped (ps5_evict_unused below) down to the quota, which also shrinks when the console's free direct memory goes under c_headroom. A dropped
+	// target's contents are lost: a later read of its address takes what the PS3's memory holds (Write Color Buffers keeps that current).
+	namespace ps5_surface_budget
+	{
+		// The free direct memory the surface cache leaves to everything else: under it, the quota is what the targets hold less the
+		// shortfall. VKResourceManager.cpp raises the memory-pressure severity from the same figure (moderate under it, fatal under 512 MB).
+		constexpr u64 c_headroom = 1536ull << 20;
+
+		u64 now_ms()
+		{
+			return static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		}
+
+		// At most a line a second about it (the render thread only).
+		u64 g_log_ms = 0;
+		u64 g_quiet_rounds = 0;
+
+		// The least the quota goes to: what upstream's severity check (vmm_determine_memory_load_severity) calls enough for the basic
+		// resources at this resolution scale, 256 MB at 100%.
+		u64 floor_bytes()
+		{
+			const auto scale = rsx::get_current_renderer()->resolution_scaling_config.scale_factor();
+			return static_cast<u64>(256 * scale * scale) * 0x100000;
+		}
+
+		u64 headroom_quota(u64 base)
+		{
+			const u64 free_bytes = ps5::mem::free_direct_bytes();
+
+			if (free_bytes >= c_headroom)
+			{
+				return base;
+			}
+
+			const u64 shortfall = c_headroom - free_bytes;
+			const u64 usage = vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+			const u64 fits = usage > shortfall ? usage - shortfall : 0;
+			return std::min(base, std::max(fits, floor_bytes()));
+		}
+	}
+#endif
+
 	namespace surface_cache_utils
 	{
 		void dispose(vk::buffer* buf)
@@ -47,8 +109,176 @@ namespace vk
 			quota = std::min<u64>(128, total_device_memory / 2);
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB16: and no more than the console's free direct memory allows (ps5_surface_budget above).
+		return ps5_surface_budget::headroom_quota(quota * 0x100000);
+#else
 		return quota * 0x100000;
+#endif
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB16: what the PS5 does instead of spilling (ps5_surface_budget above). Called from handle_memory_pressure under severe or
+	// fatal pressure, where ps5_evict_allowed says the storage maps are not being walked; disposal waits for the command buffers.
+	bool surface_cache::ps5_evict_unused()
+	{
+		if (!ps5_evict_allowed)
+		{
+			return false;
+		}
+
+		const u64 usage = vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+		const u64 quota = get_surface_cache_memory_quota(get_current_renderer()->get_memory_mapping().device_local_total_bytes);
+
+		// Invalidated targets nothing refers to go at the next trim() anyway: count them as gone.
+		u64 pending = 0;
+		for (const auto& surface : invalidated_resources)
+		{
+			if (surface && surface->memory && !surface->has_refs())
+			{
+				pending += surface->memory->size();
+			}
+		}
+
+		if (usage <= quota + pending)
+		{
+			return false;
+		}
+
+		const u64 needed = usage - pending - quota;
+
+		struct candidate
+		{
+			u64 tag;
+			u32 address;
+			bool depth;
+			u64 bytes;
+			vk::render_target* surface;
+		};
+
+		std::vector<candidate> candidates;
+		candidates.reserve(1024);
+
+		auto gather = [&](auto& list, const utils::address_range32& range, bool depth)
+		{
+			for (auto it = list.begin_range(range); it != list.end(); ++it)
+			{
+				auto& surface = it->second;
+				if (surface->memory && !surface->is_bound && it->first)
+				{
+					candidates.push_back({ surface->last_rw_access_tag, it->first, depth, surface->memory->size(), surface.get() });
+				}
+			}
+		};
+
+		gather(m_render_targets_storage, m_render_targets_memory_range, false);
+		gather(m_depth_stencil_storage, m_depth_stencil_memory_range, true);
+
+		if (!orphaned_surfaces.empty())
+		{
+			// Pieces of a split target that VKGSRender::prepare_rtts has yet to tell the texture cache about (it keeps their pointers): not these.
+			std::erase_if(candidates, [&](const candidate& c)
+			{
+				return std::any_of(orphaned_surfaces.begin(), orphaned_surfaces.end(), [&](const auto& orphan) { return orphan.second == c.surface; });
+			});
+		}
+
+		// The least recently used first, as upstream's spill_unused_memory chooses.
+		std::sort(candidates.begin(), candidates.end(), FN(x.tag < y.tag));
+
+		std::vector<vk::render_target*> evicted;
+		u64 evicted_bytes = 0;
+
+		for (const auto& c : candidates)
+		{
+			if (evicted_bytes >= needed)
+			{
+				break;
+			}
+
+			if (address_is_bound(c.address))
+			{
+				// A bound target of the other kind at the same address: invalidate_surface_address would refuse.
+				continue;
+			}
+
+			invalidate_surface_address(c.address, c.depth);
+			evicted.push_back(c.surface);
+			evicted_bytes += c.bytes;
+		}
+
+		// Free them now rather than a frame later in trim() (which waits for the frame that invalidated them): the resource manager keeps a
+		// disposed object until the command buffers submitted so far and the one being recorded are done. One that another target still reads from (has_refs)
+		// stays in the invalidated pool until that read is done, as upstream's trim() handles it.
+		std::sort(evicted.begin(), evicted.end());
+		u32 freed = 0;
+
+		for (auto& surface : invalidated_resources)
+		{
+			if (surface && !surface->has_refs() && std::binary_search(evicted.begin(), evicted.end(), surface.get()))
+			{
+				vk::get_resource_manager()->dispose(surface);
+				freed++;
+			}
+		}
+
+		invalidated_resources.remove_if([](const auto& rtt) { return !rtt; });
+
+		ps5::rsxfast::stats().rc_targets += evicted.size(); // 2026-11-21 "rtcap" counters (also the drops under memory pressure)
+		ps5::rsxfast::stats().rc_bytes += evicted_bytes;
+
+		if (const u64 now = ps5_surface_budget::now_ms(); !ps5_surface_budget::g_log_ms || now - ps5_surface_budget::g_log_ms >= 1000)
+		{
+			rsx_log.warning("PS5: surface cache %lluM over its budget of %lluM (%lluM to be freed already, %lluM of direct memory free): dropped %u unused render target(s), "
+				"%lluM (%u freed now), instead of spilling them to RAM%s",
+				(usage - quota) / 0x100000, quota / 0x100000, pending / 0x100000, ps5::mem::free_direct_bytes() / 0x100000, evicted.size(), evicted_bytes / 0x100000, freed,
+				ps5_surface_budget::g_quiet_rounds ? fmt::format(" (%llu more such round(s) since the last line)", ps5_surface_budget::g_quiet_rounds).c_str() : "");
+			ps5_surface_budget::g_log_ms = now;
+			ps5_surface_budget::g_quiet_rounds = 0;
+		}
+		else
+		{
+			ps5_surface_budget::g_quiet_rounds++;
+		}
+
+		return !evicted.empty();
+	}
+
+	// 2026-11-21 RSX Fast Paths "rtcap": the budget held at every frame end, not only under severe memory pressure (VKRenderTargets.h).
+	bool surface_cache::ps5_cap_to_budget()
+	{
+		if (!ps5_evict_allowed || !is_overallocated())
+		{
+			return false;
+		}
+
+		ps5::rsxfast::stats().rc_rounds++;
+		const u64 before = vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+		const u64 targets_before = ps5::rsxfast::stats().rc_targets;
+		const bool dropped = ps5_evict_unused();
+
+		// The console log (the kernel log capture sees it), at most a line every 5 s.
+		static u64 s_log_ms = 0;
+		static u64 s_quiet = 0;
+		if (const u64 now = ps5_surface_budget::now_ms(); !s_log_ms || now - s_log_ms >= 5000)
+		{
+			const u64 quota = get_surface_cache_memory_quota(get_current_renderer()->get_memory_mapping().device_local_total_bytes);
+			ps5::log::info("RSX", "rtcap: render targets at %lluM at a frame end, over their budget of %lluM: dropped %llu unused target(s) (%s); "
+				"%lluM of direct memory free%s", static_cast<unsigned long long>(before / 0x100000), static_cast<unsigned long long>(quota / 0x100000),
+				static_cast<unsigned long long>(ps5::rsxfast::stats().rc_targets - targets_before), dropped ? "freed when the GPU is done with them" : "none could go: all bound or in use",
+				static_cast<unsigned long long>(ps5::mem::free_direct_bytes() / 0x100000),
+				s_quiet ? fmt::format(" (%llu more such frame end(s) since the last line)", static_cast<unsigned long long>(s_quiet)).c_str() : "");
+			s_log_ms = now;
+			s_quiet = 0;
+		}
+		else
+		{
+			s_quiet++;
+		}
+
+		return dropped;
+	}
+#endif
 
 	bool surface_cache::can_collapse_surface(const std::unique_ptr<vk::render_target>& surface, rsx::problem_severity severity)
 	{
@@ -134,6 +364,15 @@ namespace vk
 					continue;
 				}
 
+#ifdef RPCS3_PLATFORM_PS5
+				if (surface->has_refs())
+				{
+					// PS5SX3 TB16: no spill on the PS5 (ps5_surface_budget above): its copy would need more of the same memory. Another target
+					// still reads from this one; trim_invalidated_resources (severe and fatal) collapses that read, and trim() frees it after.
+					continue;
+				}
+#endif
+
 				// Only spill anything with references. Other surfaces already marked for removal should be inevitably deleted when it is time to free_invalidated
 				if (surface->has_refs() && (surface->resolve_surface || surface->samples() == 1))
 				{
@@ -169,6 +408,16 @@ namespace vk
 				gc->dispose(data);
 			}
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (severity >= rsx::problem_severity::severe)
+		{
+			// PS5SX3 TB16: instead of the spill, drop the least recently used targets that are not bound, down to the quota; already under
+			// severe pressure (under 1 GB of direct memory free, VKResourceManager.cpp), so that the frame-end check gets there before an
+			// allocation fails. Disposal waits for the command buffers that may still use them (vk::resource_manager).
+			any_released |= ps5_evict_unused();
+		}
+#endif
 
 		return any_released;
 	}
@@ -429,7 +678,23 @@ namespace vk
 
 		if (!is_depth_surface()) [[likely]]
 		{
-			ensure(current_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+			if (current_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) [[unlikely]]
+			{
+				// PS5SX3 TB13: upstream ensures this (and upstream #19652, de57d26e4, covers the texture-barrier path only). TB8-TB11.1 still
+				// stopped here in 16 reports of 12 games (Killzone 2 BCUS98116, Midnight Club: Los Angeles BLUS30442, Modern Warfare 2,
+				// LittleBigPlanet, Saints Row 2, ModNation Racers, Dante's Inferno, ...), 5 to 113 minutes in, RSX "Verification failed" at this line. This
+				// surface is only the destination of the unresolve (its old samples are overwritten from resolve_surface), so the layout
+				// it was left in does not matter: it is moved to COLOR_ATTACHMENT_OPTIMAL with the barrier that layout needs, and the
+				// unresolve goes on. The first few are logged with the layout, for the next reports.
+				static atomic_t<u32> s_logged = 0;
+				if (s_logged++ < 8)
+				{
+					rsx_log.error("[PS5] MSAA unresolve: the surface 0x%x (%ux%u, %u samples) is in layout %d, not COLOR_ATTACHMENT_OPTIMAL: moved to it",
+						base_addr, width(), height(), samples(), static_cast<int>(current_layout));
+				}
+
+				change_layout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+			}
 
 			// This is the dest; finish reading before writing
 			vk::insert_image_memory_barrier(
@@ -814,7 +1079,38 @@ namespace vk
 
 		const bool should_read_buffers = (state_flags & rsx::surface_state_flags::force_data_load) || read_buffers_config;
 
-		if (!should_read_buffers)
+		// PS5SX3 TB18 (Split/Second, upstream RPCS3 #19793): load_memory reads the PS3's memory through the sudo view. A target whose
+		// memory the game has unmapped can still be cached (surface_utils.h test()); its failed test sets erase_bkgnd and lands here,
+		// and with Read Color Buffers on (Split/Second's own config) the load would fault the RSX thread just as the test did, the
+		// freed memory's sudo view being unmapped on the PS5. Nothing is there to load: clear it, as when the buffers are not read,
+		// and drop force_data_load (the callers expect a ready surface). The check covers all that load_memory reads, which is more
+		// than get_memory_range(): subres.data at the full rsx_pitch for every row (the fast copy takes the last row's padding too,
+		// on the CPU or through load_dma), or for a tiled main-memory target vk::detile_memory_block's section (VKTexture.cpp: tile
+		// rows for the height aligned to 64, up to the tile's end); blit targets (#19013) often have native_pitch < rsx_pitch. RSX
+		// local memory is not checked, as in surface_utils.h tag_sample_mapped(): its sudo view stays mapped while the game runs.
+		const auto load_source_mapped = [&]()
+		{
+			const auto mem_range = get_memory_range();
+
+			if (rsx::get_location(mem_range.start) == CELL_GCM_LOCATION_LOCAL)
+			{
+				return true;
+			}
+
+			const u32 rows = surface_height * samples_y;
+			u32 length = rsx_pitch * rows;
+
+			if (const auto tiled_region = rsx::get_current_renderer()->get_tiled_memory_region(mem_range))
+			{
+				const u32 available_tile_size = tiled_region.tile->size - (mem_range.start - tiled_region.base_address);
+				const u32 max_content_size = tiled_region.tile->pitch * utils::align<u32>(rows, 64);
+				length = std::max(length, std::min(max_content_size, available_tile_size));
+			}
+
+			return vm::check_addr(mem_range.start, 0, length);
+		};
+
+		if (!should_read_buffers || !load_source_mapped())
 		{
 			clear_memory(cmd, this);
 
@@ -825,6 +1121,7 @@ namespace vk
 			}
 
 			msaa_flags = rsx::surface_state_flags::ready;
+			state_flags &= ~rsx::surface_state_flags::force_data_load;
 		}
 		else
 		{
@@ -871,6 +1168,24 @@ namespace vk
 			// If we have back-to-back depth-read barriers, skip subsequent ones
 			// If an actual write is happening, this flag will be automatically reset
 			return;
+		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// 2026-11-21 RSX Fast Paths "zrkeep" (ps5/video/ps5_rsx_fast.h): a read-only depth read with the target already in the read layout
+		// keeps the render pass even after a depth write since the last barrier (the read may see depth a few draws old)
+		if (is_framebuffer_read_only && current_layout == optimal_layout && ps5::rsxfast::on(ps5::rsxfast::zrkeep))
+		{
+			ps5::rsxfast::stats().zr_kept++;
+			return;
+		}
+#endif
+
+		if (msaa_flags & rsx::surface_state_flags::require_unresolve)
+		{
+			// Emit an early write barrier here to commit any resolve operations
+			// (upstream RPCS3 #19652 "VK: Fix MSAA unresolve ordering", 2026-09-30: unresolve() expects the target still in
+			// COLOR_ATTACHMENT_OPTIMAL; PS5SX3 TB5: MotorStorm and BLES80608 stopped on that ensure, VKRenderTargets.cpp:432)
+			write_barrier(cmd);
 		}
 
 		vk::insert_texture_barrier(cmd, this, optimal_layout);
@@ -1061,6 +1376,22 @@ namespace vk
 			}
 
 			section.init_transfer(this);
+
+			// PS5SX3 TB25: src_rect() ensures a non-empty region, which ended the game (TB24.1: 3 reports, James Bond 007: Blood Stone at a
+			// 200-300 % resolution scale; upstream #17235 is the same check in Lost Planet 2). The overlap of the old surface with this one
+			// can be empty or scale down to nothing: there is nothing to copy from it.
+			if (!section.width || !section.height)
+			{
+				static atomic_t<u32> s_empty_copies = 0;
+
+				if (s_empty_copies++ < 10)
+				{
+					rsx_log.warning("Surface 0x%x: skipped an empty copy of the old contents from 0x%x", base_addr, src_texture->base_addr);
+				}
+
+				continue;
+			}
+
 			auto src_area = section.src_rect();
 			auto dst_area = section.dst_rect();
 

@@ -30,6 +30,11 @@
 
 LOG_CHANNEL(sceNpTrophy);
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the launcher shows each game's trophies, and learns here which sets a game has (ps5/platform/ps5_trophies.h).
+void ps5_trophy_set_registered(const std::string& title_id, const std::string& set_name);
+#endif
+
 TrophyNotificationBase::~TrophyNotificationBase()
 {
 }
@@ -634,6 +639,15 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 		return SCE_NP_TROPHY_ERROR_PROCESSING_ABORTED;
 	}
 
+	// PS5SX3: from here to lv2_obj::sleep() below the thread only does host work (the trophy pack written to dev_hdd0 and the old copy
+	// removed, TROPUSR.DAT read, the RPCN sync) and reads no guest memory. Without cpu_flag::wait it stays a running PPU thread for
+	// vm::writer_lock, whose last loop waits for every such thread to set the flag: every SPU PUTLLC and every allocation waits for this
+	// install. On a console with slow storage that took 14-18 s (12-16 s of it the install) and the game flipped no frame (TB6 hang.log:
+	// God of War: Ascension BCES01741, BCUS98232 and BCJS37008 on 3 consoles, Skate 3, BCES01893; SPU threads in writer_lock's wait loop,
+	// TrophyUtil::TrophyUnlock in TRPLoader::Install -> fs::remove_all). On consoles where the install is fast it took 2.3-3.1 s, no stall.
+	// The flag is cleared by the check_state() that follows the HLE call.
+	ppu.state += cpu_flag::wait;
+
 	std::unique_lock lock2(trophy_manager.mtx);
 
 	// Rerun error checks, the callback could have changed stuff by calling sceNpTrophy functions internally
@@ -707,18 +721,53 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 		}
 	}
 
-	if (!trp.Install(trophyPath))
+	bool installed_same = false;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB8: RPCS3 writes the whole pack again at every registration (each file into a new folder, the installed folder deleted
+	// file by file, then a rename), and the game waits for it: 10 to 20 s at God of War: Ascension's title screen on the console's
+	// storage (TB7, once 0af0a880e had freed the other threads; "Trophy config is already installed" right before). A PS3 installs a
+	// set only when it is not installed. After an install the set is marked with what it came from (TRPLoader::InstallKey: the pack's
+	// header and its entries for this language); a registration that finds that mark, and the set's TROPCONF.SFM, does not install.
+	const std::string install_dir = vfs::get(trophyPath);
+	const std::string install_mark = install_dir + "/PS5SX3-INSTALL.TXT";
+	const std::string install_key = trp.InstallKey();
+
+	if (fs::is_file(install_dir + "/TROPCONF.SFM"))
+	{
+		const fs::file mark(install_mark);
+		installed_same = mark && mark.to_string() == install_key;
+	}
+
+	if (installed_same)
+	{
+		sceNpTrophy.notice("sceNpTrophyRegisterContext(): '%s' is installed from this trophy pack already: not written again", trophyPath);
+	}
+#endif
+
+	if (!installed_same && !trp.Install(trophyPath))
 	{
 		sceNpTrophy.error("sceNpTrophyRegisterContext(): Failed to install trophy context '%s' (%s)", trophyPath, fs::g_tls_error);
 		on_error();
 		return SCE_NP_TROPHY_ERROR_ILLEGAL_UPDATE;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (!installed_same && !fs::write_file(install_mark, fs::rewrite, install_key))
+	{
+		sceNpTrophy.warning("sceNpTrophyRegisterContext(): could not mark '%s' as installed (%s): the next registration installs it again", trophyPath, fs::g_tls_error);
+	}
+#endif
+
 	const auto& tropusr = ctxt->tropusr = std::make_unique<TROPUSRLoader>();
 	const std::string trophyUsrPath = trophyPath + "/TROPUSR.DAT";
 	const std::string trophyConfPath = trophyPath + "/TROPCONF.SFM";
 
 	ensure(tropusr->Load(trophyUsrPath, trophyConfPath).success);
+
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_trophy_set_registered(Emu.GetTitleID(), ctxt->trp_name);
+#endif
 
 	if (g_cfg.net.psn_status == np_psn_status::psn_rpcn)
 	{
@@ -1137,6 +1186,12 @@ error_code sceNpTrophyUnlockTrophy(ppu_thread& ppu, u32 context, u32 handle, s32
 		sceNpTrophy.warning("sceNpTrophyUnlockTrophy: platinumId was set to %d", unlocked_platinum_id);
 	}
 
+	// PS5SX3: the rest is host work (TROPUSR.DAT written, the notification's picture read and shown, the RPCN call) that reads no guest
+	// memory, so the thread waits as cpu_flag::wait, for the same reason as in sceNpTrophyRegisterContext: in TB6 every PPU thread of God of
+	// War: Ascension stopped for 3.1 s and 1.2 s (two consoles) right after "Trophy 2 unlocked". The tick is read from the guest stack before.
+	const u64 unlock_tick = tick->tick;
+	ppu.state += cpu_flag::wait;
+
 	const std::string trophyPath = "/dev_hdd0/home/" + Emu.GetUsr() + "/trophy/" + ctxt->trp_name + "/TROPUSR.DAT";
 	if (!ctxt->tropusr->Save(trophyPath))
 	{
@@ -1158,10 +1213,10 @@ error_code sceNpTrophyUnlockTrophy(ppu_thread& ppu, u32 context, u32 handle, s32
 	if (g_cfg.net.psn_status == np_psn_status::psn_rpcn)
 	{
 		auto& np = g_fxo->get<named_thread<np::np_handler>>();
-		np.rpcn_trophy_unlock(ctxt->comm_id, trophyId, static_cast<s64>(tick->tick));
+		np.rpcn_trophy_unlock(ctxt->comm_id, trophyId, static_cast<s64>(unlock_tick));
 
 		if (unlocked_platinum_id != SCE_NP_TROPHY_INVALID_TROPHY_ID)
-			np.rpcn_trophy_unlock(ctxt->comm_id, static_cast<s32>(unlocked_platinum_id), static_cast<s64>(tick->tick));
+			np.rpcn_trophy_unlock(ctxt->comm_id, static_cast<s32>(unlocked_platinum_id), static_cast<s64>(unlock_tick));
 	}
 
 	return CELL_OK;
@@ -1226,10 +1281,14 @@ error_code sceNpTrophyGetTrophyUnlockState(u32 context, u32 handle, vm::ptr<SceN
 
 	ensure(tropusr);
 
-	const u32 count_ = tropusr->GetTrophiesCount();
+	u32 count_ = tropusr->GetTrophiesCount();
 	*count = count_;
+
 	if (count_ > 128)
-		sceNpTrophy.error("sceNpTrophyGetTrophyUnlockState: More than 128 trophies detected!");
+	{
+		sceNpTrophy.error("sceNpTrophyGetTrophyUnlockState: More than 128 trophies detected! (count=%d)", count_);
+		count_ = 128;
+	}
 
 	// Needs hw testing
 	*flags = {};

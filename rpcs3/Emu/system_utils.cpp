@@ -15,7 +15,14 @@
 #include "Loader/ISO.h"
 
 #include <charconv>
+#include <chrono>
 #include <thread>
+
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_hangwatch.h"
+#include "ps5/platform/ps5_platform.h"
+#include "ps5/filesystem/ps5_install_writer.h"
+#endif
 
 LOG_CHANNEL(sys_log, "SYS");
 
@@ -70,6 +77,28 @@ namespace rpcs3::utils
 		return id;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): why a package did not install, in a line (install_pkg). The PKG and ISO lines before it have the details.
+	static std::string why_not_installed(const package_reader& reader, const package_install_result& outcome)
+	{
+		if (!reader.is_valid())
+		{
+			return "it could not be read as a PS3 package (not one, damaged, or cut short: an incomplete copy or disc image); the PKG and ISO lines above say which";
+		}
+
+		if (outcome.error == package_install_result::error_type::app_version)
+		{
+			const package_install_result::versions& v = outcome.version;
+			return fmt::format("its version does not fit what is installed (the package is %s%s%s)", v.app_ver.empty() ? "unversioned" : "version " + v.app_ver,
+				v.expected.empty() ? "" : ", it needs version " + v.expected + " installed", v.installed.empty() ? "" : ", installed is " + v.installed);
+		}
+
+		const bool dirty = reader.get_result() == package_reader::result::error_dirty || reader.get_result() == package_reader::result::aborted_dirty;
+		return fmt::format("the installation failed (%s); the PKG lines above say why: a file that could not be written, or a damaged or unsafe entry",
+			dirty ? "what it replaced stays replaced" : "what it had written was removed");
+	}
+#endif
+
 	bool install_pkg(const std::string& path, bool from_optical_drive)
 	{
 		sys_log.success("Installing package: %s", path);
@@ -79,28 +108,91 @@ namespace rpcs3::utils
 		std::deque<package_reader> reader;
 		reader.emplace_back(path);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB9): what extract_data answered, for the line that says why a package did not go in
+		package_install_result outcome{};
+#endif
+
 		// Run PKG unpacking asynchronously
 		named_thread worker("PKG Installer", [&]
 		{
 			std::deque<std::string> bootables;
 			const package_install_result result = package_reader::extract_data(reader, bootables, from_optical_drive);
+#ifdef RPCS3_PLATFORM_PS5
+			outcome = result;
+#endif
 			return result.error == package_install_result::error_type::no_error;
 		});
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5: a package that stops making progress says so, and where its threads are (the hang watch watches games, not installs).
+		auto last_change = std::chrono::steady_clock::now();
+		auto last_snapshot = last_change;
+
+		// PS5SX3 TB9: every 10 s the platform log says how much is written and how fast (ps5/filesystem/ps5_install_writer.h); when the
+		// console slows the writes down, the log and the screen say so once.
+		const std::string label = Emu.GetTitleID().empty() ? std::string("the disc") : Emu.GetTitleID();
+		ps5::install::monitor writes(label + " " + (path.size() > 48 ? "..." + path.substr(path.size() - 48) : path));
+#endif
 
 		// Wait for the completion
 		while (std::this_thread::sleep_for(5ms), worker <= thread_state::aborting)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (writes.tick())
+			{
+				ps5::platform::notify(fmt::format("RPCS3: the PS5 slows down long writes by apps: %s's install data continues, now at about %.1f MB/s",
+					label, writes.rate()));
+			}
+#endif
+
 			// TODO: update unified progress dialog
 			const int pval = reader[0].get_progress(100);
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB15: a disc's first-start install: how far it is, once a minute (the screen stays black meanwhile).
+			if (ps5::install::disc_install_notices* notices = ps5::install::disc_install_notices::active())
+			{
+				if (const std::string text = notices->tick(notices->seconds(), notices->index(), static_cast<u32>(std::max(pval, 0))); !text.empty())
+				{
+					ps5::platform::notify(text);
+				}
+			}
+#endif
 
 			if (pval > int_progress)
 			{
 				int_progress = pval;
 				sys_log.success("... %u%%", int_progress);
+#ifdef RPCS3_PLATFORM_PS5
+				last_change = std::chrono::steady_clock::now();
+#endif
 			}
+#ifdef RPCS3_PLATFORM_PS5
+			else if (const auto now = std::chrono::steady_clock::now(); now - last_change > std::chrono::seconds(20) && now - last_snapshot > std::chrono::seconds(60))
+			{
+				last_snapshot = now;
+				sys_log.error("The package install has made no progress for %u s (at %u%%)", static_cast<u32>(std::chrono::duration_cast<std::chrono::seconds>(now - last_change).count()), int_progress);
+				ps5::hangwatch::snapshot("the package install made no progress for 20 s");
+			}
+#endif
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		const bool installed = worker();
+
+		if (!installed)
+		{
+			// RPCS3-PS5 (PS5SX3 TB9): one line that names the package and says why it did not go in. At a disc's first start it ends the boot
+			// ("Game install failed"): a disc's own package that cannot be read or written is never left out, since it can be the game's base
+			// data (3 GB for Gran Turismo 5); only one that what is installed is already past is (ps5/platform/ps5_pkg_version.h).
+			sys_log.error("The package %s did not install: %s", path, why_not_installed(reader[0], outcome));
+		}
+
+		return installed;
+#else
 		return worker();
+#endif
 	}
 
 	std::vector<std::pair<std::string, u64>> get_vfs_disk_usage()

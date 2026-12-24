@@ -26,8 +26,16 @@
 #include <unordered_set>
 
 #include "util/v128.hpp"
+
 #include "util/simd.hpp"
 #include "util/sysinfo.hpp"
+
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_cache_full.h"
+#include "ps5/platform/ps5_title_quirks.h"
+#include <chrono>
+#include <thread>
+#endif
 
 const extern spu_decoder<spu_itype> g_spu_itype;
 const extern spu_decoder<spu_iname> g_spu_iname;
@@ -258,6 +266,25 @@ DECLARE(spu_runtime::tr_branch) = []
 #error "Unimplemented"
 #endif
 }();
+
+#ifdef RPCS3_PLATFORM_PS5
+DECLARE(spu_runtime::tr_branch_ret) = []
+{
+	jit_write_guard jit_guard;
+	// RPCS3-PS5 (m35): a trampoline to spu_recompiler_base::branch_ret, as tr_branch is to branch
+	u8* const trptr = jit_runtime::alloc(32, 16);
+	u8* raw = move_args_ghc_to_native(trptr);
+	*raw++ = 0xff; // jmp [rip]
+	*raw++ = 0x25;
+	std::memset(raw, 0, 4);
+	const u64 target = reinterpret_cast<u64>(&spu_recompiler_base::branch_ret);
+	std::memcpy(raw + 4, &target, 8);
+	return reinterpret_cast<spu_function_t>(trptr);
+}();
+
+// The fast returns' counts for the log (rpcs3/ps5/platform/ps5_spu_prof.cpp).
+extern void ps5_spu_return_resolved(bool bound);
+#endif
 
 DECLARE(spu_runtime::tr_interpreter) = []
 {
@@ -644,9 +671,87 @@ spu_cache::spu_cache(const std::string& loc)
 {
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+namespace
+{
+	// add()'s lock (PS5SX3 TB11), now also the pending records' (PS5SX3 TB14.3): it keeps another thread's record out of a part that is
+	// cut back, and the records in the order they came.
+	std::mutex g_spu_cache_mutex;
+	bool g_spu_cache_full = false; // the storage was full: nothing more is appended in this run
+
+	constexpr usz c_spu_cache_batch = 512 * 1024; // the pending records are appended once they are this many bytes
+	constexpr u64 c_spu_cache_age_ms = 1000;      // ... or the oldest of them is this old (checked at the next add())
+
+	u64 spu_cache_now_ms()
+	{
+		return static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	}
+}
+
+void spu_cache::flush_pending_locked()
+{
+	if (m_pending.empty())
+	{
+		return;
+	}
+
+	if (!m_file || g_spu_cache_full)
+	{
+		m_pending.clear();
+		return;
+	}
+
+	// RPCS3-PS5 (PS5SX3 TB11): on a full storage the append returns short instead of ending the emulator (Utilities/File.h, fs::cache_writes).
+	// The file is cut back to what it held (a record cut short would put every record appended after it out of step), and nothing more is
+	// appended in this run: the blocks are compiled again at the next start (ps5/filesystem/ps5_cache_full.h tells once).
+	const u64 before = m_file.size();
+	fs::cache_writes cache_scope;
+	const u64 written = m_file.write(m_pending.data(), m_pending.size());
+
+	// (a write the storage cuts short says nothing of it: the size tells)
+	if (cache_scope.full() || written != m_pending.size())
+	{
+		g_spu_cache_full = true;
+		m_file.trunc(before);
+		spu_log.warning("SPU cache: the storage is full: no more blocks are added to the cache file in this run");
+		ps5::cachefull::tell("SPU cache", "the game's SPU cache (spu-*.dat)");
+	}
+
+	m_pending.clear();
+	m_pending.shrink_to_fit();
+}
+
+void spu_cache::flush()
+{
+	std::lock_guard lock(g_spu_cache_mutex);
+	flush_pending_locked();
+}
+
+spu_cache& spu_cache::operator=(spu_cache&& other) noexcept
+{
+	if (this != &other)
+	{
+		std::lock_guard lock(g_spu_cache_mutex);
+		flush_pending_locked();
+		m_file = std::move(other.m_file);
+		m_pending = std::move(other.m_pending);
+		m_pending_since = other.m_pending_since;
+		other.m_pending.clear();
+	}
+
+	return *this;
+}
+
+spu_cache::~spu_cache()
+{
+	std::lock_guard lock(g_spu_cache_mutex);
+	flush_pending_locked();
+}
+#else
 spu_cache::~spu_cache()
 {
 }
+#endif
 
 extern void utilize_spu_data_segment(u32 vaddr, const void* ls_data_vaddr, u32 size)
 {
@@ -832,8 +937,36 @@ void spu_cache::add(const spu_program& func)
 		{func.data.data(), func.data.size() * 4}
 	};
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB14.3: the record joins the pending ones (spu_cache::m_pending, SPURecompiler.h); they are appended in one write.
+	std::lock_guard lock(g_spu_cache_mutex);
+
+	if (g_spu_cache_full)
+	{
+		return;
+	}
+
+	const u64 now = spu_cache_now_ms();
+
+	if (m_pending.empty())
+	{
+		m_pending_since = now;
+	}
+
+	for (const auto& part : gather)
+	{
+		const u8* const data = static_cast<const u8*>(part.iov_base);
+		m_pending.insert(m_pending.end(), data, data + part.iov_len);
+	}
+
+	if (m_pending.size() >= c_spu_cache_batch || now - m_pending_since >= c_spu_cache_age_ms)
+	{
+		flush_pending_locked();
+	}
+#else
 	// Append data
 	m_file.write_gather(gather, 3);
+#endif
 }
 
 void spu_cache::initialize(bool build_existing_cache)
@@ -1329,6 +1462,14 @@ void spu_cache::initialize(bool build_existing_cache)
 	{
 		spu_log.success("SPU Runtime: Built %u functions.", func_list.size());
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB14.3: what the precompilation compiled is in the file now, not only in memory (spu_cache::add() collects the records).
+	if (spu_precompilation_enabled)
+	{
+		g_fxo->get<spu_cache>().flush();
+	}
+#endif
 
 	// Initialize global cache instance
 	if (g_cfg.core.spu_cache && !spu_precompilation_enabled && cache)
@@ -2036,6 +2177,78 @@ spu_function_t spu_runtime::find(const u32* ls, u32 addr) const
 	return nullptr;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+const spu_item* spu_runtime::find_item(const u32* ls, u32 addr) const
+{
+	// find()'s search, returning the item
+	const u32 index = ls[addr / 4] >> 12;
+	for (const auto& item : ::at32(m_stuff, index))
+	{
+		if (item.compiled.load())
+		{
+			std::span<const u32> range{item.data.data.data(), item.data.data.size()};
+			range = range.subspan((item.data.entry_point - item.data.lower_bound) / 4);
+
+			if (addr / 4 + range.size() > 0x10000)
+			{
+				continue;
+			}
+
+			// The words the program holds; a zero word is a hole, which the code check skips too
+			bool same = true;
+
+			for (usz i = 0; i < range.size(); i++)
+			{
+				if (range[i] && range[i] != ls[addr / 4 + i])
+				{
+					same = false;
+					break;
+				}
+			}
+
+			if (same)
+			{
+				return &item;
+			}
+		}
+	}
+
+	return nullptr;
+}
+
+spu_function_t spu_runtime::make_return_patchpoint() const
+{
+	// The layout of make_branch_patchpoint (lea r12, [rip+1]; nop; jmp), going to branch_ret instead of branch. branch_ret replaces the
+	// first 8 bytes with a jmp to the code that checks the return address's code and enters its program's entry chunk (r12 then
+	// holds the return address: the chunk's base PC).
+	u8* const raw = jit_runtime::alloc(16, 16);
+
+	if (!raw)
+	{
+		return nullptr;
+	}
+
+	raw[0] = 0x4c; // lea r12, [rip+1]
+	raw[1] = 0x8d;
+	raw[2] = 0x25;
+	raw[3] = 0x01;
+	raw[4] = 0x00;
+	raw[5] = 0x00;
+	raw[6] = 0x00;
+	raw[7] = 0x90; // nop
+	raw[8] = 0xe9; // jmp tr_branch_ret
+	const s64 rel = reinterpret_cast<u64>(tr_branch_ret) - reinterpret_cast<u64>(raw + 8) - 5;
+	ensure(rel >= s32{smin} && rel <= s32{smax});
+	const s32 rel32 = static_cast<s32>(rel);
+	std::memcpy(raw + 9, &rel32, 4);
+	raw[13] = 0xcc;
+	raw[14] = 0;
+	raw[15] = 0;
+
+	return reinterpret_cast<spu_function_t>(raw);
+}
+#endif
+
 spu_function_t spu_runtime::make_branch_patchpoint(u16 data) const
 {
 #if defined(ARCH_X64)
@@ -2338,6 +2551,166 @@ void spu_recompiler_base::branch(spu_thread& spu, void*, u8* rip)
 
 	spu_runtime::g_tail_escape(&spu, func, rip);
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+void spu_recompiler_base::branch_ret(spu_thread& spu, void*, u8* rip)
+{
+	// RPCS3-PS5 (m35): the first return through a call site's return patch point (spu_runtime::make_return_patchpoint; rip is its jmp,
+	// 8 bytes in; spu.pc is the return address). It binds the patch point to the program that starts at the return address, through
+	// code made here for it:
+	//  - a program of at most 512 bytes: the code compares the program's words (the words the program holds: the zero words, holes,
+	//    are skipped, as the main function's code check skips them) with the local storage at the return address and, when they are
+	//    the same, enters the program's entry chunk directly, or else goes to the dispatcher. That is the main function's code check
+	//    without the trip through the dispatcher, an ubertrampoline and the main function (the state check is the one thing skipped,
+	//    as RPCS3's own Mega-mode returns skip it).
+	//  - a bigger one: the code enters the program's main function (its checksum).
+	// This return then continues through the main function.
+	using namespace asmjit;
+
+	u8* const stub = rip - 8;
+	const u32 pc = spu.pc;
+	const spu_item* const item = spu.jit->get_runtime().find_item(static_cast<const u32*>(spu._ptr<void>(0)), pc);
+	const spu_function_t main = item ? item->compiled.load() : nullptr;
+	const spu_function_t chunk = item ? item->entry_chunk.load() : nullptr;
+
+	if (!main || !chunk)
+	{
+		// Not compiled yet (the dispatcher compiles it), or no entry chunk known: this time through the dispatcher, the next time here
+		ps5_spu_return_resolved(false);
+		return;
+	}
+
+	// Allocates in the recompilers' code area (jit_runtime::alloc), within a rel32 of the patch point
+	static jit_runtime s_runtime;
+
+	const spu_program& prog = item->data;
+	const usz words = prog.data.size();
+	const s32 first = static_cast<s32>(prog.lower_bound) - static_cast<s32>(prog.entry_point); // the first word, from the return address
+	const bool small = words * 4 <= 512;
+
+	// Per 32-byte block: the expected bytes, then the mask (0xff where the program holds the word)
+	std::vector<u8> table;
+
+	if (small)
+	{
+		table.resize(utils::align<usz>(words, 8) / 8 * 64);
+
+		for (usz i = 0; i < words; i++)
+		{
+			const u32 word = prog.data[i];
+
+			if (word)
+			{
+				std::memcpy(table.data() + (i / 8) * 64 + (i % 8) * 4, &word, 4);
+				std::memset(table.data() + (i / 8) * 64 + 32 + (i % 8) * 4, 0xff, 4);
+			}
+		}
+	}
+
+	const spu_function_t code = build_function_asm<spu_function_t>(fmt::format("__spu-ret%05x", pc), [&](native_asm& c, auto& /*args*/)
+	{
+		if (!small)
+		{
+			// The main function, with no patch point for it to undo (its third argument)
+			c.xor_(x86::r12d, x86::r12d);
+			c.jmp(main);
+			return;
+		}
+
+		Label exp = c.newLabel();
+		Label slow = c.newLabel();
+		bool any = false;
+
+		c.mov(x86::eax, x86::r12d);
+
+		for (usz b = 0; b < table.size() / 64; b++)
+		{
+			bool held = false;
+			bool holes = false;
+
+			for (usz k = 0; k < 8; k++)
+			{
+				if (table[b * 64 + 32 + k * 4])
+				{
+					held = true;
+				}
+				else
+				{
+					holes = true;
+				}
+			}
+
+			if (!held)
+			{
+				continue;
+			}
+
+			const x86::Ymm v = any ? x86::ymm1 : x86::ymm0;
+			c.vmovdqu(v, x86::ymmword_ptr(x86::rbp, x86::rax, 0, first + static_cast<s32>(b * 32)));
+			c.vpxor(v, v, x86::ymmword_ptr(exp, static_cast<s32>(b * 64)));
+
+			if (holes)
+			{
+				c.vpand(v, v, x86::ymmword_ptr(exp, static_cast<s32>(b * 64 + 32)));
+			}
+
+			if (any)
+			{
+				c.vpor(x86::ymm0, x86::ymm0, x86::ymm1);
+			}
+
+			any = true;
+		}
+
+		c.vptest(x86::ymm0, x86::ymm0);
+		c.vzeroupper();
+		c.jnz(slow);
+		// As the main function counts (the busy-wait heuristics read it)
+		c.add(x86::qword_ptr(x86::r13, ::offset32(&spu_thread::block_counter)), 1);
+		c.jmp(chunk);
+		c.bind(slow);
+		// spu.pc is the return address already
+		c.jmp(spu_runtime::tr_all);
+		c.align(AlignMode::kData, 32);
+		c.bind(exp);
+		c.embed(table.data(), table.size());
+	}, &s_runtime);
+
+	if (!code)
+	{
+		ps5_spu_return_resolved(false);
+		return;
+	}
+
+	// Bind the patch point: jmp code (r12 stays the return address)
+	const s64 rel = reinterpret_cast<s64>(code) - reinterpret_cast<s64>(stub + 5);
+
+	if (rel < s32{smin} || rel > s32{smax})
+	{
+		ps5_spu_return_resolved(false);
+		return;
+	}
+
+	union
+	{
+		u8 bytes[8];
+		u64 result;
+	};
+
+	bytes[0] = 0xe9;
+	const s32 rel32 = static_cast<s32>(rel);
+	std::memcpy(bytes + 1, &rel32, 4);
+	bytes[5] = 0xcc;
+	bytes[6] = 0xcc;
+	bytes[7] = 0xcc;
+	atomic_storage<u64>::release(*reinterpret_cast<u64*>(stub), result);
+
+	ps5_spu_return_resolved(true);
+
+	// This return: through the main function (its code check), with no patch point for it to undo
+	spu_runtime::g_tail_escape(&spu, main, nullptr);
+}
+#endif
 
 void spu_recompiler_base::old_interpreter(spu_thread& spu, void* ls, u8* /*rip*/)
 {
@@ -9398,6 +9771,13 @@ struct spu_fast : public spu_recompiler_base
 
 		if (add_loc->compiled)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB19: another SPU thread made the interpreter stage of this program a moment ago: wait for its LLVM code too.
+			if (const auto fn = add_loc->compiled.load(); ps5_spu_first_run_compiled() && ps5_is_unpatched_fast_entry(fn))
+			{
+				return ps5_wait_llvm_code(add_loc, fn);
+			}
+#endif
 			return add_loc->compiled;
 		}
 
@@ -9711,6 +10091,9 @@ struct spu_fast : public spu_recompiler_base
 		// Check hash against allowed bounds
 		const bool inverse_bounds = g_cfg.core.spu_llvm_lower_bound > g_cfg.core.spu_llvm_upper_bound;
 
+		// PS5SX3 TB19: whether the LLVM workers got the program (only then is there LLVM code to wait for)
+		[[maybe_unused]] bool pushed = false;
+
 		if ((!inverse_bounds && (m_hash_start < g_cfg.core.spu_llvm_lower_bound || m_hash_start > g_cfg.core.spu_llvm_upper_bound)) ||
 			(inverse_bounds && (m_hash_start < g_cfg.core.spu_llvm_lower_bound && m_hash_start > g_cfg.core.spu_llvm_upper_bound)))
 		{
@@ -9720,6 +10103,7 @@ struct spu_fast : public spu_recompiler_base
 		{
 			// Send work to LLVM compiler thread
 			g_fxo->get<spu_llvm_thread>().registered.push(m_hash_start, add_loc);
+			pushed = true;
 		}
 
 		// Rebuild trampoline if necessary
@@ -9733,8 +10117,110 @@ struct spu_fast : public spu_recompiler_base
 			add_loc->compiled.notify_all();
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB19: for the games ps5_title_quirks.h lists (Blur), the program's first run is its LLVM code, not this interpreter stage.
+		if (ps5_spu_first_run_compiled())
+		{
+			if (added && pushed)
+			{
+				return ps5_wait_llvm_code(add_loc, fn);
+			}
+
+			// TB19.4: a new program that does not wait (another thread installed it first, or the hash bounds kept it from the workers)
+			ps5_note_not_waited(add_loc, added, pushed);
+		}
+#endif
+
 		return fn;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19: whether the game's new SPU programs wait for their LLVM code (ps5_title_quirks.h; Blur's first start, upstream #17381).
+	static bool ps5_spu_first_run_compiled()
+	{
+		const bool on = ps5::quirks::spu_first_run_compiled(Emu.GetTitleID());
+
+		// TB19.4: TB19's reports of Blur's first start (10 stops, 8 with an empty cache) had no line of this quirk at all: say once a run
+		// that it is on, so a report shows whether the SPU threads came here.
+		if (on && !s_ps5_quirk_logged.exchange(true))
+		{
+			spu_log.notice("PS5: first-run compiled is on for %s: a new SPU program waits for its LLVM code (at most 2 s) before its first run", Emu.GetTitleID());
+		}
+
+		return on;
+	}
+
+	// TB19.4: what the waits did, for the logs (the first 16 waits each, then every 64th, and every program the workers left without code).
+	static inline atomic_t<bool> s_ps5_quirk_logged = false;
+	static inline atomic_t<u32> s_ps5_waits = 0;
+	static inline atomic_t<u32> s_ps5_wait_timeouts = 0;
+	static inline atomic_t<u64> s_ps5_wait_us = 0;
+	static inline atomic_t<u32> s_ps5_not_waited = 0;
+
+	static void ps5_note_wait(spu_item* add_loc, u64 waited_us, bool got_code)
+	{
+		const u32 n = ++s_ps5_waits;
+		const u64 total_us = (s_ps5_wait_us += waited_us);
+		const u32 timeouts = got_code ? s_ps5_wait_timeouts.load() : ++s_ps5_wait_timeouts;
+
+		if (n <= 16 || n % 64 == 0 || !got_code)
+		{
+			spu_log.notice("PS5: first-run compiled: SPU program at 0x%05x waited %u us, %s (waits %u, %u ms in all, %u without code)",
+				add_loc->data.entry_point, waited_us, got_code ? "runs its LLVM code" : "starts in the interpreter stage", n, total_us / 1000, timeouts);
+		}
+	}
+
+	static void ps5_note_not_waited(spu_item* add_loc, bool added, bool pushed)
+	{
+		const u32 n = ++s_ps5_not_waited;
+
+		if (n <= 16 || n % 64 == 0)
+		{
+			spu_log.notice("PS5: first-run compiled: SPU program at 0x%05x did not wait (%s; %u such)", add_loc->data.entry_point,
+				!added ? "another SPU thread installed it first" : !pushed ? "outside the SPU LLVM hash bounds: no LLVM code comes" : "?", n);
+		}
+	}
+
+	// The interpreter stage begins with the 8-byte NOP above until the SPU LLVM worker patches a jump over it.
+	static bool ps5_is_unpatched_fast_entry(spu_function_t fn)
+	{
+		static constexpr u8 long_nop[8]{0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0};
+		return fn && std::memcmp(reinterpret_cast<const void*>(fn), long_nop, sizeof(long_nop)) == 0;
+	}
+
+	// Waits until the SPU LLVM worker has installed the program's LLVM code (spu_llvm_recompiler::compile replaces add_loc->compiled),
+	// then returns it. Bounded: a program the worker leaves out (its analyser disagrees, "SPU Analyser failed") or a full queue runs
+	// through the interpreter stage after 2 s, as before; so does everything once the emulator stops.
+	static spu_function_t ps5_wait_llvm_code(spu_item* add_loc, spu_function_t fast)
+	{
+		const auto start = std::chrono::steady_clock::now();
+		const auto deadline = start + std::chrono::seconds(2);
+		const auto waited_us = [&]()
+		{
+			return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+		};
+
+		while (add_loc->compiled.load() == fast && ps5_is_unpatched_fast_entry(fast))
+		{
+			if (Emu.IsStopped() || std::chrono::steady_clock::now() >= deadline)
+			{
+				if (!Emu.IsStopped())
+				{
+					spu_log.warning("PS5: SPU program at 0x%05x: no LLVM code after 2 s, it starts in the interpreter stage", add_loc->data.entry_point);
+					ps5_note_wait(add_loc, waited_us(), false);
+				}
+
+				return fast;
+			}
+
+			std::this_thread::sleep_for(std::chrono::microseconds(100));
+		}
+
+		const spu_function_t compiled = add_loc->compiled.load();
+		ps5_note_wait(add_loc, waited_us(), true);
+		return compiled ? compiled : fast;
+	}
+#endif
 };
 
 std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_fast_llvm_recompiler()

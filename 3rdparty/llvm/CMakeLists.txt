@@ -84,12 +84,14 @@ if(WITH_LLVM)
 
 		# For Windows x86 (not Windows AArch64) only when BUILD_LLVM is enabled and
 		# for Linux x86 (not Linux AArch64) even if BUILD_LLVM is disabled (precompiled llvm used)
-		if(LLVM_USE_INTEL_JITEVENTS OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COMPILER_X86))
+		# RPCS3_PLATFORM_PS5: its LLVM (tools/ps5/build-llvm.sh) has no profiler listeners, also in the Linux host
+		# harness's build
+		if(NOT RPCS3_PLATFORM_PS5 AND (LLVM_USE_INTEL_JITEVENTS OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND COMPILER_X86)))
 			list (APPEND LLVM_ADDITIONAL_LIBS IntelJITEvents)
 		endif()
 
 		# For Linux even if BUILD_LLVM is disabled (precompiled llvm used)
-		if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT RPCS3_PLATFORM_PS5)
 			list (APPEND LLVM_ADDITIONAL_LIBS PerfJITEvents)
 		endif()
 

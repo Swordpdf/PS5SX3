@@ -1,0 +1,37 @@
+# Max Payne 3 (BLES00942; BLES00942, BLUS30557, BLES01656 and NPUB30902 are its releases). Shipped with the title: the launcher writes these into
+# the game's custom configuration, with the options chosen for the game over them.
+# TB14.1 (the owner): a tester's profile that made the game playable without lag on the PS5. Before it the game fell from 30 fps to
+# 1.6-1.9 fps when the playable world loaded (rsx::thread 99%, the main PPU thread 91%, RenderThread 71%), and 39% of the runs that drew
+# a frame crashed or hung (TB7-TB14). The profile's log levels are left out, so that the reports still show the game's file calls.
+# TB16-TB17.4 review (2026-10-27; no setting change): the freeze (RSX FIFO drained, the game's threads waiting on each other; upstream
+# RPCS3 #16983, open) hits the update executables (1.10 PPU-3ace850f EU/US, PSN 1.05/1.10) often at the first load into the world, about
+# 5-7 min after boot, and in play: 1.0-1.9 per in-world hour in every build era, with or without this profile. The disc's 1.00
+# executable is no workaround: its reported sessions are nearly all the game's HDD install screen (the Installer thread copying
+# common.sdat; 17 in-world minutes in all), so they say nothing about the freeze. No setting in the reports avoided it (frame limit,
+# frame generation, RSX FIFO mode), so nothing here is "required".
+Core:
+  Sleep Timers Accuracy: As Host
+  SPU Block Size: Safe
+  SPU XFloat Accuracy: Approximate
+  LLVM Precompilation: true
+  Accurate SPU Reservations: false
+  # The job queue's submission path is a stub in RPCS3's HLE: the firmware's is needed for the game to finish loading the world.
+  Libraries Control:
+    - libspurs_jq.sprx:lle
+    - libsync2.sprx:lle
+Video:
+  Frame limit: "30"
+  Shader Mode: Async Recompiler (multi-threaded)
+  VSync Mode: Disabled
+  Multithreaded RSX: false
+  Relaxed ZCULL Sync: true
+  Disable Vertex Cache: false
+  Vulkan:
+    Asynchronous Texture Streaming: false
+Audio:
+  Enable Buffering: false
+  Enable Time Stretching: false
+# Rockstar's retired online services delay the single-player menus and loading: this game only stays offline.
+Net:
+  Internet enabled: Disconnected
+  PSN status: Disconnected

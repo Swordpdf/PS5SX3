@@ -190,7 +190,12 @@ namespace rsx::assembler
 				break;
 			case RSX_FP_OPCODE_CAL:
 				// Unimplemented. Also unused by the RSX compiler
-				fmt::throw_exception("Unimplemented FP CAL instruction.");
+				// PS5SX3 TB21 (AI-assisted, the owner: "All three"): this was fmt::throw_exception("Unimplemented FP CAL instruction."), which
+				// ended the title: TB19.8 + TB20, 14 reports (Call of Duty 3, Inversion, inFamous 2, NBA 2K11, ...); upstream #19035 (LittleBigPlanet
+				// 2, "likely since #17837": an older build plays the same scene) and #19697. Real RSX has no CAL (upstream: the words are likely
+				// data, not a shader), and the decompiler has always logged it and gone on (FragmentProgramDecompiler.cpp, "Unimplemented SIP
+				// instruction: CAL"): the graph does the same now, the word as an instruction that changes no flow, as RET above.
+				rsx_log.error("CFG: FP CAL instruction at L%u: not a real RSX instruction (likely data), handled as no flow change", pc);
 				break;
 			case RSX_FP_OPCODE_FENCT:
 				break;

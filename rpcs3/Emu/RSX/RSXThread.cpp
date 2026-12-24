@@ -18,6 +18,7 @@
 #include "Emu/System.h"
 #include "Emu/system_utils.hpp"
 #include "Emu/Cell/PPUThread.h"
+#include "Emu/IdManager.h"
 #include "Emu/Cell/timers.hpp"
 #include "Emu/Cell/lv2/sys_event.h"
 #include "Emu/Cell/lv2/sys_time.h"
@@ -49,6 +50,21 @@ rsx::frame_capture_data frame_capture;
 extern CellGcmOffsetTable offsetTable;
 extern thread_local std::string(*g_tls_log_prefix)();
 extern atomic_t<u32> g_lv2_preempts_taken;
+
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5 profiler's GPU profile (rpcs3/ps5/video/ps5_gpuprof.cpp): whether it wants the render thread's stage times measured.
+extern bool ps5_gpuprof_rsx_timing();
+#include "ps5/platform/ps5_frameprof.h"
+#include "ps5/platform/ps5_sessionlog.h"
+#include "ps5/platform/ps5_title_quirks.h"
+#include "ps5/video/ps5_latency.h"
+#include "ps5/video/ps5_rsx_fast.h"
+#include "ps5/video/ps5_rsx_memory.h"
+// The testing build's watermark (rpcs3/ps5/video/ps5_watermark.cpp): put in with the other overlays when the RSX thread starts.
+extern void ps5_reset_watermark_overlay();
+// The HUD (rpcs3/ps5/video/ps5_hud.cpp): the log's lines on what this game shows.
+extern void ps5_report_hud();
+#endif
 
 LOG_CHANNEL(perf_log, "PERF");
 
@@ -811,11 +827,30 @@ namespace rsx
 			{
 				ar(u32{0});
 			}
+
+			// Upstream RPCS3 #19606: the execution position (GET is the read pointer), rsx serialization version 4
+			ar(fifo_ctrl ? fifo_ctrl->get_pos() : 0);
 		}
-		else if (u32 count{ar})
+		else
 		{
-			restore_fifo_count = count;
-			ar(restore_fifo_cmd);
+			if (u32 count{ar})
+			{
+				restore_fifo_count = count;
+				ar(restore_fifo_cmd);
+			}
+
+			if (version >= 4)
+			{
+				ar(restore_fifo_position);
+			}
+			else
+			{
+				// Before version 4 GET was the execution position (PS5SX3: no DMA control yet in a state saved before the RSX started)
+				if (dma_address)
+				{
+					restore_fifo_position = vm::_ptr<RsxDmaControl>(dma_address)->get;
+				}
+			}
 		}
 	}
 
@@ -990,6 +1025,22 @@ namespace rsx
 		while (method_registers.current_draw_clause.next());
 	}
 
+	bool thread::should_skip_draw() const
+	{
+		if (skip_current_frame || !m_graphics_state.test(rsx::rtt_config_valid) || cond_render_ctrl.disable_rendering())
+		{
+			return true;
+		}
+
+		if (m_graphics_state.test(rsx::rtt_config_no_attachments) &&
+			(g_cfg.video.disable_zcull_queries || !zcull_ctrl->has_active_queries()))
+		{
+			return true;
+		}
+
+		return false;
+	}
+
 	void thread::cpu_task()
 	{
 		while (Emu.IsReady())
@@ -1070,6 +1121,10 @@ namespace rsx
 
 		rsx::overlays::reset_performance_overlay();
 		rsx::overlays::reset_debug_overlay();
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_reset_watermark_overlay();
+		ps5_report_hud();
+#endif
 
 		if (!is_initialized)
 		{
@@ -1141,9 +1196,11 @@ namespace rsx
 
 		vblank_count = 0;
 
-		if (restore_fifo_count)
+		// PS5SX3 TB19.5: upstream #19606's restore (the execution position of a version 4 state) for the games g_fifo_get_read_pointer
+		// names; every other game restores from GET, and only a state saved inside a packet, as before.
+		if (fifo_ctrl->get_is_read_pointer() ? !!serialized : !!restore_fifo_count)
 		{
-			fifo_ctrl->restore_state(restore_fifo_cmd, restore_fifo_count);
+			fifo_ctrl->restore_state(restore_fifo_cmd, restore_fifo_count, restore_fifo_position);
 		}
 
 		if (!send_event(0, event_flags, 0))
@@ -1268,7 +1325,9 @@ namespace rsx
 			// Note a possible rollback address
 			if (sync_point_request && !in_begin_end)
 			{
-				restore_point = ctrl->get;
+				// Upstream RPCS3 #19820: the execution position (GET can be at the end of the block read ahead); PS5SX3 TB19.5: GET, as
+				// before, for the games without g_fifo_get_read_pointer
+				restore_point = fifo_ctrl->get_is_read_pointer() ? fifo_ctrl->get_pos() : +ctrl->get;
 				saved_fifo_ret = fifo_ret_addr;
 				sync_point_request.release(false);
 			}
@@ -1441,11 +1500,16 @@ namespace rsx
 	void thread::get_framebuffer_layout(rsx::framebuffer_creation_context context, framebuffer_layout &layout)
 	{
 		layout = {};
+#ifdef RPCS3_PLATFORM_PS5
+		const bool ps5_aaflat_was = ps5_aaflat_active;
+		ps5_aaflat_active = false;
+#endif
 
 		layout.ignore_change = true;
 		layout.width = rsx::method_registers.surface_clip_width();
 		layout.height = rsx::method_registers.surface_clip_height();
 
+		// NOTE: rtt_config_no_attachments is intentionally not reset.
 		m_graphics_state.clear(rsx::rtt_config_contested | rsx::rtt_config_valid);
 		m_current_framebuffer_context = context;
 
@@ -1560,10 +1624,6 @@ namespace rsx
 					// Bind Z buffer in read mode for bounds check in this case
 					if (rsx::method_registers.depth_bounds_test_enabled() &&
 						(rsx::method_registers.depth_bounds_min() > 0.f || rsx::method_registers.depth_bounds_max() < 1.f))
-					{
-						depth_buffer_unused = false;
-					}
-					else if (rsx::method_registers.registers[NV4097_SET_ZPASS_PIXEL_COUNT_ENABLE])
 					{
 						depth_buffer_unused = false;
 					}
@@ -1762,10 +1822,34 @@ namespace rsx
 			m_graphics_state.set(rsx::rtt_config_valid);
 		}
 
-		if (!m_graphics_state.test(rsx::rtt_config_valid) && !layout.zeta_address)
+		const bool framebufferless = !m_graphics_state.test(rsx::rtt_config_valid) && !layout.zeta_address;
+		if (framebufferless)
 		{
-			rsx_log.warning("Framebuffer setup failed. Draw calls may have been lost");
-			return;
+			// No attachments. The hardware still rasterizes in this case and side effects such as ZPASS counters are still updated.
+			if (context != rsx::framebuffer_creation_context::context_draw ||
+				!backend_config.supports_framebufferless_rendering)
+			{
+				rsx_log.warning("Framebuffer setup failed. Draw calls may have been lost");
+				return;
+			}
+
+			// Context must be draw now...
+		}
+
+		if (framebufferless != m_graphics_state.test(rsx::rtt_config_no_attachments))
+		{
+			// Programmable blending reads back from the color attachments and is disabled when there are none.
+			// Force the blend configuration to be re-evaluated when moving in or out of this state.
+			if (framebufferless)
+			{
+				m_graphics_state.set(rsx::rtt_config_no_attachments);
+			}
+			else
+			{
+				m_graphics_state.clear(rsx::rtt_config_no_attachments);
+			}
+
+			m_graphics_state.set(rsx::pipeline_config_dirty);
 		}
 
 		// At least one attachment exists
@@ -1807,9 +1891,40 @@ namespace rsx
 				window_clip_width, window_clip_height, layout.width, layout.height);
 		}
 
-		layout.aa_mode = aa_mode;
-		layout.aa_factors[0] = aa_factor_u;
-		layout.aa_factors[1] = aa_factor_v;
+		u8 effective_samples = sample_count;
+#ifdef RPCS3_PLATFORM_PS5
+		// 2026-11-20 RSX Fast Paths "aaflat" (ps5/video/ps5_rsx_fast.h): a 4x square AA target is its 2x2 sample grid in memory; describe
+		// it as that flat surface (same address, same pitch, same bytes) so the cache binds the surface that is already there.
+		if (ps5::rsxfast::on(ps5::rsxfast::aaflat) &&
+			(aa_mode == rsx::surface_antialiasing::square_centered_4_samples || aa_mode == rsx::surface_antialiasing::square_rotated_4_samples) &&
+			layout.width <= 2048 && layout.height <= 2048)
+		{
+			layout.width = static_cast<u16>(layout.width * 2);
+			layout.height = static_cast<u16>(layout.height * 2);
+			layout.aa_mode = rsx::surface_antialiasing::center_1_sample;
+			layout.aa_factors[0] = 1;
+			layout.aa_factors[1] = 1;
+			effective_samples = 1;
+			ps5_aaflat_active = true;
+			ps5::rsxfast::stats().af_layouts++;
+		}
+		else
+#endif
+		{
+			layout.aa_mode = aa_mode;
+			layout.aa_factors[0] = aa_factor_u;
+			layout.aa_factors[1] = aa_factor_v;
+		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_aaflat_active != ps5_aaflat_was)
+		{
+			// The scissor, the window position (fragment state) and the point size (vertex state) depend on it
+			m_graphics_state |= rsx::pipeline_state::scissor_config_state_dirty;
+			m_graphics_state |= rsx::pipeline_state::fragment_state_dirty;
+			m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
+		}
+#endif
 
 		// Log this to frame stats
 		if (layout.target != rsx::surface_target::none)
@@ -1833,7 +1948,7 @@ namespace rsx
 				if (m_surface_info[i].width != layout.width ||
 					m_surface_info[i].height != layout.height ||
 					m_surface_info[i].color_format != layout.color_format ||
-					m_surface_info[i].samples != sample_count)
+					m_surface_info[i].samples != effective_samples)
 				{
 					really_changed = true;
 					break;
@@ -1841,11 +1956,12 @@ namespace rsx
 			}
 		}
 
-		if (!really_changed)
+		// Framebufferless setups have no surface info to compare against. Always rebuild.
+		if (!really_changed && !framebufferless)
 		{
 			if (layout.zeta_address == m_depth_surface_info.address &&
 				layout.depth_format == m_depth_surface_info.depth_format &&
-				sample_count == m_depth_surface_info.samples)
+				effective_samples == m_depth_surface_info.samples)
 			{
 				// Same target is reused
 				return;
@@ -2096,6 +2212,17 @@ namespace rsx
 			m_graphics_state.set(rsx::rtt_config_valid);
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_aaflat_active)
+		{
+			// 2026-11-20 "aaflat": the scissor over the sample grid
+			x1 = static_cast<u16>(x1 * 2);
+			x2 = static_cast<u16>(x2 * 2);
+			y1 = static_cast<u16>(y1 * 2);
+			y2 = static_cast<u16>(y2 * 2);
+		}
+#endif
+
 		std::tie(region.x1, region.y1) = rsx::apply_resolution_scale<false>(resolution_scaling_config, x1, y1, m_framebuffer_layout.width, m_framebuffer_layout.height);
 		std::tie(region.x2, region.y2) = rsx::apply_resolution_scale<true>(resolution_scaling_config, x2, y2, m_framebuffer_layout.width, m_framebuffer_layout.height);
 
@@ -2109,17 +2236,55 @@ namespace rsx
 		// Programmable blending
 		if (backend_config.supports_programmable_blending)
 		{
-			expected_ctrl = current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING;
+			// PS5SX3: programmable blending reads every MRT target back as an input attachment, and the Vulkan backend requires
+			// one bound attachment per MRT output (ensure in VKGSRender::bind_texture_env). The framebuffer setup drops color
+			// targets (color/depth aliasing, a failed pitch check, no color writes, depth-only passes), and a dropped target left
+			// PB on with fewer attachments than outputs: PES 2018 and others crashed the RSX thread. Upstream disables PB for
+			// draws without any color attachment (PR #19775, rtt_config_no_attachments); this also covers a partly dropped MRT set.
+			const auto mrt_targets = rsx::utility::get_rtt_indexes(m_framebuffer_layout.target);
+			bool targets_complete = !mrt_targets.empty() &&
+				mrt_targets.size() == rsx::utility::get_mrt_buffers_count(REGS(m_ctx)->surface_color_target());
 
-			if (m_graphics_state.test(rsx::pipeline_config_dirty))
+			for (const auto& index : mrt_targets)
 			{
-				evaluate_programmable_blending_state(m_ctx, expected_ctrl);
+				targets_complete = targets_complete && m_framebuffer_layout.color_addresses[index] != 0;
+			}
+
+			if (!targets_complete)
+			{
+				static u32 s_pb_suppressed_logged = 0;
+				if (!m_pb_suppressed && (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING) &&
+					s_pb_suppressed_logged < 16)
+				{
+					s_pb_suppressed_logged++;
+					rsx_log.error("[PS5SX3] Programmable blending off for a draw whose color targets were dropped (target=%d, mrt=%u, colors=[0x%x, 0x%x, 0x%x, 0x%x], zeta=0x%x)",
+						static_cast<u32>(m_framebuffer_layout.target), static_cast<u32>(rsx::utility::get_mrt_buffers_count(REGS(m_ctx)->surface_color_target())),
+						m_framebuffer_layout.color_addresses[0], m_framebuffer_layout.color_addresses[1],
+						m_framebuffer_layout.color_addresses[2], m_framebuffer_layout.color_addresses[3], m_framebuffer_layout.zeta_address);
+				}
+
+				// expected_ctrl keeps PB off; evaluate again once the targets are complete
+				m_pb_suppressed = true;
+			}
+			else
+			{
+				expected_ctrl = current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING;
+
+				if (m_graphics_state.test(rsx::pipeline_config_dirty) || m_pb_suppressed)
+				{
+					evaluate_programmable_blending_state(m_ctx, expected_ctrl);
+				}
+
+				m_pb_suppressed = false;
 			}
 		}
 
 		// Resolve MSAA here if needed
 		if (!!(expected_ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING) &&
 			REGS(m_ctx)->surface_antialias() != rsx::surface_antialiasing::center_1_sample &&
+#ifdef RPCS3_PLATFORM_PS5
+			!ps5_aaflat_active && // 2026-11-20 "aaflat": one sample
+#endif
 			backend_config.supports_hw_msaa)
 		{
 			expected_ctrl |= RSX_SHADER_CONTROL_ROP_MULTISAMPLED;
@@ -2146,6 +2311,9 @@ namespace rsx
 		// Resolve MSAA here if needed
 		if ((expected_ctrl & (RSX_SHADER_CONTROL_EMULATE_DEPTH_COMPARE | RSX_SHADER_CONTROL_ROP_MULTISAMPLED)) == RSX_SHADER_CONTROL_EMULATE_DEPTH_COMPARE &&
 			REGS(m_ctx)->surface_antialias() != rsx::surface_antialiasing::center_1_sample &&
+#ifdef RPCS3_PLATFORM_PS5
+			!ps5_aaflat_active && // 2026-11-20 "aaflat": one sample
+#endif
 			backend_config.supports_hw_msaa)
 		{
 			expected_ctrl |= RSX_SHADER_CONTROL_ROP_MULTISAMPLED;
@@ -2246,7 +2414,27 @@ namespace rsx
 
 	void thread::analyse_current_rsx_pipeline()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx "RSX Fast Paths: fphint" (ps5/video/ps5_rsx_fast.h): only a dirty microcode drops the fragment program hint here; a
+		// dirty state keeps it until get_current_fragment_program has compared the program's properties (invalidate_fragment_program).
+		{
+			u32 hint_flags = m_graphics_state.load();
+
+			if ((hint_flags & rsx::pipeline_state::fragment_program_ucode_dirty) && m_program_cache_hint.has_fragment_program())
+			{
+				ps5::rsxfast::stats().fp_ucode_dirty++;
+			}
+
+			if (ps5::rsxfast::on(ps5::rsxfast::fphint))
+			{
+				hint_flags &= ~u32{rsx::pipeline_state::fragment_program_state_dirty};
+			}
+
+			m_program_cache_hint.invalidate(hint_flags);
+		}
+#else
 		m_program_cache_hint.invalidate(m_graphics_state.load());
+#endif
 
 		if (u32 export_ctrl = get_fragment_program_export_config();
 			(current_fragment_program.ctrl & fs_export_config_mask) != export_ctrl)
@@ -2366,7 +2554,15 @@ namespace rsx
 
 		if (REGS(m_ctx)->msaa_alpha_to_coverage_enabled())
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			const bool is_multiple_samples = REGS(m_ctx)->surface_antialias() != rsx::surface_antialiasing::center_1_sample && !ps5_aaflat_active;
+			if (ps5_aaflat_active)
+			{
+				ps5::rsxfast::stats().af_a2c++;
+			}
+#else
 			const bool is_multiple_samples = REGS(m_ctx)->surface_antialias() != rsx::surface_antialiasing::center_1_sample;
+#endif
 			if (!backend_config.supports_hw_a2c || (!is_multiple_samples && !backend_config.supports_hw_a2c_1spp))
 			{
 				// Emulation required
@@ -2605,7 +2801,14 @@ namespace rsx
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-rsx: counted for fphint's line (a hint kept through the state change, then dropped for different properties).
+		const bool ps5_had_hint = m_program_cache_hint.has_fragment_program();
 		m_program_cache_hint.invalidate_fragment_program(current_fragment_program);
+		ps5::rsxfast::stats().fp_state_dirty += (ps5_had_hint && !m_program_cache_hint.has_fragment_program()) ? 1 : 0;
+#else
+		m_program_cache_hint.invalidate_fragment_program(current_fragment_program);
+#endif
 
 		if (zeta_was_cyclic && zeta_was_cyclic != m_graphics_state.test(rsx::zeta_address_is_cyclic))
 		{
@@ -2720,6 +2923,19 @@ namespace rsx
 			{
 				Emu.Pause();
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// m57: the frame profiler's record of this frame, with any renderer (ps5/platform/ps5_frameprof.h).
+			if (ps5::frameprof::g_on)
+			{
+				ps5::frameprof::flip({info.stats.draw_calls, info.stats.submit_count, info.stats.vertex_cache_request_count, info.stats.vertex_cache_miss_count,
+					performance_counters.idle_time.load()});
+			}
+
+			// m79: the session log's frame times (ps5/platform/ps5_sessionlog.h): a TSC read and a store while a game runs.
+			ps5::sessionlog::flip();
+			ps5_publish_idle(false); // PS5SX3 TB19: the waits that ended since (semaphore acquires) reach rsx_busy
+#endif
 		}
 
 		last_host_flip_timestamp = get_system_time();
@@ -2870,9 +3086,139 @@ namespace rsx
 
 	void thread::flush_fifo()
 	{
-		// Make sure GET value is exposed before sync points
-		fifo_ctrl->sync_get();
+		if (!fifo_ctrl->get_is_read_pointer())
+		{
+			// Make sure GET value is exposed before sync points (PS5SX3 TB19.5: every game but those g_fifo_get_read_pointer names)
+			fifo_ctrl->sync_get();
+			fifo_ctrl->invalidate_cache();
+			return;
+		}
+
+		// Upstream RPCS3 #19606 (no caller there any more: NV406E semaphore acquire no longer flushes)
 		fifo_ctrl->invalidate_cache();
+		fifo_ctrl->fetch_u32(fifo_ctrl->get_pos());
+	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19: see RSXThread.h. Relaxed stores only; the reader (the session log, once a second) clamps what a store in between skews.
+	void thread::ps5_publish_idle(bool idle_now)
+	{
+		auto& c = ps5::rsxmem::g_counters;
+
+		if (!idle_now)
+		{
+			c.rsx_idle_since_us.store(0, std::memory_order_relaxed);
+		}
+
+		c.rsx_idle_us.store(ps5_idle_carry + performance_counters.idle_time.load(), std::memory_order_relaxed);
+
+		if (idle_now)
+		{
+			c.rsx_idle_since_us.store(performance_counters.FIFO_idle_timestamp, std::memory_order_relaxed);
+		}
+	}
+#endif
+
+	// RPCS3-PS5 (PS5SX3 TB13): the RSX has had nothing to do for idle_us while the game runs. Once per idle stretch: the FIFO's
+	// registers, the last label it wrote with the GET seen just before it, and the PPU threads that are not in a system call (their
+	// guest address, link register and the code there). A game that freezes this way has a PPU thread spinning in its own code on
+	// something the RSX was to do; the address tells which loop (Ratchet & Clank Future: Tools of Destruction spins on
+	// "PUT == the GET it read after its end-of-frame label", upstream RPCS3 #19600; with LLVM the address is that of the function
+	// or of the last call, not of the instruction).
+	void thread::ps5_report_long_empty_fifo(u64 idle_us)
+	{
+		if (!Emu.IsRunning() || !ctrl)
+		{
+			return;
+		}
+
+		std::string ppus;
+		u32 waiting = 0;
+		std::vector<std::string> waits;
+
+		idm::select<named_thread<ppu_thread>>([&](u32, named_thread<ppu_thread>& ppu)
+		{
+			if (ppu.state & (cpu_flag::wait + cpu_flag::exit))
+			{
+				waiting++;
+
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 TB17.7 (Test Drive Unlimited 2): what each waiting thread waits in and on (the system call and its first arguments,
+				// e.g. the lwcond and lwmutex), and from where in the game (the guest stack's back chain: each frame's first doubleword is the
+				// caller's stack pointer, and the LR save slot is 16 bytes into the caller's frame).
+				if (!(ppu.state & cpu_flag::exit))
+				{
+					std::string line = fmt::format("PS5:   %s waits", ppu.get_name());
+
+					if (const char* func = ppu.current_function)
+					{
+						fmt::append(line, " in %s(0x%llx, 0x%llx, 0x%llx)", func, ppu.syscall_args[0], ppu.syscall_args[1], ppu.syscall_args[2]);
+					}
+					else
+					{
+						line += " outside a system call";
+					}
+
+					fmt::append(line, ", LR 0x%x, callers", static_cast<u32>(ppu.lr));
+
+					for (u64 sp = ppu.gpr[1], i = 0; i < 6; i++)
+					{
+						if (sp % 8 || sp >> 32 || !vm::check_addr(static_cast<u32>(sp), vm::page_readable, 8))
+						{
+							break;
+						}
+
+						const u64 caller_sp = vm::read64(static_cast<u32>(sp));
+
+						if (caller_sp <= sp || caller_sp % 8 || caller_sp >> 32 || !vm::check_addr(static_cast<u32>(caller_sp + 16), vm::page_readable, 8))
+						{
+							break;
+						}
+
+						fmt::append(line, " 0x%x", static_cast<u32>(vm::read64(static_cast<u32>(caller_sp + 16))));
+						sp = caller_sp;
+					}
+
+					waits.push_back(std::move(line));
+				}
+#endif
+				return;
+			}
+
+			const u32 cia = ppu.cia;
+			fmt::append(ppus, "; %s: CIA 0x%x, LR 0x%x", ppu.get_name(), cia, static_cast<u32>(ppu.lr));
+
+			if (cia % 4 == 0 && vm::check_addr(cia, vm::page_readable, 16))
+			{
+				fmt::append(ppus, ", code %08x %08x %08x %08x", vm::read32(cia), vm::read32(cia + 4), vm::read32(cia + 8), vm::read32(cia + 12));
+			}
+		});
+
+		rsx_log.warning("PS5: the FIFO has been empty for %u s while the game runs: GET=0x%x, PUT=0x%x, REF=0x%x, the FIFO at 0x%x; "
+			"the last label 0x%x = 0x%x by the command at 0x%x (GET just before it 0x%x); PPU threads outside a system call%s (%u waiting)",
+			static_cast<u32>(idle_us / 1'000'000), +ctrl->get, +ctrl->put, +ctrl->ref, fifo_ctrl ? fifo_ctrl->get_pos() : 0,
+			last_label_addr, last_label_value, last_label_fifo_pos, last_label_get_before, ppus.empty() ? ": none" : ppus.c_str(), waiting);
+
+		// Upstream RPCS3 #19606's debug values (its dump_regs prints them only in a fatal error's dump): the last jump / call / return,
+		// the code it started, the return address and the last NV406E semaphore acquire.
+		rsx_log.warning("PS5: the FIFO's last jump from 0x%x, code from 0x%x, return address 0x%x; the last semaphore acquire at 0x%x on 0x%x",
+			last_code_jump, last_known_code_start, fifo_ret_addr, last_sema_cmd, last_sema_addr);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB17.7: the waiting PPU threads, then the RSX's last events with what the game's interrupt thread did with each and the
+		// last wake-ups PPU threads gave (sys_rsx.cpp), so a freeze with every thread waiting names the wake-up that did not come.
+		rsx_log.warning("PS5: the waiting PPU threads (the system call and its first arguments, the link register, the callers from the guest stack):");
+
+		for (const std::string& line : waits)
+		{
+			rsx_log.warning("%s", line);
+		}
+
+		for (const std::string& line : sys_rsx_ps5_trail_lines())
+		{
+			rsx_log.warning("%s", line);
+		}
+#endif
 	}
 
 	std::pair<u32, u32> thread::try_get_pc_of_x_cmds_backwards(s32 count, u32 get) const
@@ -2974,11 +3320,32 @@ namespace rsx
 
 			// Check timestamp of last tracked cmd
 			// Shorten the range of forbidden difference if driver wake-up delay is used
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB22: and only when no frame was flipped since that oldest recovery (ps5_title_quirks.h fifo_recovery_hopeless): a game
+			// that still flips frames is recovered again instead of ended
+			if (ps5::quirks::fifo_recovery_hopeless(current_time, cmd_info.timestamp, g_cfg.video.driver_wakeup_delay, int_flip_index, cmd_info.flip_index))
+			{
+				// Probably hopeless
+				kill_itself = true;
+			}
+			else if (current_time - cmd_info.timestamp < 2'000'000u - std::min<u32>(g_cfg.video.driver_wakeup_delay * 700, 1'400'000))
+			{
+				static atomic_t<u32> s_kept = 0;
+
+				if (s_kept++ < 10)
+				{
+					rsx_log.warning("PS5: 20 FIFO recoveries in %llu ms, but %llu frame(s) were flipped since the first of them: the game still runs, "
+						"so the FIFO is recovered again instead of ended as dead (TB22, ps5_title_quirks.h fifo_recovery_hopeless)",
+						(current_time - cmd_info.timestamp) / 1000, int_flip_index - cmd_info.flip_index);
+				}
+			}
+#else
 			if (current_time - cmd_info.timestamp < 2'000'000u - std::min<u32>(g_cfg.video.driver_wakeup_delay * 700, 1'400'000))
 			{
 				// Probably hopeless
 				kill_itself = true;
 			}
+#endif
 
 			// Erase the last command from history, keep the size of the queue the same
 			recovered_fifo_cmds_history.pop();
@@ -3002,7 +3369,7 @@ namespace rsx
 			rsx::thread::end();
 		}
 
-		recovered_fifo_cmds_history.push({fifo_ctrl->last_cmd(), current_time});
+		recovered_fifo_cmds_history.push({fifo_ctrl->last_cmd(), current_time, int_flip_index});
 	}
 
 	void thread::dump_misc(std::string& ret, std::any& custom_data) const
@@ -3098,9 +3465,11 @@ namespace rsx
 
 	void thread::dump_regs(std::string& result, std::any& /*custom_data*/) const
 	{
-		if (ctrl)
+		if (ctrl && fifo_ctrl)
 		{
-			fmt::append(result, "FIFO: GET=0x%07x, PUT=0x%07x, REF=0x%08x\n", +ctrl->get, +ctrl->put, +ctrl->ref);
+			fmt::append(result, "FIFO: EXEC=0x%x, GET=0x%07x, PUT=0x%07x, REF=0x%08x\n", fifo_ctrl->get_pos(), +ctrl->get, +ctrl->put, +ctrl->ref);
+			fmt::append(result, "FIFO: RET-ADDR=0x%x, Code=0x%x, Jump=0x%x\n", fifo_ret_addr, last_known_code_start, last_code_jump);
+			fmt::append(result, "FIFO: Semaphore Acquire: pos=0x%x, address=0x%x\n", last_sema_cmd, last_sema_addr);
 		}
 
 		for (u32 i = 0; i < 1 << 14; i++)
@@ -3367,6 +3736,9 @@ namespace rsx
 			else
 				performance_counters.approximate_load = 0u;
 
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_idle_carry += idle; // PS5SX3 TB19: kept for the session log's rsx_busy (ps5_publish_idle)
+#endif
 			performance_counters.idle_time = 0;
 			performance_counters.sampled_frames = 0;
 			performance_counters.last_update_timestamp = timestamp;
@@ -3419,7 +3791,12 @@ namespace rsx
 				{
 					rsx_log.success("Capture successful: %s", file_path);
 					frame_capture.reset();
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5 (m76): the game goes on after a capture (ps5.yml "RSX Capture At Seconds"); the Qt frontend pauses for a look.
+					rsx_log.notice("Capture written; the game is not paused on the console");
+#else
 					pause_emulator = true;
+#endif
 				}
 				else
 				{
@@ -3488,6 +3865,10 @@ namespace rsx
 		// Reset current stats
 		m_frame_stats = {};
 		m_profiler.enabled = !!g_cfg.video.debug_overlay;
+#ifdef RPCS3_PLATFORM_PS5
+		// The PS5's GPU profile sums up the stage times (VKGSRender::flip hands each frame's over), which are measured only while this is on
+		m_profiler.enabled = m_profiler.enabled || ps5_gpuprof_rsx_timing();
+#endif
 	}
 
 	f64 thread::get_cached_display_refresh_rate()
@@ -3586,11 +3967,32 @@ namespace rsx
 			break;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB11 (ps5/video/ps5_latency.h): with the vblank at 59.94 Hz (Vblank NTSC Fixup, which the console sets on a 59.94 Hz display)
+		// the 30, 60 and 120 fps limits follow it: 30.000 frames a second against a display that shows 29.97 fills its FIFO queue, and
+		// every frame is then shown that many refreshes later.
+		if (g_cfg.video.vblank_ntsc && (frame_limit == frame_limit_type::_30 || frame_limit == frame_limit_type::_60 || frame_limit == frame_limit_type::_120 ||
+			frame_limit == frame_limit_type::_auto))
+		{
+			limit = limit * 1000. / 1001.;
+		}
+#endif
+
 		if (double limit2 = g_cfg.video.second_frame_limit; limit2 >= 0.1 && (limit2 < limit || !limit))
 		{
 			// Apply a second limit
 			limit = limit2;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB18: PS3 Native has no rate (0 above): its flip waits for the vblank the game asks for (below). A second frame limit took the
+		// empty place, so while frame generation held the game (its latency hold is the second limit: 29.92 at 59.94 Hz, 59.89 or 39.91 at
+		// 119.88 Hz; VKPresent.cpp) the vblank wait never ran: a game made for 30 ran at 60 on a 120 Hz display, and the games RPCS3's config
+		// database gives PS3 Native (Tales of Graces f: 30 on the field, 60 in battles, its logic counted in frames) lost the PS3's flip timing.
+		// Here the vblank wait stays and the second limit holds the flip on top of it, in whole vblanks (below): the flip goes at the first
+		// vblank at or after the hold's time. Without a second limit nothing changes.
+		const double ps3_native_hold = frame_limit == frame_limit_type::_ps3 ? std::exchange(limit, 0.) : 0.;
+#endif
 
 		if (limit)
 		{
@@ -3604,6 +4006,9 @@ namespace rsx
 					const auto delay_us = target_rsx_flip_time - time;
 					lv2_obj::wait_timeout(delay_us, nullptr, false);
 					performance_counters.idle_time += delay_us;
+#ifdef RPCS3_PLATFORM_PS5
+					ps5::latency::add_limiter_wait_us(delay_us); // TB13.2: frame generation's Auto (ps5/launcher/ps5_launcher_framegen.h)
+#endif
 				}
 			}
 
@@ -3629,12 +4034,69 @@ namespace rsx
 				return;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// The hold in whole vblanks (ps5::latency::hold_defers): at a vblank, while the hold's time is more than 1 ms away, the flip waits for
+			// the next vblank as above, the RSX thread free meanwhile; a sleep here would put the flip between two vblanks and take its time from
+			// the game's next frame. The flips the game queues meanwhile are counted in flip_notification_count. Not the run's first flip, nor a
+			// flip that waits for no vblank (below).
+			if (ps3_native_hold > 0. && requested_vsync && int_flip_index && ps5::latency::hold_defers(get_system_time(), target_rsx_flip_time))
+			{
+				if (!ps5_hold_since)
+				{
+					ps5_hold_since = get_system_time();
+				}
+
+				vblank_at_flip = +vblank_count;
+				async_flip_requested |= flip_request::emu_requested;
+				async_flip_buffer = buffer;
+				return;
+			}
+#endif
+
 			vblank_at_flip = umax;
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (ps3_native_hold > 0.)
+			{
+				const u64 now = get_system_time();
+
+				if (ps5_hold_since)
+				{
+					// frame generation's Auto reads the time the hold kept a ready flip back as the limiter's sleep (above)
+					ps5::latency::add_limiter_wait_us(now - ps5_hold_since);
+				}
+
+				if (requested_vsync)
+				{
+					// the hold's next time: one hold after this one (at most a vblank made up after a late flip)
+					target_rsx_flip_time = ps5::latency::hold_next_target(now, target_rsx_flip_time, ps3_native_hold,
+						ps5::latency::vblank_period_us(static_cast<u64>(g_cfg.video.vblank_rate.get()), g_cfg.video.vblank_ntsc.get()));
+				}
+				else
+				{
+					// a flip that waits for no vblank: the limiter's sleep, as for the other limits (ps5::latency::limit_flip: its arithmetic)
+					const auto step = ps5::latency::limit_flip(now, target_rsx_flip_time, ps3_native_hold, !int_flip_index);
+
+					if (step.wait_us)
+					{
+						lv2_obj::wait_timeout(step.wait_us, nullptr, false);
+						performance_counters.idle_time += step.wait_us;
+						ps5::latency::add_limiter_wait_us(step.wait_us);
+					}
+
+					target_rsx_flip_time = step.next_target_us;
+				}
+			}
+#endif
 		}
 		else
 		{
 			flip_notification_count = 1;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_hold_since = 0; // a hold's wait before this flip, if any, was counted above
+#endif
 
 		int_flip_index += flip_notification_count;
 

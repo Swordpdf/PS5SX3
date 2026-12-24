@@ -29,6 +29,13 @@ namespace rsx
 			compiled_resource get_compiled() override;
 
 			s32 show(const SceNpTrophyDetails& trophy, const std::vector<uchar>& trophy_icon_buffer);
+
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5: the pop-ups take turns through a queue that lives as long as the process, and the PS5 title runs one game
+			// after another in one process: a pop-up destroyed before its turn ended (its game was left right after an unlock) would
+			// hold the queue for every later game. ps5/platform/ps5_trophies.cpp starts a new queue when a game starts.
+			static void reset_queue();
+#endif
 		};
 	}
 }

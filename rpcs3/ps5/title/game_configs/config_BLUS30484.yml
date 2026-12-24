@@ -1,0 +1,12 @@
+# Resonance of Fate (BLUS30484, North America). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB16.5: the game freezes after its intro cutscene with the SPU recompiler (a black screen, the game still running: SPURS
+# kernels busy, rsx::thread waiting, no flip). Two PS5 runs stopped there at the same point, about 110 s after the first frame: TB3
+# NPUB31205 (PSN, FW 13.09) and TB16.3 BLES00789 (disc .dec.iso, FW 10.20). Upstream RPCS3 issue #19860 ("freezes
+# after the intro cutscene with SPU LLVM"): the game's SPU code races its own MFC transfers (PR #8514, "Resonance Of Fate: Intro ->
+# Ingame", MFC commands shuffling, then only in the SPU interpreters); SPU LLVM got it in upstream PR #19873 (2026-10-19), which this
+# build does not have. RPCS3's config database sets "SPU Decoder: Interpreter (dynamic)" for BLES00789, BLUS30484, NPEB01348 and
+# NPJB90223 (and for BLJM60187 with "MFC Commands Shuffling Limit: 1", which game_configs_wiki has); make-wiki-configs.py leaves
+# decoders out, so it never reached the PS5. Expect it to run slower than with the recompiler.
+Core:
+  SPU Decoder: "Interpreter (dynamic)"

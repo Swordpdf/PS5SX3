@@ -34,6 +34,17 @@
 
 LOG_CHANNEL(ppu_loader);
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (m56): ps5.yml "Savestate Patches" (rpcs3/ps5/platform/ps5_main.cpp).
+extern bool ps5_savestate_patches();
+// RPCS3-PS5 (PS5SX3 TB13): the main executable has loaded and been patched, with this many SPU programs in it (ps5_patch_defaults.cpp).
+extern void ps5_patch_exec_loaded(u32 spu_images);
+// RPCS3-PS5 (PS5SX3 TB22): what the patches applied next on this thread are for: a savestate's executable gets the required rows only
+// (ps5_patch_defaults.cpp; ps5/platform/ps5_patch_rows.h, patches_at_load); (false, false) after.
+extern void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches);
+#include "ps5/platform/ps5_cheats_runtime.h"
+#endif
+
 extern std::string ppu_get_function_name(const std::string& _module, u32 fnid);
 extern std::string ppu_get_variable_name(const std::string& _module, u32 vnid);
 extern void ppu_register_range(u32 addr, u32 size);
@@ -1178,11 +1189,14 @@ void init_ppu_functions(utils::serial* ar, bool full = false)
 	}
 }
 
-static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu_segment& seg)
+// RPCS3-PS5 (PS5SX3 TB13): returns how many SPU programs (ELF images) it found in the segment (ps5_patch_exec_loaded).
+static u32 ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu_segment& seg)
 {
+	u32 spu_images = 0;
+
 	if (!seg.size)
 	{
-		return;
+		return spu_images;
 	}
 
 	const bool is_firmware = mod.path.starts_with(vfs::get("/dev_flash/"));
@@ -1403,6 +1417,8 @@ static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu
 			continue;
 		}
 
+		spu_images++;
+
 		// Segment info dump
 		std::string name;
 		std::string dump;
@@ -1472,13 +1488,22 @@ static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB22): from a savestate too, which RPCS3 leaves out: the required patches (God of War: Ascension's Disable SPU MLAA),
+		// every patch with ps5.yml "Savestate Patches" (ps5/platform/ps5_patch_rows.h, patches_at_load). The image is read from the game's memory,
+		// so one that the savestate holds patched has another hash and matches no patch.
+		ps5_patch_load_from_savestate(!!Emu.DeserialManager(), ps5_savestate_patches());
+#endif
+
 		// Try to patch each segment, will only succeed if the address exists in SPU local storage
 		for (const auto& prog : obj.progs)
 		{
+#ifndef RPCS3_PLATFORM_PS5
 			if (Emu.DeserialManager())
 			{
 				break;
 			}
+#endif
 
 			// Apply the patch
 			g_fxo->get<patch_engine>().apply(applied, hash, [&](u32 addr, u32 /*size*/) { return addr + elf_header + prog.p_offset; }, prog.p_filesz, prog.p_vaddr);
@@ -1489,6 +1514,10 @@ static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu
 				g_fxo->get<patch_engine>().apply(applied, Emu.GetTitleID() + '-' + hash, [&](u32 addr, u32 /*size*/) { return addr + elf_header + prog.p_offset; }, prog.p_filesz, prog.p_vaddr);
 			}
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_patch_load_from_savestate(false, false);
+#endif
 
 		if (applied.empty())
 		{
@@ -1502,6 +1531,8 @@ static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu
 		prefix_addr += ::narrow<u32>(obj.highest_offset - 4);
 		prev_bound = prefix_addr + 4;
 	}
+
+	return spu_images;
 }
 
 void try_spawn_ppu_if_exclusive_program(const ppu_module<lv2_obj>& m)
@@ -2465,17 +2496,65 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 		hash[5 + i * 2] = pal[_main.sha1[i] & 15];
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m81): a virtual load (ppu_precompile's other executables of the game's folders, on its worker while the game boots)
+	// leaves the running game's hash alone: the home menu's Game patches page reads it (ps5/platform/ps5_patch_menu.cpp).
+	if (!virtual_load)
+#endif
 	Emu.SetExecutableHash(hash);
 
 	// Apply the patch
 	std::vector<u32> applied;
-	g_fxo->get<patch_engine>().apply(applied, !ar ? hash : std::string{}, [&](u32 addr, u32 size) { return _main.get_ptr<u8>(addr, size);  });
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m56): ps5.yml "Savestate Patches": a game booted from a savestate gets its patches too. RPCS3 leaves them out (the
+	// savestate's memory is the game's as it was saved, with the patches it had then); a bench at a savestate needs them, and the
+	// patches that write words (be32 and the like) write the same words again into a savestate made with them.
+	const bool patch_now = !ar || ps5_savestate_patches();
 
-	if (!ar && !Emu.GetTitleID().empty())
+	// PS5SX3 TB22: without it, the patches the game needs to run (the required rows: God of War: Ascension 01.12's MoveLocalMemory guard and
+	// Disable MLAA). A savestate made before they shipped, or with them off, has none of them in its memory: TB20-TB21 reports, 2 of the game's 9
+	// boots from a savestate at 01.12 trapped on "MoveLocalMemory dst offset error", none of its 613 normal boots. Their words written again
+	// into a savestate that has them change nothing; the guard's calloc gets a new code cave and the old one is no longer reached. The cheats
+	// below stay a savestate's as before (patch_now).
+	const bool patch_any = patch_now || ar;
+	ps5_patch_load_from_savestate(!!ar, ps5_savestate_patches());
+#else
+	const bool patch_now = !ar;
+	const bool patch_any = patch_now;
+#endif
+	g_fxo->get<patch_engine>().apply(applied, patch_any ? hash : std::string{}, [&](u32 addr, u32 size) { return _main.get_ptr<u8>(addr, size);  });
+
+	if (patch_any && !Emu.GetTitleID().empty())
 	{
 		// Alternative patch
 		g_fxo->get<patch_engine>().apply(applied, Emu.GetTitleID() + '-' + hash, [&](u32 addr, u32 size) { return _main.get_ptr<u8>(addr, size); });
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_patch_load_from_savestate(false, false);
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m81): the cheats that are on write the game's code here, as a patch does, before the PPU compiles it (with LLVM a
+	// change made once the game runs does not reach the compiled code; ps5/platform/ps5_cheats_runtime.h). Not in a virtual load:
+	// ppu_precompile loads the game's other executables that way, on its worker while the game boots, and the cheats are the game's.
+	if (patch_now && !virtual_load)
+	{
+		ps5::cheats::boot_writes(applied, [&](u32 addr, u32 size) { return _main.get_ptr<u8>(addr, size); }, [&](u32 addr, u32 size)
+		{
+			for (const ppu_segment& seg : _main.segs)
+			{
+				// A segment the ELF loads and runs (PF_X), with the bytes inside it.
+				if ((seg.flags & 0x1) && addr >= seg.addr && u64{addr} + size <= u64{seg.addr} + seg.filesz)
+				{
+					return true;
+				}
+			}
+
+			return false;
+		});
+	}
+#endif
 
 	if (!applied.empty() || ar)
 	{
@@ -2518,10 +2597,23 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 	ppu_initialize_modules(&link, ar);
 
 	// Embedded SPU elf patching
+	u32 spu_images = 0;
+
 	for (const auto& seg : _main.segs)
 	{
-		ppu_check_patch_spu_images(_main, seg);
+		spu_images += ppu_check_patch_spu_images(_main, seg);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB13): the game's executable and its SPU programs are patched: a version that got none of the patches it needs to
+	// run is named on screen (ps5/platform/ps5_patch_defaults.cpp). Not for a virtual load (ppu_precompile's other executables).
+	if (!virtual_load)
+	{
+		ps5_patch_exec_loaded(spu_images);
+	}
+#else
+	static_cast<void>(spu_images);
+#endif
 
 	// Static HLE patching
 	if (g_cfg.core.hook_functions && !virtual_load)

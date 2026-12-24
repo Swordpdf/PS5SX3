@@ -1,0 +1,23 @@
+--- a/llvm/lib/Support/SmallVector.cpp
++++ b/llvm/lib/Support/SmallVector.cpp
+@@ -40,6 +40,12 @@
+ static_assert(sizeof(SmallVector<void *, 0>) ==
+                   sizeof(unsigned) * 2 + sizeof(void *),
+               "wasted space in SmallVector size 0");
++// The PS4/PS5 ABI does not let an empty base at offset 0 raise a class's alignment (clang's
++// RecordLayoutBuilder: "On PS4/PS5, don't update the alignment"), so SmallVector<T, 0>, whose only
++// alignas(T) is its empty storage base, keeps the header's alignment there. Every file is laid out
++// by the same rule, and a size-0 vector never stores an element inline (getFirstEl() is only its
++// "small" sentinel), so only these checks of the usual layout are left out. RPCS3-PS5.
++#if !defined(__SCE__)
+ static_assert(alignof(SmallVector<Struct16B, 0>) >= alignof(Struct16B),
+               "wrong alignment for 16-byte aligned T");
+ static_assert(alignof(SmallVector<Struct32B, 0>) >= alignof(Struct32B),
+@@ -48,6 +54,7 @@
+               "missing padding for 16-byte aligned T");
+ static_assert(sizeof(SmallVector<Struct32B, 0>) >= alignof(Struct32B),
+               "missing padding for 32-byte aligned T");
++#endif
+ static_assert(sizeof(SmallVector<void *, 1>) ==
+                   sizeof(unsigned) * 2 + sizeof(void *) * 2,
+               "wasted space in SmallVector size 1");

@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#endif
 #include "VKCommandStream.h"
 #include "VKResourceManager.h"
 #include "vkutils/descriptors.h"
@@ -42,7 +45,13 @@ namespace vk
 			.pSignalSemaphores = submit_info.signal_semaphores.data()
 		};
 
+#ifdef RPCS3_PLATFORM_PS5
+		const u64 fp_start = ps5::frameprof::now();
+#endif
 		vkQueueSubmit(submit_info.queue, 1, &info, submit_info.pfence->handle);
+#ifdef RPCS3_PLATFORM_PS5
+		ps5::frameprof::add_timed(ps5::frameprof::event::vk_submit, fp_start); // m57
+#endif
 		release_global_submit_lock();
 
 		// Signal fence

@@ -1,0 +1,16 @@
+# Call of Duty Classic (NPUB30065). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). The game's PSN releases are
+# NPUB30065 and NPUB30153 (the American store) and NPEB00101 and NPEB00113 (Europe, NPEB00113 the French version), by Sony's title
+# database and its store's packages: every one gets the same file.
+# At the end of the second mission (burnville) the third (dawnville) stops loading and the game drops to its main menu, every time: it
+# prints "COM ERROR - Max number of disconnected paths exceeded" (TTY.log) while the level's AI is set up, and Resume Game goes back to
+# the last checkpoint of burnville. Upstream RPCS3 #14261 (the same, open since 2023). The Xbox 360 release did the same on Xenia ("Cannot
+# proceed to Mission 3", the load bar at 40-45%) until Xenia Canary PR #1055 kept a NaN's quiet bit through its single/double conversions
+# ("Fixes 58410957 mission 3 load"; a Xenia report played it to the end since). The PPU's lfs and stfs move a NaN's bits as they are
+# (PowerPC Book I); the x86 conversions RPCS3 does them with set a signalling NaN's quiet bit. "PPU Exact Single NaN Loads and Stores"
+# makes them exact for NaNs (ps5/platform/ps5_single_nan.h; PPUTranslator.cpp, PPUInterpreter.cpp).
+# Required ("# required"): it goes over the person's ps5.yml and over a configuration file of their own too (shelf_merge.h), and stays
+# when the game's Recommended settings switch is off (it was off in the reports): without it the campaign cannot go past the second
+# mission. Not yet run on a console with it.
+Core:
+  PPU Exact Single NaN Loads and Stores: true  # required

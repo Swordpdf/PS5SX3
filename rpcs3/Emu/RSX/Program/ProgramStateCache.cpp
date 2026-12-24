@@ -589,8 +589,10 @@ usz fragment_program_utils::get_fragment_program_ucode_size(const void* ptr)
 	{
 		const v128 inst = v128::loadu(instBuffer, instIndex);
 		const bool end = (inst._u32[0] >> 8) & 0x1;
+		// PS5SX3 TB25: upstream RPCS3 a997a0fc3 (#20173): a flow control instruction has no data slot (SRC1.opcode_hi)
+		const bool is_flow_control = !!(inst._u32[2] & 0x800000);
 
-		if (is_any_src_constant(inst))
+		if (!is_flow_control && is_any_src_constant(inst))
 		{
 			instIndex += 2;
 			if (end)
@@ -638,7 +640,13 @@ fragment_program_utils::fragment_program_metadata fragment_program_utils::analys
 	{
 		const auto inst = v128::loadu(instBuffer, index);
 		const auto d0 = OPDEST::from_be32(inst._u32[0]);
-		const auto opcode = static_cast<rsx::assembler::FP_opcode>(d0.opcode);
+		// PS5SX3 TB25: upstream RPCS3 a997a0fc3 (#20173, hardware-tested): the opcode's high bit is SRC1.opcode_hi, so the flow control
+		// instructions (0x40-0x45) are seen, and they have no data slot after them. Before, a flow control word whose source fields looked
+		// like a literal skipped the next instruction here while the CFG (FPToCFG.cpp) decoded it: the ucode length, hash and compare could
+		// end short of what the decompiler reads, and the shader cache keeps only ucode_length bytes, so a cached program could decompile
+		// from past its end at the next boot (Call of Duty 3's boot crashes in TB24.1 came while its cache loaded).
+		const auto opcode_hi = (inst._u32[2] >> 23u) & 0x1u; // SRC1::from_be32(inst._u32[2]).opcode_hi
+		const auto opcode = static_cast<rsx::assembler::FP_opcode>(d0.opcode | (opcode_hi << 6));
 
 		switch (opcode)
 		{
@@ -678,9 +686,10 @@ fragment_program_utils::fragment_program_metadata fragment_program_utils::analys
 			break;
 		}
 
-		if (is_any_src_constant(inst))
+		if (!opcode_hi && is_any_src_constant(inst))
 		{
 			// Instruction references constant, skip one slot occupied by data
+			// NOTE: Data slots are not skipped by flow-control instructions
 			index++;
 			result.program_constants_buffer_length += 16;
 		}
@@ -710,10 +719,13 @@ usz fragment_program_utils::get_fragment_program_ucode_hash(const RSXFragmentPro
 		acc0 += tmp0;
 		const usz tmp1 = std::rotr(inst._u64[1], (instIndex * 2) + 1);
 		acc1 += tmp1;
-		// Skip constants
-		if (fragment_program_utils::is_any_src_constant(inst))
-			instIndex++;
 
+		// Skip constants (PS5SX3 TB25: upstream RPCS3 a997a0fc3, a flow control instruction has no data slot)
+		if (const auto is_flow_control = !!(inst._u32[2] & 0x800000);
+			!is_flow_control && fragment_program_utils::is_any_src_constant(inst))
+		{
+			instIndex++;
+		}
 	}
 	return acc0 + acc1;
 }
@@ -755,9 +767,12 @@ bool fragment_program_compare::operator()(const RSXFragmentProgram& binary1, con
 			return false;
 		}
 
-		// Skip constants
-		if (fragment_program_utils::is_any_src_constant(inst1))
+		// Skip constants (PS5SX3 TB25: upstream RPCS3 a997a0fc3, a flow control instruction has no data slot)
+		if (const auto is_flow_control = !!(inst1._u32[2] & 0x800000);
+			!is_flow_control && fragment_program_utils::is_any_src_constant(inst1))
+		{
 			instIndex++;
+		}
 	}
 	
 	return true;

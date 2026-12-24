@@ -2,6 +2,10 @@
 
 #if defined(__linux__) || defined(__APPLE__)
 #define USE_FUTEX
+#elif defined(RPCS3_PLATFORM_PS5)
+// RPCS3-PS5 (TB15.3): futex() is the console's _umtx_op wait/wake on the cond's own word (Utilities/sync.h), not a mutex and a
+// condition variable per waiter (USE_STD, up to TB15.2).
+#define USE_FUTEX
 #elif !defined(_WIN32)
 #define USE_STD
 #endif
@@ -1062,10 +1066,26 @@ atomic_wait_engine::wait(const void* data, u32 old_value, u64 timeout, atomic_wa
 	{
 		if (s_tls_one_time_wait_cb)
 		{
+#ifdef USE_STD
+			// The callback runs unlocked. It may notify threads (an SPU thread's does, lv2_obj::notify_all()), this thread's own
+			// address among them, and a notification locks the mutex that is held here: a deadlock for a mutex that does not check,
+			// std::system_error ("Resource deadlock avoided") for one that does (the PS5's). Two waiters whose callbacks notify
+			// each other's addresses would lock in opposite orders, too. A notification that arrives meanwhile is not lost: it
+			// sets cond->sync first, which is read below with the lock held, before this thread sleeps.
+			lock.unlock();
+			const bool proceed = s_tls_one_time_wait_cb(attempts);
+			lock.lock();
+
+			if (!proceed)
+			{
+				break;
+			}
+#else
 			if (!s_tls_one_time_wait_cb(attempts))
 			{
 				break;
 			}
+#endif
 		}
 
 #ifdef USE_FUTEX

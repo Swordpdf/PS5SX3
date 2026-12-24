@@ -19,6 +19,7 @@
 
 #include <span>
 #include <deque>
+#include "cellSysutil_savestate.h"
 
 LOG_CHANNEL(cellSysutil);
 
@@ -193,6 +194,7 @@ struct sysutil_cb_manager
 	{
 		std::function<s32(ppu_thread&)> func;
 		std::shared_ptr<atomic_t<bool>> call_active;
+		u64 system_cmd = umax; // PS5SX3 TB13.1: the system command it delivers (sysutil_send_system_cmd), umax for other callbacks
 	};
 
 	std::deque<lf_queue<std::shared_ptr<atomic_t<bool>>>> registered_callbacks_abort_handles = []()
@@ -210,8 +212,31 @@ struct sysutil_cb_manager
 
 	lf_queue<dispatcher_cb> registered;
 
+	// PS5SX3 TB13.1: queued callbacks other than the home menu's commands (pushed, less those cellSysutilCheckCallback took)
+	atomic_t<s64> pending_game_cbs{0};
+
+	static bool is_game_cb(const dispatcher_cb& cb)
+	{
+		return cb.system_cmd == umax || sysutil_savestate::classify(cb.system_cmd) == sysutil_savestate::menu_cmd::none;
+	}
+
+	void push_cb(dispatcher_cb&& cb)
+	{
+		if (is_game_cb(cb))
+		{
+			pending_game_cbs++;
+		}
+
+		registered.push(std::move(cb));
+	}
+
 	atomic_t<bool> draw_cb_started{};
 	atomic_t<u64> read_counter{0};
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB18.2: CELL_SYSUTIL_REQUEST_EXITGAME was sent in this emulation: the game is leaving (sysutil_exit_game_requested)
+	atomic_t<bool> exit_game_requested{};
+#endif
 
 	SAVESTATE_INIT_POS(13);
 
@@ -224,6 +249,38 @@ struct sysutil_cb_manager
 
 	void save(utils::serial& ar)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB13.1: the home menu's own commands still queued (the menu closes after a savestate stopped the game) are left out, and
+		// the menu status says what the game saw last (cellSysutil_savestate.h). Other callbacks still fail the save, with a reason.
+		if (registered)
+		{
+			std::vector<sysutil_savestate::pending> queue;
+
+			for (auto&& cb : registered.pop_all())
+			{
+				queue.push_back({cb.system_cmd, !cb.call_active || *cb.call_active});
+			}
+
+			pending_game_cbs = 0;
+
+			const auto v = sysutil_savestate::check(queue);
+
+			if (!v.can_save)
+			{
+				fmt::throw_exception("%u sysutil callback(s) were still to be delivered to the game (%u of the home menu's)", v.others, v.menu_cmds);
+			}
+
+			if (v.menu_open_known)
+			{
+				if (auto status = g_fxo->try_get<SysutilMenuOpenStatus>())
+				{
+					status->active = v.menu_open_for_game;
+				}
+			}
+
+			cellSysutil.notice("Savestate: %u queued home menu command(s) left out (the game last saw the menu %s)", v.menu_cmds, v.menu_open_known && v.menu_open_for_game ? "open" : "closed");
+		}
+#endif
 		ensure(!registered);
 		ar(callbacks);
 	}
@@ -241,7 +298,7 @@ void sysutil_register_cb_with_id_internal(std::function<s32(ppu_thread&)>&& cb, 
 		::at32(cbm.registered_callbacks_abort_handles, call_id).push(info.call_active);
 	}
 
-	cbm.registered.push(std::move(info));
+	cbm.push_cb(std::move(info));
 }
 
 extern void sysutil_unregister_cb_with_id_internal(usz call_id)
@@ -290,18 +347,21 @@ extern s32 sysutil_send_system_cmd(u64 status, u64 param)
 		else if (status == CELL_SYSUTIL_REQUEST_EXITGAME)
 		{
 			abort_lv2_watchdog();
+#ifdef RPCS3_PLATFORM_PS5
+			cbm->exit_game_requested = true;
+#endif
 		}
 
 		for (sysutil_cb_manager::registered_cb cb : cbm->callbacks)
 		{
 			if (cb.callback)
 			{
-				cbm->registered.push(sysutil_cb_manager::dispatcher_cb{[=](ppu_thread& ppu) -> s32
+				cbm->push_cb(sysutil_cb_manager::dispatcher_cb{[=](ppu_thread& ppu) -> s32
 				{
 					// TODO: check it and find the source of the return value (void isn't equal to CELL_OK)
 					cb.callback(ppu, status, param, cb.user_data);
 					return CELL_OK;
-				}});
+				}, nullptr, status});
 
 				count++;
 			}
@@ -310,6 +370,31 @@ extern s32 sysutil_send_system_cmd(u64 status, u64 param)
 
 	return count;
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB13.1: callbacks other than the home menu's commands still queued for the game (Emulator::Kill gives the game a moment to read
+// them before a savestate stops it: sysutil_cb_manager::save cannot write them).
+extern usz get_sysutil_pending_game_callbacks()
+{
+	usz count = 0;
+
+	if (auto cbm = g_fxo->try_get<sysutil_cb_manager>())
+	{
+		count = static_cast<usz>(std::max<s64>(cbm->pending_game_cbs.load(), 0));
+	}
+
+	return count;
+}
+
+// PS5SX3 TB18.2: whether the game was sent the exit request (CELL_SYSUTIL_REQUEST_EXITGAME: Quit Game, an exit dialog) in this emulation;
+// false before the sysutil callback manager exists and after the emulation stopped. sys_prx keeps the memory of a module unloaded after it.
+extern bool sysutil_exit_game_requested()
+{
+	const auto cbm = g_fxo->try_get<sysutil_cb_manager>();
+
+	return cbm && cbm->exit_game_requested;
+}
+#endif
 
 extern u64 get_sysutil_cb_manager_read_count()
 {
@@ -688,7 +773,17 @@ error_code cellSysutilCheckCallback(ppu_thread& ppu)
 
 	auto& cbm = g_fxo->get<sysutil_cb_manager>();
 
-	for (auto&& func : cbm.registered.pop_all())
+	auto slice = cbm.registered.pop_all();
+
+	for (const auto& func : slice)
+	{
+		if (sysutil_cb_manager::is_game_cb(func))
+		{
+			cbm.pending_game_cbs--;
+		}
+	}
+
+	for (auto&& func : slice)
 	{
 		if (func.call_active && !*func.call_active)
 		{

@@ -64,6 +64,11 @@ namespace vk
 
 		vkDestroyInstance(m_instance, nullptr);
 		m_instance = VK_NULL_HANDLE;
+
+		// RPCS3-PS5: the physical devices belong to the instance that was just destroyed. An object that opens the same vk::instance again (the
+		// launcher's display does, after every game) must not keep their handles: enumerate_devices() builds them anew only when their count
+		// differs, so the old ones were handed out again, and the driver's memory behind them was freed (a call through one jumped to garbage).
+		gpus.clear();
 	}
 
 	void instance::enable_debugging()
@@ -181,6 +186,14 @@ namespace vk
 				found_surface_ext = true;
 			}
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+			// The console's only way to a screen: its VideoOut, as a display of the physical device.
+			if (support.is_supported(VK_KHR_DISPLAY_EXTENSION_NAME))
+			{
+				extensions.push_back(VK_KHR_DISPLAY_EXTENSION_NAME);
+				found_surface_ext = true;
+			}
+#endif
 			if (!found_surface_ext)
 			{
 				rsx_log.error("Could not find a supported Vulkan surface extension");
@@ -288,7 +301,8 @@ namespace vk
 	{
 		WSI_config surface_config
 		{
-			.supports_automatic_wm_reports = true
+			.supports_automatic_wm_reports = true,
+			.physical_device = dev
 		};
 		m_surface = make_WSI_surface(m_instance, window_handle, &surface_config);
 

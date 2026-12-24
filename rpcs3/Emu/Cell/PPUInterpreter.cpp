@@ -9,6 +9,7 @@
 #include "Emu/Cell/PPUAnalyser.h"
 #include "Emu/Cell/timers.hpp"
 #include "Emu/IdManager.h"
+#include "ps5/platform/ps5_single_nan.h"
 
 #include <bit>
 #include <cmath>
@@ -70,6 +71,7 @@ enum class ppu_exec_bit : u64
 	set_cr_stats,
 	set_call_history,
 	use_feed_data,
+	exact_single_nan, // PS5SX3: lfs*/stfs* move a NaN's bits as the PPU does ("PPU Exact Single NaN Loads and Stores")
 
 	__bitset_enum_max
 };
@@ -511,6 +513,35 @@ auto ppu_feed_data(ppu_thread& ppu, u64 addr)
 	}
 
 	return value;
+}
+
+// PS5SX3: the register lfs* gives for the word it loads, and the word stfs* stores for a register. With "PPU Exact Single NaN Loads and
+// Stores" a NaN keeps its bits, as on the PPU (the host's conversions set a signalling NaN's quiet bit); every other value is converted as
+// before (ps5/platform/ps5_single_nan.h; PPUTranslator.cpp does the same in the recompiler's code).
+template <ppu_exec_bit... Flags>
+inline f64 ppu_load_single(f32 value)
+{
+	if constexpr (((Flags == exact_single_nan) || ...))
+	{
+		return ps5::single_nan::load_single(value);
+	}
+	else
+	{
+		return value;
+	}
+}
+
+template <ppu_exec_bit... Flags>
+inline f32 ppu_store_single(f64 value)
+{
+	if constexpr (((Flags == exact_single_nan) || ...))
+	{
+		return ps5::single_nan::store_single(value);
+	}
+	else
+	{
+		return static_cast<f32>(value);
+	}
 }
 
 // Push called address to custom call history for debugging
@@ -5192,11 +5223,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto LFSX()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<use_feed_data>();
+		return ppu_exec_select<Flags...>::template select<use_feed_data, exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = op.ra ? ppu.gpr[op.ra] + ppu.gpr[op.rb] : ppu.gpr[op.rb];
-	ppu.fpr[op.frd] = ppu_feed_data<f32, Flags...>(ppu, addr);
+	ppu.fpr[op.frd] = ppu_load_single<Flags...>(ppu_feed_data<f32, Flags...>(ppu, addr));
 	};
 	RETURN_(ppu, op);
 }
@@ -5290,11 +5321,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto LFSUX()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<use_feed_data>();
+		return ppu_exec_select<Flags...>::template select<use_feed_data, exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = ppu.gpr[op.ra] + ppu.gpr[op.rb];
-	ppu.fpr[op.frd] = ppu_feed_data<f32, Flags...>(ppu, addr);
+	ppu.fpr[op.frd] = ppu_load_single<Flags...>(ppu_feed_data<f32, Flags...>(ppu, addr));
 	ppu.gpr[op.ra] = addr;
 	};
 	RETURN_(ppu, op);
@@ -5413,11 +5444,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto STFSX()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<>();
+		return ppu_exec_select<Flags...>::template select<exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = op.ra ? ppu.gpr[op.ra] + ppu.gpr[op.rb] : ppu.gpr[op.rb];
-	PPU_WRITE(f32, vm::cast(addr), static_cast<float>(ppu.fpr[op.frs]));
+	PPU_WRITE(f32, vm::cast(addr), ppu_store_single<Flags...>(ppu.fpr[op.frs]));
 	};
 	RETURN_(ppu, op);
 }
@@ -5444,11 +5475,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto STFSUX()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<>();
+		return ppu_exec_select<Flags...>::template select<exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = ppu.gpr[op.ra] + ppu.gpr[op.rb];
-	PPU_WRITE(f32, vm::cast(addr), static_cast<float>(ppu.fpr[op.frs]));
+	PPU_WRITE(f32, vm::cast(addr), ppu_store_single<Flags...>(ppu.fpr[op.frs]));
 	ppu.gpr[op.ra] = addr;
 	};
 	RETURN_(ppu, op);
@@ -5998,11 +6029,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto LFS()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<use_feed_data>();
+		return ppu_exec_select<Flags...>::template select<use_feed_data, exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = op.ra || 1 ? ppu.gpr[op.ra] + op.simm16 : op.simm16;
-	ppu.fpr[op.frd] = ppu_feed_data<f32, Flags...>(ppu, addr);
+	ppu.fpr[op.frd] = ppu_load_single<Flags...>(ppu_feed_data<f32, Flags...>(ppu, addr));
 	};
 	RETURN_(ppu, op);
 }
@@ -6011,11 +6042,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto LFSU()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<use_feed_data>();
+		return ppu_exec_select<Flags...>::template select<use_feed_data, exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = ppu.gpr[op.ra] + op.simm16;
-	ppu.fpr[op.frd] = ppu_feed_data<f32, Flags...>(ppu, addr);
+	ppu.fpr[op.frd] = ppu_load_single<Flags...>(ppu_feed_data<f32, Flags...>(ppu, addr));
 	ppu.gpr[op.ra] = addr;
 	};
 	RETURN_(ppu, op);
@@ -6052,11 +6083,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto STFS()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<>();
+		return ppu_exec_select<Flags...>::template select<exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = op.ra || 1 ? ppu.gpr[op.ra] + op.simm16 : op.simm16;
-	PPU_WRITE(f32, vm::cast(addr), static_cast<float>(ppu.fpr[op.frs]));
+	PPU_WRITE(f32, vm::cast(addr), ppu_store_single<Flags...>(ppu.fpr[op.frs]));
 	};
 	RETURN_(ppu, op);
 }
@@ -6065,11 +6096,11 @@ template <u32 Build, ppu_exec_bit... Flags>
 auto STFSU()
 {
 	if constexpr (Build == 0xf1a6)
-		return ppu_exec_select<Flags...>::template select<>();
+		return ppu_exec_select<Flags...>::template select<exact_single_nan>();
 
 	static const auto exec = [](ppu_thread& ppu, ppu_opcode_t op) {
 	const u64 addr = ppu.gpr[op.ra] + op.simm16;
-	PPU_WRITE(f32, vm::cast(addr), static_cast<float>(ppu.fpr[op.frs]));
+	PPU_WRITE(f32, vm::cast(addr), ppu_store_single<Flags...>(ppu.fpr[op.frs]));
 	ppu.gpr[op.ra] = addr;
 	};
 	RETURN_(ppu, op);
@@ -7370,6 +7401,8 @@ ppu_interpreter_rt_base::ppu_interpreter_rt_base() noexcept
 		selected += set_call_history;
 	if (g_cfg.core.ppu_128_reservations_loop_max_length != 0)
 		selected += use_feed_data;
+	if (g_cfg.core.ppu_exact_single_nan)
+		selected += exact_single_nan;
 
 	if (selected & use_nj)
 		ppu_log.success("Enabled: Accurate Non-Java Mode");
@@ -7383,6 +7416,8 @@ ppu_interpreter_rt_base::ppu_interpreter_rt_base() noexcept
 		ppu_log.success("Enabled: Accurate SAT");
 	if (selected & set_fpcc)
 		ppu_log.success("Enabled: Accurate FPCC");
+	if (selected & exact_single_nan)
+		ppu_log.success("Enabled: Exact Single NaN Loads and Stores");
 
 	ptrs = std::make_unique<decltype(ptrs)::element_type>();
 

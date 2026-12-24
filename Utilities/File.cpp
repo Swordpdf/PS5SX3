@@ -20,6 +20,40 @@ std::string g_android_config_dir;
 std::string g_android_cache_dir;
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5's directories come from one place (<the title's folder>/rpcs3/..., see ps5/filesystem/ps5_paths.h).
+#include "ps5/filesystem/ps5_paths.h"
+// PS5SX3 TB8: what the title writes to the console's storage (ps5/filesystem/ps5_fswrites.h), counted where a write reaches the kernel.
+#include "ps5/filesystem/ps5_fswrites.h"
+// PS5SX3 TB16.3: game files' descriptors the title may close while idle; an open that finds none free asks it for some (ps5_fd_pool.h).
+#include "ps5/filesystem/ps5_fd_pool.h"
+// PS5SX3 TB18.1: what is at a path where lstat() fails (the title on the console: every path), for the remote writer's checks (ps5_entry.h).
+#include "ps5/filesystem/ps5_entry.h"
+
+#include <atomic>
+#include <mutex>
+
+#include "util/logs.hpp"
+
+// PS5SX3 (AI-assisted): a host read the kernel refuses (unix_file::read / read_at below) ends the read short with fs::g_tls_error
+// set, logged here: the first 16 of a run, then one in 256.
+LOG_CHANNEL(ps5_file_log, "FS");
+
+namespace
+{
+	void ps5_log_refused_read(const char* what, int fd, u64 offset, u64 count, u64 done, int err)
+	{
+		static std::atomic<u32> s_refused = 0;
+
+		if (const u32 n = ++s_refused; n <= 16 || n % 256 == 0)
+		{
+			ps5_file_log.error("%s: the host refused a read (fd %d, offset 0x%llx, %llu bytes asked, %llu read before it): errno %d (%s); "
+				"a short read for the caller (refusal %u of this run)", what, fd, offset, count, done, err, std::strerror(err), n);
+		}
+	}
+}
+#endif
+
 #ifdef _WIN32
 
 #include "Utilities/StrUtil.h"
@@ -721,12 +755,359 @@ namespace fs
 		}
 	};
 #else
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5: coalesced writes (fs::file::buffer_writes). The console's file system charges a high price per write() call (m3d: every
+	// 32 KB write of GTA IV's installer took 45 ms), so a file that asks for it collects the small writes of a game into one buffer
+	// and writes that in one piece. Whatever else looks at the file (a read, a seek elsewhere, its size, a sync, its close, or any
+	// path operation that could see its state) first writes out what waits, so nothing can tell the difference except by a crash
+	// or a power loss, which lose at most the last buffer of each open file.
+	class unix_file;
+
+	namespace
+	{
+		std::mutex g_buffered_files_mutex;       // lock order: this one, then a file's m_wmutex
+		std::vector<unix_file*> g_buffered_files; // the files that coalesce writes
+		std::atomic<u32> g_pending_buffers{0};    // how many of them hold data that is not written yet
+		constexpr usz c_max_buffered_files = 64;  // a game that keeps hundreds of files open for writing does not get hundreds of buffers
+
+		// PS5SX3 TB12: the process that makes the title's slow file calls for it (fs::remote_writer, File.h).
+		std::atomic<fs::remote_writer*> g_remote_writer{nullptr};
+
+		// PS5SX3 TB18.9: the running game's folders and non-replacing renames are the title's own (fs::set_title_folder_writes, File.h).
+		std::atomic<bool> g_title_folder_writes{false};
+
+		// The file's device and inode, as remote_writer::open() compares them.
+		bool file_identity(int fd, u64& dev, u64& ino)
+		{
+			struct ::stat st;
+
+			if (::fstat(fd, &st) != 0)
+			{
+				return false;
+			}
+
+			dev = static_cast<u64>(st.st_dev);
+			ino = static_cast<u64>(st.st_ino);
+			return true;
+		}
+	}
+#endif
+
 	class unix_file final : public file_base
 	{
 		int m_fd;
 		u64 m_raw_device_size; // Size of the raw device, 0 if it's not one: it never changes, so it's retrieved once when the file is opened
 
+#ifdef RPCS3_PLATFORM_PS5
+		std::mutex m_wmutex;          // the buffer below (other members are used as before: by one thread at a time)
+		std::unique_ptr<u8[]> m_wbuf; // allocated at the first buffered write
+		u64 m_wcap = 0;               // its size; 0 = this file's writes are not coalesced
+		u64 m_wlen = 0;               // the bytes that wait in it
+		bool m_wfailed = false;       // the file system refused a write: the file takes no more
+		bool m_wlisted = false;       // in g_buffered_files
+
+		// PS5SX3 TB12: the remote writer's side of the file (fs::remote_writer, File.h). Used by the thread that writes, or under m_wmutex
+		// while the file buffers its writes (the buffer is written out from other threads too).
+		std::string m_rpath;          // the file's path while the remote writer may take its writes (empty: never again)
+		u64 m_rfile = 0;              // its number there once opened (at the opening, or at the first write it takes)
+
+		// The remote writer's number for this file, opened there at the first write it takes: 0 when it does not take them.
+		u64 remote_file()
+		{
+			if (m_rfile || m_rpath.empty())
+			{
+				return m_rfile;
+			}
+
+			fs::remote_writer* const remote = g_remote_writer.load();
+			u64 dev = 0;
+			u64 ino = 0;
+
+			if (remote && file_identity(m_fd, dev, ino) && ino)
+			{
+				bool unknown = false; // (no flags: nothing made there either way)
+				m_rfile = remote->open(m_rpath, 0, dev, ino, unknown);
+			}
+
+			if (!m_rfile)
+			{
+				m_rpath.clear();
+			}
+
+			return m_rfile;
+		}
+
+		// The file is the title's alone from now on.
+		void drop_remote()
+		{
+			if (m_rfile)
+			{
+				if (fs::remote_writer* const remote = g_remote_writer.load())
+				{
+					remote->close(m_rfile);
+				}
+			}
+
+			m_rfile = 0;
+			m_rpath.clear();
+		}
+
+		// Hands `count` bytes at the file's position to the remote writer: what it wrote (the position moved past it). Short: the title
+		// writes the rest, and the file's later writes too.
+		u64 write_remote(const void* buffer, u64 count)
+		{
+			fs::remote_writer* const remote = g_remote_writer.load();
+
+			if (!remote || !count || !remote_file())
+			{
+				return 0;
+			}
+
+			const auto at = ::lseek(m_fd, 0, SEEK_CUR);
+
+			if (at < 0)
+			{
+				drop_remote();
+				return 0;
+			}
+
+			const u64 done = remote->write(m_rfile, static_cast<u64>(at), buffer, count);
+
+			if (done && ::lseek(m_fd, at + static_cast<off_t>(done), SEEK_SET) < 0)
+			{
+				fmt::throw_exception("file::write: the position after the remote writer's write could not be set (errno %d)", errno);
+			}
+
+			if (done < count)
+			{
+				drop_remote();
+			}
+
+			return done;
+		}
+
+		// Writes out what waits (m_wmutex held). False when the file system refuses: what waited is lost and the file is failed.
+		bool flush_locked()
+		{
+			if (!m_wlen)
+			{
+				return !m_wfailed;
+			}
+
+			const u64 len = std::exchange(m_wlen, 0);
+			g_pending_buffers--;
+
+			const u8* data = m_wbuf.get();
+			u64 left = len;
+
+			if (!m_rpath.empty() && !m_wfailed)
+			{
+				const u64 by_remote = write_remote(data, left);
+				data += by_remote;
+				left -= by_remote;
+			}
+
+			while (left && !m_wfailed)
+			{
+				const auto r = ::write(m_fd, data, left);
+
+				if (r > 0)
+				{
+					data += r;
+					left -= static_cast<u64>(r);
+					ps5::fswrites::count(static_cast<u64>(r));
+				}
+				else if (r < 0 && errno == EINTR)
+				{
+					continue;
+				}
+				else
+				{
+					g_tls_error = to_error(r < 0 ? errno : ENOSPC);
+					m_wfailed = true;
+
+					if (fs::cache_writes::active() && g_tls_error == fs::error::nospace)
+					{
+						fs::cache_writes::hit(); // PS5SX3 TB11 (File.h)
+					}
+				}
+			}
+
+			return !m_wfailed;
+		}
+
+		// PS5SX3 TB11: a write the file system refused for want of space, on a thread that writes a cache file (fs::cache_writes, File.h):
+		// it is told, and the write returns short instead of ending the emulator.
+		static bool soft_nospace(s64 r)
+		{
+			if (r >= 0 || (errno != ENOSPC && errno != EDQUOT) || !fs::cache_writes::active())
+			{
+				return false;
+			}
+
+			g_tls_error = fs::error::nospace;
+			fs::cache_writes::hit();
+			return true;
+		}
+
+		// What write() does without a buffer.
+		u64 write_direct(const void* buffer, u64 count)
+		{
+			u64 result = 0;
+
+			// PS5SX3 TB12: a big write goes to the remote writer (fs::remote_writer); what it did not write, the title does.
+			if (count >= fs::remote_writer::remote_min && !m_rpath.empty())
+			{
+				result = write_remote(buffer, count);
+				count -= result;
+				buffer = static_cast<const u8*>(buffer) + result;
+
+				if (!count)
+				{
+					return result;
+				}
+			}
+
+			// For safety; see read()
+			while (auto r = ::write(m_fd, buffer, count))
+			{
+				if (soft_nospace(r))
+				{
+					break;
+				}
+
+				ensure(r > 0); // "file::write"
+				ps5::fswrites::count(static_cast<u64>(r));
+				count -= r;
+				result += r;
+				buffer = static_cast<const u8*>(buffer) + r;
+				if (!count)
+					break;
+			}
+
+			return result;
+		}
+
+		u64 write_buffered(const void* buffer, u64 count)
+		{
+			std::lock_guard lock(m_wmutex);
+
+			if (m_wfailed)
+			{
+				return 0;
+			}
+
+			if (count >= m_wcap)
+			{
+				// As big as the buffer: nothing to gain, and the order must hold.
+				return flush_locked() ? write_direct(buffer, count) : 0;
+			}
+
+			if (!m_wbuf)
+			{
+				m_wbuf = std::make_unique<u8[]>(m_wcap);
+			}
+
+			const u8* src = static_cast<const u8*>(buffer);
+			u64 done = 0;
+
+			while (done < count)
+			{
+				const u64 n = std::min(m_wcap - m_wlen, count - done);
+
+				if (!m_wlen)
+				{
+					g_pending_buffers++;
+				}
+
+				std::memcpy(m_wbuf.get() + m_wlen, src + done, n);
+				m_wlen += n;
+
+				if (m_wlen == m_wcap && !flush_locked())
+				{
+					return done; // this piece is lost with the buffer; the caller sees a short write
+				}
+
+				done += n;
+			}
+
+			return done;
+		}
+
+		// Whatever is not a plain write needs the file as the file system has it.
+		void write_out()
+		{
+			if (m_wcap)
+			{
+				std::lock_guard lock(m_wmutex);
+				flush_locked();
+			}
+		}
+
 	public:
+		// Writes out what waits, if anything does (called by fs::flush_buffered_writes()).
+		void flush_pending()
+		{
+			write_out();
+		}
+
+		void buffer_writes(u64 bytes) override
+		{
+			if (m_raw_device_size)
+			{
+				return;
+			}
+
+			if (!bytes)
+			{
+				if (m_wcap)
+				{
+					write_out();
+					{
+						std::lock_guard registry(g_buffered_files_mutex);
+						std::erase(g_buffered_files, this);
+						m_wlisted = false;
+					}
+
+					std::lock_guard lock(m_wmutex);
+					m_wcap = 0;
+					m_wbuf.reset();
+				}
+
+				return;
+			}
+
+			bytes = std::clamp<u64>(bytes, 4096, 16 * 1024 * 1024);
+
+			if (m_wcap)
+			{
+				return; // already on
+			}
+
+			std::lock_guard registry(g_buffered_files_mutex);
+
+			if (g_buffered_files.size() >= c_max_buffered_files)
+			{
+				return;
+			}
+
+			g_buffered_files.push_back(this);
+			m_wlisted = true;
+
+			std::lock_guard lock(m_wmutex);
+			m_wcap = bytes;
+		}
+
+		// PS5SX3 TB12: the file at `path` may have its writes made by the remote writer (fs::file's constructor), which opened it already
+		// when `remote` is not 0.
+		void remote_setup(const std::string& path, u64 remote)
+		{
+			m_rpath = path;
+			m_rfile = remote;
+		}
+#else
+	public:
+#endif
 		unix_file(int fd, u64 raw_device_size = 0)
 			: m_fd(fd), m_raw_device_size(raw_device_size)
 		{
@@ -734,6 +1115,22 @@ namespace fs
 
 		~unix_file() override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (m_wlisted)
+			{
+				std::lock_guard registry(g_buffered_files_mutex);
+				std::erase(g_buffered_files, this);
+				m_wlisted = false;
+			}
+
+			if (m_fd >= 0)
+			{
+				write_out();
+			}
+
+			drop_remote();
+#endif
+
 			if (m_fd >= 0)
 			{
 				::close(m_fd);
@@ -742,6 +1139,9 @@ namespace fs
 
 		stat_t get_stat() override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+#endif
 			struct ::stat file_info;
 			ensure(::fstat(m_fd, &file_info) == 0); // "file::stat"
 
@@ -761,11 +1161,37 @@ namespace fs
 
 		void sync() override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+
+			// PS5SX3 TB12: the remote writer syncs a file whose writes it makes (one kernel: the title's writes are synced with them).
+			if (m_rfile)
+			{
+				if (fs::remote_writer* const remote = g_remote_writer.load(); remote && remote->sync(m_rfile))
+				{
+					return;
+				}
+			}
+
+			// PS5SX3 TB16.5: under fs::cache_writes a full storage is not fatal here either (the log's sync on a full storage)
+			if (const int r = ::fsync(m_fd); r != 0 && soft_nospace(r))
+			{
+				return;
+			}
+			else
+			{
+				ensure(r == 0); // "file::sync"
+			}
+#else
 			ensure(::fsync(m_fd) == 0); // "file::sync"
+#endif
 		}
 
 		bool trunc(u64 length) override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+#endif
 			if (::ftruncate(m_fd, length) != 0)
 			{
 				g_tls_error = to_error(errno);
@@ -777,11 +1203,31 @@ namespace fs
 
 		u64 read(void* buffer, u64 count) override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+#endif
 			u64 result = 0;
 
 			// Loop because (huge?) read can be processed partially
 			while (auto r = ::read(m_fd, buffer, count))
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3: a refused read (EIO or EINVAL from a USB drive the console dropped or that misbehaves) is a short read with
+				// the error set, as iso_shared_handle's reads since TB19.6, not the fatal "Verification failed" that ended the title, the
+				// shelf included (TB24: three shelf crashes in four minutes on one console, read_at errno 22, USB images).
+				if (r < 0)
+				{
+					if (errno == EINTR)
+					{
+						continue;
+					}
+
+					const int err = errno;
+					ps5_log_refused_read("file::read", m_fd, umax, count, result, err);
+					g_tls_error = to_error(err);
+					break;
+				}
+#endif
 				ensure(r > 0); // "file::read"
 				count -= r;
 				result += r;
@@ -795,11 +1241,29 @@ namespace fs
 
 		u64 read_at(u64 offset, void* buffer, u64 count) override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+#endif
 			u64 result = 0;
 
 			// For safety; see read()
 			while (auto r = ::pread(m_fd, buffer, count, offset))
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3: as in read() above
+				if (r < 0)
+				{
+					if (errno == EINTR)
+					{
+						continue;
+					}
+
+					const int err = errno;
+					ps5_log_refused_read("file::read_at", m_fd, offset, count, result, err);
+					g_tls_error = to_error(err);
+					break;
+				}
+#endif
 				ensure(r > 0); // "file::read_at"
 				count -= r;
 				offset += r;
@@ -814,6 +1278,14 @@ namespace fs
 
 		u64 write(const void* buffer, u64 count) override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (m_wcap)
+			{
+				return write_buffered(buffer, count);
+			}
+
+			return write_direct(buffer, count);
+#else
 			u64 result = 0;
 
 			// For safety; see read()
@@ -828,6 +1300,7 @@ namespace fs
 			}
 
 			return result;
+#endif
 		}
 
 		u64 seek(s64 offset, seek_mode whence) override
@@ -840,6 +1313,32 @@ namespace fs
 			const int mode =
 				whence == seek_set ? SEEK_SET :
 				whence == seek_cur ? SEEK_CUR : SEEK_END;
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (m_wcap)
+			{
+				std::lock_guard lock(m_wmutex);
+
+				// Where the file is for the game: the file system's position plus what waits. A seek that stays there (the position
+				// query, or a "seek" to where the writes left off) changes nothing, and does not cost the buffer.
+				if (m_wlen && (whence == seek_cur || whence == seek_set))
+				{
+					const auto now = ::lseek(m_fd, 0, SEEK_CUR);
+
+					if (now != -1)
+					{
+						const u64 logical = static_cast<u64>(now) + m_wlen;
+
+						if ((whence == seek_cur && offset == 0) || (whence == seek_set && offset >= 0 && static_cast<u64>(offset) == logical))
+						{
+							return logical;
+						}
+					}
+				}
+
+				flush_locked();
+			}
+#endif
 
 			const auto result = ::lseek(m_fd, offset, mode);
 
@@ -854,6 +1353,9 @@ namespace fs
 
 		u64 size() override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+#endif
 			if (!m_raw_device_size)
 			{
 				struct ::stat file_info;
@@ -868,6 +1370,9 @@ namespace fs
 
 		native_handle get_handle() override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out(); // the caller uses the descriptor itself
+#endif
 			return m_fd;
 		}
 
@@ -889,6 +1394,9 @@ namespace fs
 			static_assert(sizeof(iovec) == sizeof(iovec_clone), "Weird iovec size");
 			static_assert(offsetof(iovec, iov_len) == offsetof(iovec_clone, iov_len), "Weird iovec::iov_len offset");
 
+#ifdef RPCS3_PLATFORM_PS5
+			write_out();
+#endif
 			u64 result = 0;
 
 			while (buf_count)
@@ -897,7 +1405,16 @@ namespace fs
 				const auto count = std::min<u64>(buf_count, 256);
 				std::memcpy(&arg, buffers, sizeof(iovec) * count);
 				const auto added = ::writev(m_fd, arg, count);
+#ifdef RPCS3_PLATFORM_PS5
+				if (soft_nospace(added))
+				{
+					break; // PS5SX3 TB11: a cache file on a full storage (fs::cache_writes, File.h)
+				}
+#endif
 				ensure(added != -1); // "file::write_gather"
+#ifdef RPCS3_PLATFORM_PS5
+				ps5::fswrites::count(static_cast<u64>(added));
+#endif
 				result += added;
 				buf_count -= count;
 				buffers += count;
@@ -908,11 +1425,52 @@ namespace fs
 
 		void release() override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			write_out(); // the descriptor goes to someone else
+			drop_remote();
+#endif
 			m_fd = -1;
 		}
 	};
 #endif
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+void fs::flush_buffered_writes()
+{
+	if (!g_pending_buffers.load(std::memory_order_relaxed))
+	{
+		return;
+	}
+
+	std::lock_guard registry(g_buffered_files_mutex);
+
+	for (unix_file* file : g_buffered_files)
+	{
+		file->flush_pending();
+	}
+}
+
+void fs::set_remote_writer(remote_writer* writer)
+{
+	g_remote_writer.store(writer);
+}
+
+fs::remote_writer* fs::get_remote_writer()
+{
+	return g_remote_writer.load();
+}
+
+void fs::set_title_folder_writes(bool own)
+{
+	g_title_folder_writes.store(own);
+}
+
+bool fs::title_folder_writes()
+{
+	return g_title_folder_writes.load();
+}
+#endif
 
 shared_ptr<fs::device_base> fs::device_manager::get_device(const std::string& path)
 {
@@ -1045,6 +1603,9 @@ std::string fs::get_path_if_dir(const std::string& path)
 
 bool fs::get_stat(const std::string& path, stat_t& info)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	// Ensure consistent information on failure
 	info = {};
 
@@ -1351,7 +1912,7 @@ bool fs::get_optical_raw_device(const std::string& path, std::string* raw_device
 	}
 
 	return true;
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
+#elif (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)) && !defined(RPCS3_PLATFORM_PS5)
 	// Here the path points to a mounted optical disc or to a mounted disc image (e.g. attached with "hdiutil"/"mdconfig"),
 	// so retrieve the device backing the filesystem it belongs to
 	struct ::stat file_info;
@@ -1495,6 +2056,43 @@ bool fs::create_dir(const std::string& path)
 
 	return true;
 #else
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB12: the remote writer makes the folder when it covers the path, its parent is there and it is not (fs::remote_writer, File.h).
+	// PS5SX3 TB18.1: "it is not" by ps5::entry::stat_of (lstat() where it answers, else stat()). lstat() fails for every path in the title on the
+	// console, so the remote writer never made a folder there: the title made each one itself (about a second each once it has written its
+	// ~1.3 GiB). A folder that is there still gets the title's own mkdir() and its EEXIST (the helper's mkdir takes one that is there as made).
+	// PS5SX3 TB18.9: never for a game ps5.yml's "Title Folder Writes" lists (fs::set_title_folder_writes): its mkdir() is the title's own, as up
+	// to TB18 (PlayStation Home's space cache downloads, USRDIR/CACHE_*: "we have broken it", the owner).
+	if (fs::remote_writer* const remote = g_remote_writer.load(); remote && !g_title_folder_writes.load() && remote->covers(path))
+	{
+		struct ::stat st;
+		const std::string parent = get_parent_dir(path);
+
+		// PS5SX3 TB18.5: made there only when the title sees it. On one console the title did not see a folder the helper had just made:
+		// Guitar Hero III's autosave made its ".working_<save>/" folder there and the first file the title wrote in it failed with ENOENT
+		// (TB18.4: two crashes in cellSaveData's savedata_op, "Verification failed" on the write). The title's own mkdir() then makes the
+		// folder it sees (or finds it, EEXIST), as up to TB18; the files the helper makes in it fall back to the title's own opening when the
+		// title does not see them (fs::file).
+		if (!ps5::entry::stat_of(path, st) && errno == ENOENT && !parent.empty() && ::stat(parent.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+			remote->create_dir(path))
+		{
+			if (::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
+			{
+				return true;
+			}
+
+			if (::mkdir(path.c_str(), S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) == 0 ||
+				(errno == EEXIST && ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)))
+			{
+				return true;
+			}
+
+			g_tls_error = to_error(errno);
+			return false;
+		}
+	}
+#endif
+
 	if (::mkdir(path.c_str(), S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH) != 0)
 	{
 		g_tls_error = to_error(errno);
@@ -1587,6 +2185,9 @@ bool fs::create_symlink(const std::string& path, const std::string& target)
 
 bool fs::rename(const std::string& from, const std::string& to, bool overwrite)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	if (from.empty() || to.empty())
 	{
 		// Don't allow opening empty path (TODO)
@@ -1639,6 +2240,24 @@ bool fs::rename(const std::string& from, const std::string& to, bool overwrite)
 	return true;
 #else
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB12: the remote writer renames when it covers both paths and the target may be replaced or is not there (fs::remote_writer).
+	// PS5SX3 TB18.1: "not there" by ps5::entry::stat_of (lstat() alone failed for every path in the title on the console: only the renames that
+	// may replace their target went there; the others were the title's own, about a second each once it has written its ~1.3 GiB).
+	// PS5SX3 TB18.9: for a game ps5.yml's "Title Folder Writes" lists (fs::set_title_folder_writes), a rename without overwrite is the title's
+	// own, as up to TB18; one that may replace its target still goes there.
+	if (fs::remote_writer* const remote = g_remote_writer.load(); remote && (overwrite || !g_title_folder_writes.load()) && remote->covers(from) &&
+		remote->covers(to))
+	{
+		struct ::stat st;
+
+		if ((overwrite || (!ps5::entry::stat_of(to, st) && errno == ENOENT)) && remote->rename(from, to))
+		{
+			return true;
+		}
+	}
+#endif
+
 #ifdef __linux__
 	if (syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), overwrite ? 0 : 1 /* RENAME_NOREPLACE */) == 0)
 	{
@@ -1671,11 +2290,47 @@ bool fs::rename(const std::string& from, const std::string& to, bool overwrite)
 
 bool fs::copy_file(const std::string& from, const std::string& to, bool overwrite)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	const auto device = get_virtual_device(from);
 
 	if (device != get_virtual_device(to) || device) // TODO
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5: a virtual device on either side (a game played from its .iso or from the drive is one) is copied through fs::file,
+		// which opens through the device. A TB15.2 tester's THE iDOLM@STER Cinderella Girls Gravure For You! (BLJS10302) stopped
+		// with the throw below when its photo minigame saved a picture (cellSysutilCheckCallback).
+		fs::file in(from);
+		if (!in)
+		{
+			return false;
+		}
+
+		fs::file out(to, overwrite ? fs::rewrite : fs::write_new);
+		if (!out)
+		{
+			return false;
+		}
+
+		std::vector<u8> buf(1024 * 1024);
+		for (u64 n; (n = in.read(buf.data(), buf.size())) != 0;)
+		{
+			if (out.write(buf.data(), n) != n)
+			{
+				if (g_tls_error == error::ok)
+				{
+					g_tls_error = error::nospace;
+				}
+
+				return false;
+			}
+		}
+
+		return true;
+#else
 		fmt::throw_exception("fs::copy_file() for virtual devices not implemented.\nFrom: %s\nTo: %s", from, to);
+#endif
 	}
 
 #ifdef _WIN32
@@ -1740,6 +2395,9 @@ bool fs::copy_file(const std::string& from, const std::string& to, bool overwrit
 
 	::close(input);
 	::close(output);
+#if defined(RPCS3_PLATFORM_PS5) && (defined(__linux__) || defined(__sun))
+	ps5::fswrites::count(static_cast<u64>(fileinfo.st_size)); // the PS5 host harness
+#endif
 	return true;
 #else // fallback
 	{
@@ -1765,12 +2423,23 @@ bool fs::copy_file(const std::string& from, const std::string& to, bool overwrit
 	std::ostreambuf_iterator<char> bout(out);
 	std::copy(bin, ein, bout);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// The console copies here: what the stream wrote, once it is written.
+	if (out.flush(); out.good())
+	{
+		ps5::fswrites::count(static_cast<u64>(std::max<std::streamoff>(out.tellp(), 0)));
+	}
+#endif
+
 	return true;
 #endif
 }
 
 bool fs::remove_file(const std::string& path)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	if (auto device = get_virtual_device(path))
 	{
 		return device->remove(path);
@@ -1797,6 +2466,9 @@ bool fs::remove_file(const std::string& path)
 
 bool fs::truncate_file(const std::string& path, u64 length)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	if (auto device = get_virtual_device(path))
 	{
 		return device->trunc(path, length);
@@ -1836,6 +2508,9 @@ bool fs::truncate_file(const std::string& path, u64 length)
 
 bool fs::utime(const std::string& path, s64 atime, s64 mtime)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	if (auto device = get_virtual_device(path))
 	{
 		return device->utime(path, atime, mtime);
@@ -1907,6 +2582,13 @@ void fs::sync()
 	fmt::throw_exception("Null object.%s", loc);
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+bool fs::cache_writes::short_write_ok() noexcept
+{
+	return active() && g_tls_error == error::nospace; // PS5SX3 TB11 (File.h)
+}
+#endif
+
 [[noreturn]] void fs::xfail(std::source_location loc)
 {
 	fmt::throw_exception("Unexpected fs::error %s%s", g_tls_error, loc);
@@ -1919,6 +2601,9 @@ void fs::sync()
 
 fs::file::file(const std::string& path, bs_t<open_mode> mode)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	if (path.empty())
 	{
 		// Don't allow opening empty path (TODO)
@@ -2070,7 +2755,109 @@ fs::file::file(const std::string& path, bs_t<open_mode> mode)
 		perm = 0;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB12: a file opened for writing under the remote writer's path has its writes made there when it takes them; its creation or
+	// truncation too, and the title then opens the file that is there (fs::remote_writer, File.h).
+	//
+	// PS5SX3 TB13: whatever happens there, the opening ends as the title's own call would: TB12 compared the file the title opened with an
+	// lstat() of the path made after the remote opening, and when they differed it opened the file again with all its flags, O_EXCL too,
+	// which the file made there failed with EEXIST; fs::pending_file then tried another name, and another (inFamous's PARAM.SFO through
+	// cellGameDataCheckCreate2: ~75 creations a second there, none written, the game thread never back; TB12's helper logs show
+	// thousands of files opened in a session and not one write). Now the title opens what was made there and keeps it, and the identity it takes is its own
+	// descriptor's (identify()).
+	fs::remote_writer* const remote = g_remote_writer.load();
+	const bool remote_ok = remote && !raw_device && mode & fs::write && !(mode & (fs::append + fs::lock + fs::unread)) && remote->covers(path);
+	u64 remote_file = 0;
+	bool remote_later = remote_ok && !(mode & (fs::create + fs::trunc + fs::excl)); // its big writes may go there (the file was there)
+	bool opened = false; // `fd` is the opening's result (else the title's own call below makes it)
+	int fd = -1;
+
+	if (remote_ok && mode & fs::create && !(mode & (fs::trunc + fs::excl)))
+	{
+		// (a file that is there is opened as it is, by the title: there is no creation to make, and nothing slow in it)
+		fd = ::open(path.c_str(), flags & ~O_CREAT, perm);
+		opened = fd != -1 || errno != ENOENT;
+		remote_later = fd != -1;
+	}
+
+	struct ::stat excl_st;
+
+	// (an O_EXCL that would find a file is the title's own failure, at once: so an O_EXCL that finds one after an unanswered call below
+	// finds the file that call made)
+	// PS5SX3 TB18.1: "would find a file" by ps5::entry::stat_of: lstat() alone failed for every path in the title on the console, so an O_EXCL
+	// open of a file that was there went to the helper too, and when its answer was cut, the title opened that file as the one it made.
+	if (!opened && remote_ok && mode & (fs::create + fs::trunc + fs::excl) && !(mode & fs::excl && ps5::entry::stat_of(path, excl_st)))
+	{
+		const u32 remote_flags = (mode & fs::create ? fs::remote_writer::open_create : 0) | (mode & fs::trunc ? fs::remote_writer::open_trunc : 0) |
+			(mode & fs::excl ? fs::remote_writer::open_excl : 0);
+		const int made = flags & (O_CREAT | O_TRUNC | O_EXCL); // what the remote writer makes when it opens the file
+		bool unknown = false;
+		remote_file = remote->open(path, remote_flags, 0, 0, unknown);
+
+		if (remote_file)
+		{
+			fd = ::open(path.c_str(), flags & ~made, perm);
+
+			if (fd == -1)
+			{
+				// (the title cannot open what was made there: the title's own call, with its own result; a file made there with O_EXCL is
+				// this call's, and taken away first, or the title's O_EXCL would find it)
+				const int open_errno = errno;
+				remote->close(remote_file);
+				remote_file = 0;
+
+				if (made & O_EXCL && open_errno != ENOENT)
+				{
+					::unlink(path.c_str());
+				}
+
+				fd = ::open(path.c_str(), flags, perm);
+			}
+			else
+			{
+				u64 dev = 0;
+				u64 ino = 0;
+
+				if (!file_identity(fd, dev, ino))
+				{
+					dev = ino = 0;
+				}
+
+				remote->identify(remote_file, dev, ino);
+				remote_later = true;
+			}
+
+			opened = true;
+		}
+		else if (unknown)
+		{
+			// (the call ended without an answer, after the creation was made there or before: the title's own call; an O_EXCL that finds a
+			// file finds the one this opening asked for)
+			fd = ::open(path.c_str(), flags, perm);
+
+			if (fd == -1 && errno == EEXIST && made & O_EXCL)
+			{
+				fd = ::open(path.c_str(), flags & ~O_EXCL, perm);
+			}
+
+			opened = true;
+		}
+	}
+
+	if (!opened)
+	{
+		fd = ::open(path.c_str(), flags, perm);
+	}
+
+	// PS5SX3 TB16.3: no descriptor free (the console caps a title near 256, whatever RLIMIT_NOFILE says): idle descriptors of the games'
+	// files are closed (ps5_fd_pool.h) and the open is made again, once. Not after the remote writer made the file (O_EXCL would find it).
+	if (fd == -1 && (errno == EMFILE || errno == ENFILE) && !remote_ok && ps5::fdpool::shed_global(16))
+	{
+		fd = ::open(path.c_str(), flags, perm);
+	}
+#else
 	const int fd = ::open(path.c_str(), flags, perm);
+#endif
 
 	if (fd == -1)
 	{
@@ -2109,6 +2896,14 @@ fs::file::file(const std::string& path, bs_t<open_mode> mode)
 	}
 
 	m_file = std::make_unique<unix_file>(fd);
+
+#ifdef RPCS3_PLATFORM_PS5
+	// (a creation or truncation the remote writer did not take: nor does it take the file's writes)
+	if (remote_later)
+	{
+		static_cast<unix_file*>(m_file.get())->remote_setup(path, remote_file);
+	}
+#endif
 
 	if (mode & fs::isfile && !(mode & fs::write) && get_stat().is_directory)
 	{
@@ -2257,6 +3052,9 @@ fs::file_id fs::file::get_id() const
 
 bool fs::dir::open(const std::string& path)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	flush_buffered_writes();
+#endif
 	m_dir.reset();
 
 	if (path.empty())
@@ -2343,7 +3141,17 @@ bool fs::dir::open(const std::string& path)
 
 	m_dir = std::make_unique<windows_dir>(handle, found);
 #else
+#ifdef RPCS3_PLATFORM_PS5
+	::DIR* ptr = ::opendir(path.c_str());
+
+	// PS5SX3 TB16.3: as fs::file's open above: idle game-file descriptors closed and the folder opened again, once.
+	if (!ptr && (errno == EMFILE || errno == ENFILE) && ps5::fdpool::shed_global(16))
+	{
+		ptr = ::opendir(path.c_str());
+	}
+#else
 	::DIR* const ptr = ::opendir(path.c_str());
+#endif
 
 	if (!ptr)
 	{
@@ -2372,9 +3180,26 @@ bool fs::dir::open(const std::string& path)
 
 		bool read(dir_entry& info) override
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			errno = 0;
+#endif
 			const auto found = ::readdir(m_dd);
 			if (!found)
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 TB26: a listing the kernel refuses is said, not taken for the folder's end: TB25 read every folder as empty this way
+				// (no game showed) and no log said why.
+				if (const int err = errno)
+				{
+					static std::atomic<u32> s_refused_lists = 0;
+					g_tls_error = to_error(err);
+
+					if (const u32 n = ++s_refused_lists; n <= 16 || n % 256 == 0)
+					{
+						ps5_file_log.error("dir::read: the host refused to list a folder: errno %d (%s) (refusal %u of this run)", err, std::strerror(err), n);
+					}
+				}
+#endif
 				return false;
 			}
 
@@ -2427,6 +3252,8 @@ std::string fs::get_executable_path()
 {
 #ifdef ANDROID
 	return g_android_executable_dir + "/dummy-rpcs3.apk";
+#elif defined(RPCS3_PLATFORM_PS5)
+	return ps5::paths::executable_path();
 #else
 	// Use magic static
 	static const std::string s_exe_path = []
@@ -2480,6 +3307,8 @@ std::string fs::get_executable_dir()
 {
 #ifdef ANDROID
 	return g_android_executable_dir;
+#elif defined(RPCS3_PLATFORM_PS5)
+	return ps5::paths::executable_dir();
 #else
 	// Use magic static
 	static const std::string s_exe_dir = []
@@ -2501,6 +3330,9 @@ const std::string& fs::get_config_dir([[maybe_unused]] bool get_config_subdirect
 {
 #ifdef ANDROID
 	return g_android_config_dir;
+#elif defined(RPCS3_PLATFORM_PS5)
+	// As on Windows: the emulator's folder (dev_hdd0, dev_flash, ...) with the settings in its config/ subfolder.
+	return get_config_subdirectory ? ps5::paths::config_dir() : ps5::paths::emulator_dir();
 #else
 	// Use magic static
 	static const std::string s_dir = []
@@ -2598,6 +3430,8 @@ const std::string& fs::get_cache_dir()
 {
 #ifdef ANDROID
 	return g_android_cache_dir;
+#elif defined(RPCS3_PLATFORM_PS5)
+	return ps5::paths::cache_dir();
 #else
 	static const std::string s_dir = []
 	{
@@ -2641,6 +3475,8 @@ const std::string& fs::get_log_dir()
 #ifdef _WIN32
 	static const std::string s_dir = fs::get_config_dir() + "log/";
 	return s_dir;
+#elif defined(RPCS3_PLATFORM_PS5)
+	return ps5::paths::logs_dir();
 #else
 	return fs::get_cache_dir();
 #endif
@@ -2648,6 +3484,10 @@ const std::string& fs::get_log_dir()
 
 const std::string& fs::get_temp_dir()
 {
+#ifdef RPCS3_PLATFORM_PS5
+	return ps5::paths::temp_dir();
+#endif
+
 	static const std::string s_dir = []
 	{
 		std::string dir;

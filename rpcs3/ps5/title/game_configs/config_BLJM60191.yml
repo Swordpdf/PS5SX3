@@ -1,0 +1,10 @@
+# Call of Duty: Modern Warfare 2 (BLJM60191). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for the
+# game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# PS5SX3 TB19.4 (the owner's rule: logs that beat a game's median -> those settings become the game's defaults; perfdefaults report of
+# 2026-10-31, TB13-TB19 sessions, standard PS5s, gameplay seconds only): Disable Vertex Cache false (the config database's file says true)
+#   frame generation on at 60: 94 vs 49 % of the seconds at 58+ fps, median 60 vs 58, 1.3 vs 9.9 stutters a minute, 7 vs 38 consoles;
+#   frame generation off: 96 vs 80 % at 58+, 1.0 vs 6.6 stutters a minute, 3 vs 24 consoles.
+# The vertex cache is RPCS3's own speed-up; the database switched it off for this game, likely for a picture problem: not yet checked on a
+# console. If a report shows broken geometry, take this out.
+Video:
+  Disable Vertex Cache: false

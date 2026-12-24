@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PSF.h"
+#include "ISO_keys.h"
 
 #include "Utilities/File.h"
 #include "util/types.hpp"
@@ -23,6 +24,8 @@ constexpr u64 ISO_DESCRIPTORS_OFFSET = ISO_SECTOR_SIZE * 16;
   The flag is set according to the first matching encryption type found following the order below:
   - Redump: ".dkey" or ".key" (as alternative) file, with the same name of the ".iso" file,
             exists in the same folder of the ".iso" file
+            (PS5SX3 TB19.6: or under any name, next to it, above it or in the redump key folder, when it decrypts the image:
+            ISO_keys.h has the rules, iso_file_decryption::find_key tries them)
   - 3k3y:   3k3y watermark exists at offset 0xF70
   If the flag is set then the "iso_file::read" method will decrypt the data on the fly
 
@@ -72,11 +75,25 @@ private:
 	iso_encryption_type m_enc_type = iso_encryption_type::NONE;
 	std::vector<iso_region_info> m_region_info;
 
+	// PS5SX3 TB19.6: what init() found for a Redump image (find_key: the key under any name that decrypts it)
+	iso_type_status m_key_status = iso_type_status::ERROR_OPENING_KEY;
+	std::string m_key_path;
+	std::string m_key_rule;
+
 	static iso_type_status get_key(const std::string& key_path, aes_context* aes_ctx = nullptr);
 	static iso_type_status retrieve_key(iso_archive& archive, std::string& key_path, aes_context& aes_ctx);
+	static std::vector<iso_keys::folder> key_folders(const std::string& path, bool with_above);
+	iso_type_status find_key(iso_archive& archive, const std::string& path, std::string& key_path, aes_context& aes_ctx);
 
 public:
 	static iso_type_status check_type(const std::string& path, std::string* key_path = nullptr, aes_context* aes_ctx = nullptr);
+
+	// PS5SX3 TB19.6: whether any key file could be the image's (by name: next to it, above it for a serial name, in the redump key folder)
+	static bool has_key_candidates(const std::string& path);
+
+	iso_type_status key_status() const { return m_key_status; }
+	const std::string& key_path() const { return m_key_path; }
+	const std::string& key_rule() const { return m_key_rule; }
 
 	iso_encryption_type get_enc_type() const { return m_enc_type; }
 
@@ -189,6 +206,9 @@ public:
 	std::unique_ptr<fs::file_base> get_iso_file(const std::string& path, bs_t<fs::open_mode> mode, const iso_fs_node& node);
 	std::unique_ptr<fs::file_base> open(const std::string& path);
 	psf::registry open_psf(const std::string& path);
+
+	// PS5SX3 TB19.6: the image's decryption (which key init() found for it), null for an archive that is not valid
+	const iso_file_decryption* decryption() const { return m_dec.get(); }
 
 	friend class iso_file;
 };

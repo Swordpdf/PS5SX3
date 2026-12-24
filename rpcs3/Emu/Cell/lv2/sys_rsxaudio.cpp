@@ -2011,6 +2011,10 @@ void rsxaudio_periodic_tmr::sched_timer()
 	{
 		ensure(CancelWaitableTimer(timer_handle));
 	}
+#elif defined(RPCS3_PLATFORM_PS5)
+	tmr_armed = interval != 0;
+	tmr_deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(interval);
+	tmr_cond.notify_all();
 #elif defined(__linux__)
 	const time_t secs = interval / 1'000'000;
 	const long nsecs = (interval - secs * 1'000'000) * 1000;
@@ -2042,6 +2046,12 @@ void rsxaudio_periodic_tmr::cancel_timer_unlocked()
 	{
 		ensure(SetEvent(cancel_event));
 	}
+#elif defined(RPCS3_PLATFORM_PS5)
+	// Remembered even when no wait() runs: a stop request that comes just before the thread waits again must still
+	// end that wait (at worst, a wait() after a timer change returns TIMER_CANCELED once).
+	tmr_armed = false;
+	tmr_cancel = true;
+	tmr_cond.notify_all();
 #elif defined(__linux__)
 	const itimerspec tspec{};
 	ensure(timerfd_settime(timer_handle, 0, &tspec, nullptr) == 0);
@@ -2071,6 +2081,8 @@ void rsxaudio_periodic_tmr::reset_cancel_flag()
 {
 #if defined(_WIN32)
 	ensure(ResetEvent(cancel_event));
+#elif defined(RPCS3_PLATFORM_PS5)
+	tmr_cancel = false;
 #elif defined(__linux__)
 	u64 tmp_buf{};
 	[[maybe_unused]] const auto nread = read(cancel_event, &tmp_buf, sizeof(tmp_buf));
@@ -2083,7 +2095,11 @@ void rsxaudio_periodic_tmr::reset_cancel_flag()
 
 rsxaudio_periodic_tmr::rsxaudio_periodic_tmr()
 {
-#if defined(_WIN32)
+#if defined(RPCS3_PLATFORM_PS5)
+	// The PS5 uses no kernel timer or event here: with the kqueue version (EVFILT_TIMER, EVFILT_USER to cancel) the
+	// RsxAudioData thread never woke to stop after the program ended, and the emulator's stop gave up after 10 s
+	// (console, 2026-09-29; most likely EVFILT_USER's trigger, not checked on its own).
+#elif defined(_WIN32)
 	ensure(cancel_event = CreateEvent(nullptr, false, false, nullptr));
 	ensure(timer_handle = CreateWaitableTimer(nullptr, false, nullptr));
 #elif defined(__linux__)
@@ -2115,7 +2131,8 @@ rsxaudio_periodic_tmr::rsxaudio_periodic_tmr()
 
 rsxaudio_periodic_tmr::~rsxaudio_periodic_tmr()
 {
-#if defined(_WIN32)
+#if defined(RPCS3_PLATFORM_PS5)
+#elif defined(_WIN32)
 	CloseHandle(timer_handle);
 	CloseHandle(cancel_event);
 #elif defined(__linux__)
@@ -2146,6 +2163,32 @@ rsxaudio_periodic_tmr::wait_result rsxaudio_periodic_tmr::wait(const std::functi
 
 	if (!zero_period)
 	{
+#if defined(RPCS3_PLATFORM_PS5)
+		// Until the timer's time, or cancel_wait(); the condition variable releases the lock while it waits, and
+		// sched_timer() wakes it to take a new time.
+		for (;;)
+		{
+			if (tmr_cancel)
+			{
+				wait_canceled = true;
+				break;
+			}
+
+			if (!tmr_armed)
+			{
+				tmr_cond.wait(lock);
+				continue;
+			}
+
+			if (std::chrono::steady_clock::now() >= tmr_deadline)
+			{
+				tmr_armed = false;
+				break;
+			}
+
+			tmr_cond.wait_until(lock, tmr_deadline);
+		}
+#else
 		lock.unlock();
 		constexpr u8 obj_wait_cnt = 2;
 
@@ -2225,6 +2268,7 @@ rsxaudio_periodic_tmr::wait_result rsxaudio_periodic_tmr::wait(const std::functi
 #error "Implement"
 #endif
 		lock.lock();
+#endif // RPCS3_PLATFORM_PS5
 	}
 	else
 	{

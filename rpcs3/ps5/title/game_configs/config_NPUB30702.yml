@@ -1,0 +1,46 @@
+# Grand Theft Auto IV (NPUB30702). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB15.3, the owner: "force my settings from tb1 for gta iv". Every GTA IV version runs with test build 1's settings: what RPCS3
+# used in the owner's TB1 run of the EU version (NPEB00882 01.09, its "Used configuration": TB1's ps5.yml and the file TB1's launcher wrote
+# for the game). Each line is "# required": it goes over the person's ps5.yml and over a configuration file of their own too (shelf_merge.h);
+# only an option chosen on the shelf's sheet for the game wins over it. TB1's PS5 settings (RSX fast paths, fast clock, frame generation,
+# where the threads run) are the game's Title Steps in ps5-defaults.yml, required there too ("Title Steps Required").
+Video:
+  # TB20 (AI-assisted, the goptimize bench on the owner's PS5 Pro, EU 1.09 in a busy street): no ZCULL occlusion queries: 31.5 -> 37.1
+  # fps (+18%, 4 runs; draws 2,700 -> 2,140 a frame, ~76,600 query reads a frame gone); the owner looked: no missing lights.
+  Disable ZCull Occlusion Queries: true  # required
+  # PS5SX3 (2026-11-15, the owner: drop GTA IV's forced FSR): Resolution Scale and Output Scaling Mode are the game's defaults, no
+  # longer marked: a choice of the player's own (the in-game menu's, a file of their own) stays. At 300% the 720p game is already 4K, so FSR
+  # only sharpens there (fsr_pass.cpp's RCAS at the same size).
+  Resolution Scale: 300
+  Output Scaling Mode: "FidelityFX Super Resolution"
+  # TB1's 30 (the game holds 30; frame generation shows 60). A required setting counts as a choice for the recommended patches: the
+  # "Unlock FPS" patch (Frame limit 60) stays off, as in TB1, which had no patches.
+  Frame limit: "30"  # required
+  Vblank Rate: 60  # required
+  # TB1 ran with RPCS3's own values here, not the RPCS3 wiki's Write Color Buffers on, relaxed and approximate ZCULL and MSAA off
+  # (game_configs_wiki, under this file since test build 3).
+  Write Color Buffers: false  # required
+  Relaxed ZCULL Sync: false  # required
+  Accurate ZCULL stats: true  # required
+  MSAA: "Auto"  # required
+Core:
+  PPU Decoder: "Recompiler (LLVM)"  # required
+  SPU Decoder: "Recompiler (LLVM)"  # required
+  RSX FIFO Fetch Accuracy: "Fast"  # required
+  # NOT TB1's Accurate (kept from a later fix, for the owner to decide): on Accurate the SPUs fall behind on the PS5 and the audio stutters in
+  # gameplay (RPCS3 issue #11644; github.com/Lucidic15/ps5sx3-gta4-fix, 2026-10-17). Approximate needs ARMSX3's collision patch
+  # (game_patches/ps5sx3_patches.yml, on with the recommended settings), or the player falls through the map at spawn; the patch covers BLUS30682
+  # v01.02 and BLUS30127 / NPUB30702 v01.08, the updates the launcher installs.
+  SPU XFloat Accuracy: "Approximate"  # required
+  Accurate SPU Reservations: true  # required
+  Max LLVM Compile Threads: 8  # required
+  Sleep Timers Accuracy: "As Host"  # required
+  SPU GETLLAR Busy Waiting Percentage: 100  # required
+Audio:
+  # NOT TB1's buffering off (kept from a later fix, for the owner to decide): time stretching slows the sound a little instead of breaking it
+  # up when the game falls behind, and a 150 ms buffer (RPCS3's default: 34 ms) gives it room, for about 0.1 s more delay. Both need
+  # buffering. The audio fix of github.com/Lucidic15/ps5sx3-gta4-fix, with Approximate above.
+  Enable Buffering: true  # required
+  Desired Audio Buffer Duration: 150  # required
+  Enable Time Stretching: true  # required

@@ -21,6 +21,20 @@
 
 LOG_CHANNEL(cellAudio);
 
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5's mixer counters (rpcs3/ps5/audio/ps5_audio_mixer_stats.cpp; the audio backend prints them every 10 s next to its port's line) and its
+// precise waits (ps5.yml "Precise Audio Waits", rpcs3/ps5/platform/ps5_timing.h). A period's kind: 0 mixed, 1 silence (no port playing),
+// 2 silence (the game wrote nothing), 3 skipped (the game was too late); a wait's: 0 the period, 1 for the game to start writing, 2 for it to
+// finish, 3 the restart's alignment, 4 the period without buffering.
+extern void ps5_cellaudio_period(u32 kind, u32 active, u32 untouched, u32 incomplete, u64 enqueued_us, u64 target_us, u64 period_us, f32 ratio);
+extern void ps5_cellaudio_wait(u32 kind, u64 asked_us, u64 took_us);
+extern bool ps5_precise_audio_waits();
+extern void ps5_precise_sleep(u64 usec);
+// PS5SX3 TB19: a block the ring buffer could not take (thrown away), and the ring buffer's room over the aim (ps5/audio/ps5_audio_ring.h).
+extern void ps5_cellaudio_dropped(u32 samples);
+#include "ps5/audio/ps5_audio_ring.h"
+#endif
+
 extern atomic_t<recording_mode> g_recording_mode;
 
 extern void lv2_sleep(u64 timeout, ppu_thread* ppu = nullptr);
@@ -159,7 +173,15 @@ audio_ringbuffer::audio_ringbuffer(cell_audio_config& _cfg)
 	{
 		if (cfg.buffering_enabled)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB19: room for two of the backend's grains more, so that a grain taken late does not make the next blocks be thrown
+			// away (the game's sound ran 0.11 % ahead of real time: Guitar Hero World Tour's drift; ps5/audio/ps5_audio_ring.h). The
+			// backend's grain is what audio_min_buffer_duration holds on top of its 2 blocks.
+			const f64 grain = cfg.audio_min_buffer_duration - u32{AUDIO_BUFFER_SAMPLES} * 2.0 / cfg.audio_sampling_rate;
+			return cfg.desired_buffer_duration / 1'000'000.0 + 0.02 + ps5::audio::ring_headroom_seconds(grain);
+#else
 			return cfg.desired_buffer_duration / 1'000'000.0 + 0.02; // Add 20ms to buffer to keep buffering algorithm happy
+#endif
 		}
 
 		return cfg.audio_min_buffer_duration;
@@ -310,7 +332,15 @@ void audio_ringbuffer::commit_data(f32* buf, u32 sample_cnt)
 		AudioBackend::convert_to_s16(sample_cnt_out, buf, buf);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19: a block the ring buffer has no room for is thrown away (push takes nothing that does not fit): counted for the klog.
+	if (!cb_ringbuf.push(buf, sample_cnt_out * cfg.audio_sample_size))
+	{
+		ps5_cellaudio_dropped(sample_cnt);
+	}
+#else
 	cb_ringbuf.push(buf, sample_cnt_out * cfg.audio_sample_size);
+#endif
 }
 
 void audio_ringbuffer::play()
@@ -431,6 +461,38 @@ namespace
 		ensure(memory->external_refs);
 		ensure((g_fxo->get<ipc_manager<lv2_memory, u64>>().add(memory->key, [&] { return memory; }).first));
 		return memory;
+	}
+
+	// Locks the audio mutex from a guest thread. Its holder can wait for a cpu_thread::suspend_all inside the
+	// mmapper syscalls, so a waiter must acknowledge the suspend with cpu_flag::wait instead of blocking silently.
+	// Only for functions accessing VM memory under the lock, the others simply set cpu_flag::wait on entry.
+	// check_state() may block, so it is performed while the mutex is not owned.
+	std::unique_lock<shared_mutex> lock_audio(shared_mutex& mutex)
+	{
+		std::unique_lock lock(mutex, std::try_to_lock);
+
+		if (lock)
+		{
+			return lock;
+		}
+
+		cpu_thread* cpu = cpu_thread::get_current();
+
+		if (!cpu || cpu->state & cpu_flag::wait)
+		{
+			lock.lock();
+			return lock;
+		}
+
+		do
+		{
+			cpu->state += cpu_flag::wait;
+			mutex.lock_unlock();
+			cpu->check_state();
+		}
+		while (!lock.try_lock());
+
+		return lock;
 	}
 
 	shared_ptr<lv2_memory> acquire_audio_memory(u32 id)
@@ -867,6 +929,27 @@ void cell_audio_thread::operator()()
 
 	u32 loop_count = 0;
 
+	// The waits of the main loop
+	const auto loop_wait = [](u64 usec, [[maybe_unused]] u32 kind)
+	{
+#ifdef RPCS3_PLATFORM_PS5
+		const u64 start = get_system_time();
+
+		if (ps5_precise_audio_waits())
+		{
+			ps5_precise_sleep(usec);
+		}
+		else
+		{
+			thread_ctrl::wait_for(usec);
+		}
+
+		ps5_cellaudio_wait(kind, usec, get_system_time() - start);
+#else
+		thread_ctrl::wait_for(usec);
+#endif
+	};
+
 	// Main cellAudio loop
 	while (thread_ctrl::state() != thread_state::aborting)
 	{
@@ -914,7 +997,7 @@ void cell_audio_thread::operator()()
 			const s64 audio_period_alignment_delta = (timestamp - m_start_time) % cfg.audio_block_period;
 			if (audio_period_alignment_delta > cfg.period_comparison_margin)
 			{
-				thread_ctrl::wait_for(audio_period_alignment_delta - cfg.period_comparison_margin);
+				loop_wait(audio_period_alignment_delta - cfg.period_comparison_margin, 3);
 			}
 
 			if (cfg.buffering_enabled)
@@ -968,9 +1051,13 @@ void cell_audio_thread::operator()()
 
 			if (time_left > cfg.period_comparison_margin)
 			{
-				thread_ctrl::wait_for(time_left - cfg.period_comparison_margin);
+				loop_wait(time_left - cfg.period_comparison_margin, 4);
 				continue;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_cellaudio_period(0, 0, 0, 0, 0, 0, cfg.audio_block_period, 1.0f);
+#endif
 		}
 		else
 		{
@@ -1041,9 +1128,16 @@ void cell_audio_thread::operator()()
 			const s64 time_left = m_dynamic_period - time_since_last_period;
 			if (time_left > cfg.period_comparison_margin)
 			{
-				thread_ctrl::wait_for(time_left - cfg.period_comparison_margin);
+				loop_wait(time_left - cfg.period_comparison_margin, 0);
 				continue;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			const auto ps5_period = [&](u32 kind)
+			{
+				ps5_cellaudio_period(kind, active_ports, untouched, incomplete, enqueued_playtime, static_cast<u64>(desired_duration_adjusted), m_dynamic_period, frequency_ratio);
+			};
+#endif
 
 			// Fast path for 0 ports active
 			if (active_ports == 0)
@@ -1052,6 +1146,9 @@ void cell_audio_thread::operator()()
 				cellAudio.trace("enqueuing silence: no active ports, enqueued_buffers=%llu", enqueued_buffers);
 				ringbuffer->enqueue_silence();
 				untouched_expected = 0;
+#ifdef RPCS3_PLATFORM_PS5
+				ps5_period(1);
+#endif
 				advance(timestamp);
 				continue;
 			}
@@ -1070,12 +1167,15 @@ void cell_audio_thread::operator()()
 					// There's no audio in the buffers, simply advance time and hope the game recovers
 					cellAudio.trace("advancing time: untouched=%u/%u (expected=%u), enqueued_buffers=%llu", untouched, active_ports, untouched_expected, enqueued_buffers);
 					untouched_expected = untouched;
+#ifdef RPCS3_PLATFORM_PS5
+					ps5_period(3);
+#endif
 					advance(timestamp);
 					continue;
 				}
 
 				cellAudio.trace("waiting: untouched=%u/%u (expected=%u), enqueued_buffers=%llu", untouched, active_ports, untouched_expected, enqueued_buffers);
-				thread_ctrl::wait_for(1000);
+				loop_wait(1000, 1);
 				continue;
 			}
 
@@ -1086,6 +1186,9 @@ void cell_audio_thread::operator()()
 				cellAudio.trace("enqueuing silence: untouched=%u/%u (expected=%u), enqueued_buffers=%llu", untouched, active_ports, untouched_expected, enqueued_buffers);
 				ringbuffer->enqueue_silence();
 				untouched_expected = untouched;
+#ifdef RPCS3_PLATFORM_PS5
+				ps5_period(2);
+#endif
 				advance(timestamp);
 				continue;
 			}
@@ -1094,7 +1197,7 @@ void cell_audio_thread::operator()()
 			if (in_progress > 0)
 			{
 				cellAudio.trace("waiting: in_progress=%u/%u, enqueued_buffers=%u", in_progress, active_ports, enqueued_buffers);
-				thread_ctrl::wait_for(500);
+				loop_wait(500, 2);
 				continue;
 			}
 
@@ -1108,6 +1211,10 @@ void cell_audio_thread::operator()()
 			{
 				cellAudio.trace("enqueueing: untouched=%u/%u (expected=%u), incomplete=%u/%u enqueued_buffers=%llu", untouched, active_ports, untouched_expected, incomplete, active_ports, enqueued_buffers);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_period(0);
+#endif
 		}
 
 		// Mix
@@ -1458,7 +1565,7 @@ error_code cellAudioInit(ppu_thread& ppu)
 	}
 
 	auto& g_audio = g_fxo->get<cell_audio>();
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (g_audio.init)
 	{
@@ -1555,7 +1662,7 @@ error_code cellAudioQuit(ppu_thread& ppu)
 	}
 
 	auto& g_audio = g_fxo->get<cell_audio>();
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1659,7 +1766,7 @@ error_code cellAudioPortOpen(ppu_thread& ppu, vm::ptr<CellAudioPortParam> audioP
 	// Waiting for VSH and doing some more things
 	lv2_sleep(200);
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1699,6 +1806,11 @@ error_code cellAudioPortOpen(ppu_thread& ppu, vm::ptr<CellAudioPortParam> audioP
 		return result;
 	}
 
+	// Since #19467 a port's buffer is its own shared memory, exactly its size (64 KiB pages) and unmapped when the port closes (before, every
+	// port had a fixed 256 KiB slot that stayed mapped). Killzone 3 (BCUS98234) faulted with an SPU write 0x18000 into a port it had just
+	// opened again at the same address: this line tells what the game asked for.
+	cellAudio.warning("cellAudioPortOpen(): port %d: %d channel(s), %d block(s), %u bytes at 0x%x", port->number, port->num_channels, port->num_blocks, port->size, port->addr.addr());
+
 	*portNum = port->number;
 	return CELL_OK;
 }
@@ -1709,7 +1821,7 @@ error_code cellAudioGetPortConfig(u32 portNum, vm::ptr<CellAudioPortConfig> port
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1767,7 +1879,7 @@ error_code cellAudioPortStart(u32 portNum)
 	// Waiting for VSH
 	lv2_sleep(30);
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1802,7 +1914,7 @@ error_code cellAudioPortClose(ppu_thread& ppu, u32 portNum)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1825,8 +1937,10 @@ error_code cellAudioPortClose(ppu_thread& ppu, u32 portNum)
 	return CELL_OK;
 }
 
-error_code cellAudioPortStop(u32 portNum)
+error_code cellAudioPortStop(ppu_thread& ppu, u32 portNum)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.warning("cellAudioPortStop(portNum=%d)", portNum);
 
 	auto& g_audio = g_fxo->get<cell_audio>();
@@ -1858,7 +1972,7 @@ error_code cellAudioGetPortTimestamp(u32 portNum, u64 tag, vm::ptr<u64> stamp)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1897,7 +2011,7 @@ error_code cellAudioGetPortBlockTag(u32 portNum, u64 blockNo, vm::ptr<u64> tag)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -1927,8 +2041,10 @@ error_code cellAudioGetPortBlockTag(u32 portNum, u64 blockNo, vm::ptr<u64> tag)
 	return CELL_OK;
 }
 
-error_code cellAudioSetPortLevel(u32 portNum, float level)
+error_code cellAudioSetPortLevel(ppu_thread& ppu, u32 portNum, float level)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.trace("cellAudioSetPortLevel(portNum=%d, level=%f)", portNum, level);
 
 	auto& g_audio = g_fxo->get<cell_audio>();
@@ -2179,15 +2295,19 @@ error_code AudioRemoveNotifyEventQueue(u64 key, u32 iFlags)
 	return CELL_AUDIO_ERROR_TRANS_EVENT;
 }
 
-error_code cellAudioRemoveNotifyEventQueue(u64 key)
+error_code cellAudioRemoveNotifyEventQueue(ppu_thread& ppu, u64 key)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.warning("cellAudioRemoveNotifyEventQueue(key=0x%llx)", key);
 
 	return AudioRemoveNotifyEventQueue(key, 0);
 }
 
-error_code cellAudioRemoveNotifyEventQueueEx(u64 key, u32 iFlags)
+error_code cellAudioRemoveNotifyEventQueueEx(ppu_thread& ppu, u64 key, u32 iFlags)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.todo("cellAudioRemoveNotifyEventQueueEx(key=0x%llx, iFlags=0x%x)", key, iFlags);
 
 	if (iFlags & (~0u >> 5))
@@ -2204,7 +2324,7 @@ error_code cellAudioAddData(u32 portNum, vm::ptr<float> src, u32 samples, float 
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2241,7 +2361,7 @@ error_code cellAudioAdd2chData(u32 portNum, vm::ptr<float> src, u32 samples, flo
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2295,7 +2415,7 @@ error_code cellAudioAdd6chData(u32 portNum, vm::ptr<float> src, float volume)
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::lock_guard lock(g_audio.mutex);
+	auto lock = lock_audio(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2336,8 +2456,10 @@ error_code cellAudioAdd6chData(u32 portNum, vm::ptr<float> src, float volume)
 	return CELL_OK;
 }
 
-error_code cellAudioMiscSetAccessoryVolume(u32 devNum, float volume)
+error_code cellAudioMiscSetAccessoryVolume(ppu_thread& ppu, u32 devNum, float volume)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.todo("cellAudioMiscSetAccessoryVolume(devNum=%d, volume=%f)", devNum, volume);
 
 	auto& g_audio = g_fxo->get<cell_audio>();
@@ -2354,13 +2476,15 @@ error_code cellAudioMiscSetAccessoryVolume(u32 devNum, float volume)
 	return CELL_OK;
 }
 
-error_code cellAudioSendAck(u64 data3)
+error_code cellAudioSendAck(ppu_thread& ppu, u64 data3)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.trace("cellAudioSendAck(data3=0x%llx)", data3);
 
 	auto& g_audio = g_fxo->get<cell_audio>();
 
-	std::unique_lock lock(g_audio.mutex);
+	std::lock_guard lock(g_audio.mutex);
 
 	if (!g_audio.init)
 	{
@@ -2381,8 +2505,10 @@ error_code cellAudioSendAck(u64 data3)
 	return CELL_OK;
 }
 
-error_code cellAudioSetPersonalDevice(s32 iPersonalStream, s32 iDevice)
+error_code cellAudioSetPersonalDevice(ppu_thread& ppu, s32 iPersonalStream, s32 iDevice)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.todo("cellAudioSetPersonalDevice(iPersonalStream=%d, iDevice=%d)", iPersonalStream, iDevice);
 
 	auto& g_audio = g_fxo->get<cell_audio>();
@@ -2405,8 +2531,10 @@ error_code cellAudioSetPersonalDevice(s32 iPersonalStream, s32 iDevice)
 	return CELL_OK;
 }
 
-error_code cellAudioUnsetPersonalDevice(s32 iPersonalStream)
+error_code cellAudioUnsetPersonalDevice(ppu_thread& ppu, s32 iPersonalStream)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellAudio.todo("cellAudioUnsetPersonalDevice(iPersonalStream=%d)", iPersonalStream);
 
 	auto& g_audio = g_fxo->get<cell_audio>();

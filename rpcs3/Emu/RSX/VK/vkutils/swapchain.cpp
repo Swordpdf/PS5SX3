@@ -2,6 +2,12 @@
 #include "swapchain.h"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_display.h"
+#include "ps5/video/ps5_framegen.h"
+#include "ps5/video/ps5_latency.h"
+#endif
+
 namespace vk
 {
 	// Swapchain image RPCS3
@@ -284,6 +290,17 @@ namespace vk
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB11 (ps5/video/ps5_latency.h): VideoOut offers FIFO alone, and every image more than the one on screen and the one being
+		// drawn is a refresh of lag once a producer a hair faster than the display has filled the queue (and a frame more the renderer may
+		// run ahead of the GPU: it keeps as many frames in flight as there are images). The fewest images the surface allows, unless frame
+		// generation presents (several images a game frame) or ps5.yml's Swapchain Images says otherwise.
+		const bool ps5_framegen = ps5::latency::framegen_active(ps5::framegen::wanted());
+		nb_swap_images = ps5::latency::choose_swapchain_images(surface_descriptors.minImageCount, surface_descriptors.maxImageCount,
+			swapchain_present_mode == VK_PRESENT_MODE_FIFO_KHR, ps5_framegen, ps5::latency::swapchain_images());
+		ps5::latency::match_display(ps5::video::last_display_mode().hz);
+#endif
+
 		VkSurfaceTransformFlagBitsKHR pre_transform = surface_descriptors.currentTransform;
 		if (surface_descriptors.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
 			pre_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -337,6 +354,14 @@ namespace vk
 		}
 
 		init_swapchain_images(dev);
+
+#ifdef RPCS3_PLATFORM_PS5
+		{
+			std::vector<int> modes(present_modes.begin(), present_modes.end());
+			ps5::latency::note_swapchain(surface_descriptors.minImageCount, surface_descriptors.maxImageCount, modes.data(), ::size32(modes),
+				static_cast<int>(swapchain_present_mode), nb_swap_images, ::size32(swapchain_images), ps5_framegen);
+		}
+#endif
 		return true;
 	}
 

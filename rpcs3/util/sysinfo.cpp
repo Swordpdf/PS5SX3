@@ -1108,6 +1108,21 @@ u64 utils::get_total_memory()
 
 u32 utils::get_thread_count()
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// m62: ps5.yml "Thread Count". Read at each call; has_appropriate_um_wait() below caches its answer at its first call, so a change
+	// later in a run does not reach it (13 and 16 give the same answer there).
+	if (const u32 n = ps5_thread_count.load(std::memory_order_relaxed))
+	{
+		return n;
+	}
+
+	// TB15.3: the title's own CPUs (13 of the console's 16), see sysinfo.hpp
+	if (const u32 n = ps5_title_cpu_count.load(std::memory_order_relaxed))
+	{
+		return n;
+	}
+#endif
+
 	static const u32 g_count = []()
 	{
 #ifdef _WIN32

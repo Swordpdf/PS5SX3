@@ -7,6 +7,33 @@
 
 #include "util/asm.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
+#include "ps5/video/ps5_typeless_scratch.h"
+
+#include <atomic>
+
+namespace
+{
+	// PS5SX3 TB19.7: one line a run when a format-converting copy would have asked upstream's oversized scratch image
+	// (texture_cache::copy_transfer_regions_impl below), so that the reports show the fix at work.
+	void ps5_note_typeless_scratch(const ps5::typeless_scratch::extent& upstream, const ps5::typeless_scratch::extent& asked,
+		VkFormat src_format, VkFormat dst_format, u32 limit)
+	{
+		static std::atomic<bool> s_noted = false;
+		if (s_noted.exchange(true, std::memory_order_relaxed))
+		{
+			return;
+		}
+
+		ps5::log::info("RSX", "a texture copied out of a render target of another format (VkFormat %d into %d) would have asked for a %ux%u "
+			"scratch image, over the GPU's limit of %u (resolution scale %u %%): asked for its %ux%u region instead (shown once a run)",
+			static_cast<int>(src_format), static_cast<int>(dst_format), upstream.width, upstream.height, limit,
+			static_cast<u32>(rsx::get_current_renderer()->resolution_scaling_config.scale_percent), asked.width, asked.height);
+	}
+}
+#endif
+
 namespace vk
 {
 	u64 hash_image_properties(VkFormat format, u16 w, u16 h, u16 d, u16 mipmaps, VkImageType type, VkImageCreateFlags create_flags, VkSharingMode sharing_mode)
@@ -517,7 +544,23 @@ namespace vk
 					continue;
 				}
 
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 TB19.7: the scratch image holds the converted region only, written at (0, 0) just below and read from there. Upstream
+				// asks for it as wide as the region's far edge in the source (convert_x is its x there times the formats' byte ratio, times
+				// the resolution scale) and as tall as its bottom row: past the GPU's 16384 columns at 200 % for a 637-texel B8 texture read
+				// 1889 pixels or more into a 32-bit target, and vk::image::validate ends the game (Far Cry 3, ps5/video/ps5_typeless_scratch.h).
+				const auto scratch = ps5::typeless_scratch::convert_extent(convert_w, src_h);
+				const auto upstream = ps5::typeless_scratch::upstream_convert_extent(convert_x, convert_w, src_y, src_h);
+				if (const u32 limit = vk::get_current_renderer()->gpu().get_limits().maxImageDimension2D;
+					!ps5::typeless_scratch::fits(upstream, limit))
+				{
+					ps5_note_typeless_scratch(upstream, scratch, section.src->format(), dst->format(), limit);
+				}
+
+				src_image = vk::get_typeless_helper(dst->format(), dst->format_class(), scratch.width, scratch.height);
+#else
 				src_image = vk::get_typeless_helper(dst->format(), dst->format_class(), convert_x + convert_w, src_y + src_h);
+#endif
 				src_image->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
 				const areai src_rect = coordi{{ src_x, src_y }, { src_w, src_h }};
@@ -705,7 +748,7 @@ namespace vk
 				image_type,
 				format,
 				width, height, depth, mips, layers, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-				VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, image_flags | VK_IMAGE_CREATE_ALLOW_NULL_RPCS3,
+				VK_IMAGE_TILING_OPTIMAL, usage_flags | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, image_flags | VK_IMAGE_CREATE_ALLOW_NULL_RPCS3,
 				VMM_ALLOCATION_POOL_TEXTURE_CACHE, format_class);
 
 			if (!image->value)
@@ -993,12 +1036,68 @@ namespace vk
 		vk::get_resource_manager()->dispose(disposable);
 	}
 
-	void texture_cache::initialize_subresource_from_memory(vk::command_buffer& cmd, vk::image* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type) const
+	void texture_cache::initialize_subresource_from_memory(vk::command_buffer& cmd, vk::image* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type)
 	{
-		const auto subresources_layout = rsx::get_subresources_layout(desc, type);
+		// desc width/height describe the destination image, which may be resolution-scaled.
+		// Guest memory can only be interpreted with the dimensions that match desc.pitch.
+		const auto guest_attrs = desc.guest_attributes();
+		const auto subresources_layout = rsx::get_subresources_layout(guest_attrs, type);
 		const u16 layer_count = (type == rsx::texture_dimension_extended::texture_dimension_cubemap) ? 6 : 1;
-		vk::upload_image(cmd, dst, subresources_layout, desc.gcm_format, desc.swizzled, layer_count,
-			dst->aspect(), *vk::get_upload_heap(), desc.pitch, vk::upload_contents_inline);
+
+		if (!desc.is_scaled()) [[likely]]
+		{
+			vk::upload_image(cmd, dst, subresources_layout, guest_attrs.gcm_format, guest_attrs.swizzled, layer_count,
+				dst->aspect(), *vk::get_upload_heap(), guest_attrs.pitch, vk::upload_contents_inline);
+			return;
+		}
+
+		auto staging = create_temporary_subresource_storage(dst->format_class(), dst->format(),
+			guest_attrs.width, guest_attrs.height, ::narrow<u16>(dst->depth()), layer_count, ::narrow<u8>(dst->mipmaps()),
+			dst->type(), dst->info.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+			VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+
+		if (!staging)
+		{
+			// The gathered sections are still written by the caller.
+			rsx_log.warning("Could not allocate scratch storage for a scaled memory load. Texture background data will be missing.");
+			return;
+		}
+
+		vk::change_image_layout(cmd, staging.get(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		vk::upload_image(cmd, staging.get(), subresources_layout, guest_attrs.gcm_format, guest_attrs.swizzled, layer_count,
+			staging->aspect(), *vk::get_upload_heap(), guest_attrs.pitch, vk::upload_contents_inline);
+		vk::change_image_layout(cmd, staging.get(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+		const bool is_3d = dst->type() == VK_IMAGE_TYPE_3D;
+		const auto filter = (dst->aspect() & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+		const auto mip_extent = [](u32 value, u16 level) { return std::max<s32>(value >> level, 1); };
+
+		for (const auto& layout : subresources_layout)
+		{
+			// PS5SX3 adaptation (not in upstream #19469): only blit the levels the images have. The layout follows the texture's
+			// declared mip count, but cubemap/3D/atlas gathers make their image with the levels actually found (often one).
+			// upload_image() above skips such a level with an error; a blit of it would be invalid Vulkan (a level past the image).
+			if (layout.level >= dst->mipmaps())
+			{
+				continue;
+			}
+
+			const s32 depth = is_3d ? mip_extent(dst->depth(), layout.level) : 1;
+
+			vk::copy_scaled_image(cmd, staging.get(), dst,
+				coord3i{ { 0, 0, 0 }, { mip_extent(guest_attrs.width, layout.level), mip_extent(guest_attrs.height, layout.level), depth } },
+				coord3i{ { 0, 0, 0 }, { mip_extent(dst->width(), layout.level), mip_extent(dst->height(), layout.level), depth } },
+				rsx::image_copy_subresource_layers{
+					.src_mip_level = ::narrow<u8>(layout.level),
+					.dst_mip_level = ::narrow<u8>(layout.level),
+					.mipmap_count = 1,
+					.src_layer = is_3d ? u8{0} : ::narrow<u8>(layout.layer),
+					.dst_layer = is_3d ? u8{0} : ::narrow<u8>(layout.layer),
+					.layer_count = 1 },
+				true, filter);
+		}
+
+		dispose_reusable_image(staging);
 	}
 
 	void texture_cache::update_image_contents(vk::command_buffer& cmd, vk::image_view* dst_view, const deferred_subresource& desc)
@@ -1566,14 +1665,24 @@ namespace vk
 		}
 
 		// Nuke temporary resources. They will still be visible to the GPU.
+		// The pool is taken under m_cached_pool_lock. cached_image_reference_t's destructor runs on the Vulkan Driver Manager thread
+		// (eid_completed destroys finished scopes there) and emplace_front()s into the pool under that lock, while this RSX-thread code
+		// disposed and clear()ed it unlocked. A torn clear() left disposed entries (key kept, data null) for find_cached_image to read
+		// data->info.usage at 0xb8 (PS5: Spider-Man: Shattered Dimensions on TB17, Heavenly Sword on TB17.1) and on_frame_end
+		// data->memory at 0xd8 (GTA IV on TB17). Lock order m_cache_mutex -> m_cached_pool_lock, as on the find_cached_image path.
+		decltype(m_cached_images) released_images;
+		{
+			std::lock_guard pool_lock(m_cached_pool_lock);
+			released_images.swap(m_cached_images);
+			m_cached_memory_size = 0;
+		}
+
 		auto gc = vk::get_resource_manager();
-		any_released |= !m_cached_images.empty();
-		for (auto& img : m_cached_images)
+		any_released |= !released_images.empty();
+		for (auto& img : released_images)
 		{
 			gc->dispose(img.data);
 		}
-		m_cached_images.clear();
-		m_cached_memory_size = 0;
 
 		any_released |= !m_temporary_subresource_cache.empty();
 		for (auto& e : m_temporary_subresource_cache)

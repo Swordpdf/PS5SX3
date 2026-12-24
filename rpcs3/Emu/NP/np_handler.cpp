@@ -17,6 +17,10 @@
 #include "Emu/Cell/lv2/sys_net/network_context.h"
 #include "Emu/Cell/lv2/sys_net/sys_net_helpers.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_friends.h"
+#endif
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <WS2tcpip.h>
@@ -432,8 +436,122 @@ namespace np
 
 			std::lock_guard lock(mutex_rpcn);
 			rpcn = rpcn::rpcn_client::get_instance(bind_ip);
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 friends: the game's title for the friends, some seconds in, and (step 2) what is played for PS5SX3's server (ps5_say_title).
+			if ((ps5::friends::presence_shown() || ps5::friends::reports_playing()) && !m_ps5_title_thread)
+			{
+				m_ps5_title_thread = std::make_unique<named_thread<std::function<void()>>>("PS5SX3 Presence", [this]() { ps5_say_title(); });
+			}
+#endif
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 friends (ps5/platform/ps5_friends.h): RPCS3 signs in to RPCN only for a game that starts NP (sceNpInit), and says what is played only
+	// for one that sets its presence. Fifteen seconds into every game (its own NP start is done by then: it holds mutex_rpcn while it signs in, as
+	// this does, so the two never sign in at once), this signs in with the saved account when nothing did and, unless the game said something
+	// itself, says the game's title: with the game's own NP communication ID when it has registered one, else PS5SX3's. Nothing when "Show what
+	// I'm playing" is off or "Appear offline" on, nor when the sign-in fails (the log says so; the game's own NP start would then fail the same).
+	void np_handler::ps5_say_title()
+	{
+		// (true while the game runs, after `quarters` quarter seconds)
+		const auto wait_quarters = [](int quarters)
+		{
+			for (int i = 0; i < quarters; i++)
+			{
+				if (thread_ctrl::state() == thread_state::aborting || Emu.IsStopped())
+				{
+					return false;
+				}
+
+				thread_ctrl::wait_for(250'000);
+			}
+
+			return true;
+		};
+
+		if (!wait_quarters(60))
+		{
+			return;
+		}
+
+		ps5_say_presence();
+
+		// PS5SX3 friends step 2: what is played, for PS5SX3's server (when the player shares it: ps5_friends.h), every five minutes while the
+		// game runs (the server forgets it 10 minutes after the last word).
+		const std::string title_id = Emu.GetTitleID();
+		const std::string title = Emu.GetTitle();
+
+		while (ps5::friends::reports_playing() && !title_id.empty() && !title.empty())
+		{
+			ps5::friends::report_playing(title_id, title);
+
+			if (!wait_quarters(4 * 300))
+			{
+				return;
+			}
+		}
+	}
+
+	void np_handler::ps5_say_presence()
+	{
+		if (!ps5::friends::presence_shown() || presence_self.advertised)
+		{
+			return;
+		}
+
+		// (mutex_rpcn only for taking the client: the waits below can be long, and the game's own NP calls and the NP Handler Thread need the
+		// lock meanwhile. 2026-11-22: holding it here, a fatal error in this thread kept it held for good: the game's NP stalled and its stop
+		// hung on the NP Handler Thread, NFS Carbon on the owner's Pro)
+		std::shared_ptr<rpcn::rpcn_client> client;
+		{
+			std::lock_guard lock(mutex_rpcn);
+			client = rpcn;
+		}
+
+		if (!client || thread_ctrl::state() == thread_state::aborting || Emu.IsStopped())
+		{
+			return;
+		}
+
+		if (client->wait_for_connection() != rpcn::rpcn_state::failure_no_failure || client->wait_for_authentified() != rpcn::rpcn_state::failure_no_failure)
+		{
+			nph_log.notice("PS5SX3 friends: no RPCN sign-in for the game's title");
+			return;
+		}
+
+		const std::string title = fmt::truncate(Emu.GetTitle(), SCE_NP_BASIC_PRESENCE_TITLE_SIZE_MAX - 1);
+
+		if (presence_self.advertised || title.empty())
+		{
+			return;
+		}
+
+		// The game's own NP communication ID when it registered a valid one, else PS5SX3's. (A game can register one that RPCN's client
+		// refuses: rpcn_client::write_communication_id ends the thread with a fatal error on it. NFS Carbon's did, 2026-11-22.)
+		SceNpCommunicationId comid = presence_self.pr_com_id;
+
+		if (comid.data[0] == 0 || !np::validate_communication_id(comid))
+		{
+			if (comid.data[0] != 0)
+			{
+				nph_log.notice("PS5SX3 friends: the game's NP communication ID is not one RPCN takes: PS5SX3's is used for its title");
+			}
+
+			comid = np::string_to_communication_id(shelf::k_friends_comid).value_or(SceNpCommunicationId{});
+		}
+
+		if (comid.data[0] == 0 || !np::validate_communication_id(comid))
+		{
+			return;
+		}
+
+		client->send_presence(comid, title, "", "", {});
+		presence_self.advertised = true;
+		nph_log.notice("PS5SX3 friends: the game's title is shown to the friends");
+	}
+#endif
 
 	np_handler::np_handler()
 	{
@@ -472,6 +590,25 @@ namespace np
 			{
 				dns_ip = conv.s_addr;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB23: the secondary DNS server (Net: Secondary DNS address), when one is set: the game is told it is its secondary DNS
+			// (cellNetCtl), and np_dnshook asks it when the DNS server gives no answer to a lookup (np_dns_fallback.h).
+			if (const std::string dns2 = g_cfg.net.dns2.to_string(); !dns2.empty())
+			{
+				in_addr conv2{};
+
+				if (!inet_pton(AF_INET, dns2.c_str(), &conv2))
+				{
+					nph_log.error("Provided IP(%s) address for the secondary DNS is invalid! (none is used)", dns2);
+				}
+				else
+				{
+					dns2_ip = conv2.s_addr;
+					nph_log.notice("Secondary DNS server: %s (asked when the DNS server %s gives no answer)", dns2, g_cfg.net.dns.to_string());
+				}
+			}
+#endif
 
 			// Convert bind address
 			bind_ip = resolve_binding_ip();
@@ -725,6 +862,13 @@ namespace np
 		return dns_ip;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	u32 np_handler::get_secondary_dns_ip() const
+	{
+		return dns2_ip ? u32{dns2_ip} : u32{dns_ip};
+	}
+#endif
+
 	u32 np_handler::get_bind_ip() const
 	{
 		return bind_ip;
@@ -922,6 +1066,11 @@ namespace np
 			presence_self.pr_title = fmt::truncate(Emu.GetTitle(), SCE_NP_BASIC_PRESENCE_TITLE_SIZE_MAX - 1);
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// (2026-11-22, PS5SX3 "Join and invite") the game's NP communication ID with its title: an invite names only the ID (ps5_friends.h).
+		ps5::friends::learn_comid(np::communication_id_to_string(*context), Emu.GetTitleID(), Emu.GetTitle());
+#endif
+
 		if (g_cfg.net.psn_status != np_psn_status::psn_rpcn || !is_psn_active)
 		{
 			return;
@@ -1033,7 +1182,7 @@ namespace np
 			}
 		}
 
-		nph_log.notice("basic_event: event:%d, from:%s(%s), size:%d", *event, np::npid_to_string(from->userId), static_cast<char*>(from->name.data), *size);
+		nph_log.notice("basic_event: event:%d, from:%s(%s), size:%d", *event, np::log_npid(from->userId), np::log_name(from->name.data), *size);
 
 		return CELL_OK;
 	}
@@ -1060,6 +1209,22 @@ namespace np
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// (2026-11-22, PS5SX3 "Join and invite") the invite a game was started with (ps5_friends.h), as RPCN's message would be.
+	static message_data boot_invite_message(const ps5::friends::game_invite& invite, const SceNpCommunicationId& fallback)
+	{
+		message_data md{};
+		md.commId = np::string_to_communication_id(invite.info.comid).value_or(fallback);
+		md.mainType = invite.main_type;
+		md.subType = invite.sub_type;
+		md.msgFeatures = invite.features;
+		md.subject = invite.subject;
+		md.body = invite.body;
+		md.data.assign(invite.data.begin(), invite.data.end());
+		return md;
+	}
+#endif
+
 	std::optional<shared_ptr<std::pair<std::string, message_data>>> np_handler::get_message_selected(SceNpBasicAttachmentDataId id)
 	{
 		std::lock_guard lock(m_mutex_selected_messages);
@@ -1067,6 +1232,16 @@ namespace np
 		switch (id)
 		{
 		case SCE_NP_BASIC_SELECTED_INVITATION_DATA:
+#ifdef RPCS3_PLATFORM_PS5
+			// (2026-11-22) asked for before the invite the game was started with is in its messages (RPCN not reached yet): that invite
+			if (!selected_invite_id)
+			{
+				if (const auto invite = ps5::friends::boot_invite(Emu.GetTitleID()))
+				{
+					return stx::make_shared<std::pair<std::string, message_data>>(std::make_pair(invite->info.name, boot_invite_message(*invite, basic_handler.context)));
+				}
+			}
+#endif
 			if (!selected_invite_id)
 				return std::nullopt;
 
@@ -1100,8 +1275,13 @@ namespace np
 
 	void np_handler::send_message(const message_data& msg_data, const std::set<std::string>& npids)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5: no recipients and no message text in the log (np_helpers.h log_npid).
+		rpcn_log.notice("Sending a message to %u player(s): mainType %d, subType %d, %u bytes of data", static_cast<u32>(npids.size()), msg_data.mainType, msg_data.subType, static_cast<u32>(msg_data.data.size()));
+#else
 		rpcn_log.notice("Sending message to \"%s\":", fmt::merge(npids, "\",\""));
 		msg_data.print();
+#endif
 
 		get_rpcn()->send_message(msg_data, npids);
 	}
@@ -1206,6 +1386,7 @@ namespace np
 					case rpcn::CommandType::GetRoomInfoGUI: reply_get_room_info_gui(req_id, error, reply_data); break;
 					case rpcn::CommandType::QuickMatchGUI: reply_quickmatch_gui(req_id, error, reply_data); break;
 					case rpcn::CommandType::SearchJoinRoomGUI: reply_searchjoin_gui(req_id, error, reply_data); break;
+					case rpcn::CommandType::GetTss: reply_get_tss(req_id, error, reply_data); break;
 					default: fmt::throw_exception("Unknown reply(%d) received!", command); break;
 					}
 				}
@@ -1264,6 +1445,31 @@ namespace np
 						send_basic_event(to_add.event, 0, 0);
 					}
 				}
+
+#ifdef RPCS3_PLATFORM_PS5
+				// (2026-11-22, PS5SX3 "Join and invite") a game started from a friend's invite (Friends > Game Invites): once the game listens,
+				// the invite comes as on a PS3 (its event, the in-game Game Invitations), is the selected invitation, and the game is told so.
+				if (!m_boot_invite_done && basic_handler_registered)
+				{
+					m_boot_invite_done = true;
+
+					if (const auto invite = ps5::friends::boot_invite(Emu.GetTitleID()))
+					{
+						const u64 id = rpcn->add_local_message(invite->info.name, boot_invite_message(*invite, basic_handler.context));
+						rpcn_log.notice("the game was started from a friend's invite: handed over (%u bytes of data)", static_cast<u32>(invite->data.size()));
+
+						if (invite->main_type == SCE_NP_BASIC_MESSAGE_MAIN_TYPE_INVITE)
+						{
+							set_message_selected(SCE_NP_BASIC_SELECTED_INVITATION_DATA, id);
+
+							if (sysutil_send_system_cmd(CELL_SYSUTIL_NP_INVITATION_SELECTED, 0) <= 0)
+							{
+								rpcn_log.warning("the game did not take the invitation's sysutil event");
+							}
+						}
+					}
+				}
+#endif
 
 				auto messages = rpcn->get_new_messages();
 

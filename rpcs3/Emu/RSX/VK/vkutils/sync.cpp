@@ -1,3 +1,10 @@
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_rsx_memory.h"
+
+#include <mutex>
+#include <vector>
+#endif
 #include "barriers.h"
 #include "buffer_object.h"
 #include "commands.h"
@@ -46,6 +53,145 @@ namespace vk
 
 			return *g_gpu_label_pool;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5 (TB16.5, AI-assisted): the host-domain events' labels. RADV-PS5's winsys backs every VkEvent made without
+		// VK_EVENT_CREATE_DEVICE_ONLY_BIT with a buffer of its own: one direct-memory allocation (16 KiB), one kernel mapping and a 2 MiB
+		// granule of RADV's device-memory region (radv_ps5_bo.c, radv_ps5_platform.c). The texture cache makes one such event for every
+		// readback it queues (cached_texture_section::dma_transfer) and a section keeps it until it is flushed or destroyed. Ratchet &
+		// Clank: Tools of Destruction (Rakar Star Cluster) queues thousands of readbacks in a few seconds: the reports' heartbeats show the
+		// "uploads and fences" buffers climb from ~4000 to 12000-13000 within ten seconds, every allocation and mapping a kernel call, and
+		// then vkCreateEvent fails with VK_ERROR_OUT_OF_DEVICE_MEMORY (errno 12) while gigabytes of direct memory are free: the kernel
+		// refuses more allocations/mappings for the process (12000-13000 events and 14000-16000 RADV buffers alive at the crash in the
+		// ToD reports from TB7 to TB16.3), not a lack of memory. On the PS5 those events are labels instead (the same backend RPCS3 uses for host events on older AMD drivers):
+		// 4 bytes in a shared host-visible buffer, written by the GPU with a fill, read by the host. Unlike gpu_label_pool (a ring that
+		// recycles its buffer after 65536 labels, which a section holding its event longer than that would outlive), a slot goes back to
+		// the pool only when its event is destroyed, which the texture cache does through the deferred-delete queue once the GPU is done.
+		class host_label_pool
+		{
+		public:
+			static constexpr u32 slots_per_chunk = 16384; // 64 KiB a chunk
+
+			struct slot
+			{
+				VkBuffer buffer = VK_NULL_HANDLE;
+				u64 offset = 0;
+				volatile u32* ptr = nullptr;
+				u32 id = umax;
+			};
+
+			explicit host_label_pool(const vk::render_device& dev)
+				: m_device(&dev)
+			{}
+
+			~host_label_pool()
+			{
+				for (auto& c : m_chunks)
+				{
+					c.buf->unmap();
+				}
+			}
+
+			slot allocate()
+			{
+				std::lock_guard lock(m_mutex);
+
+				if (m_free.empty())
+				{
+					grow();
+				}
+
+				const u32 id = m_free.back();
+				m_free.pop_back();
+
+				const auto& c = m_chunks[id / slots_per_chunk];
+				const u32 index = id % slots_per_chunk;
+
+				const u32 live = ++m_live;
+				auto& counters = ps5::rsxmem::g_counters;
+				counters.host_labels.store(live, std::memory_order_relaxed);
+				if (live > counters.host_labels_peak.load(std::memory_order_relaxed))
+				{
+					counters.host_labels_peak.store(live, std::memory_order_relaxed);
+				}
+
+				return { c.buf->value, u64{index} * 4, c.mapped + index, id };
+			}
+
+			void release(u32 id)
+			{
+				std::lock_guard lock(m_mutex);
+				m_free.push_back(id);
+				ps5::rsxmem::g_counters.host_labels.store(--m_live, std::memory_order_relaxed);
+			}
+
+		private:
+			struct chunk
+			{
+				std::unique_ptr<vk::buffer> buf;
+				volatile u32* mapped = nullptr;
+			};
+
+			void grow()
+			{
+				chunk c;
+				c.buf = std::make_unique<vk::buffer>
+				(
+					*m_device,
+					slots_per_chunk * 4,
+					m_device->get_memory_mapping().host_visible_coherent,
+					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+					VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+					0,
+					VMM_ALLOCATION_POOL_SYSTEM
+				);
+				c.mapped = reinterpret_cast<volatile u32*>(c.buf->map(0, VK_WHOLE_SIZE));
+
+				const u32 base = ::size32(m_chunks) * slots_per_chunk;
+				m_chunks.push_back(std::move(c));
+
+				// Lowest slots first
+				m_free.reserve(m_free.size() + slots_per_chunk);
+				for (u32 i = slots_per_chunk; i-- > 0;)
+				{
+					m_free.push_back(base + i);
+				}
+
+				ps5::rsxmem::g_counters.host_label_chunks.store(::size32(m_chunks), std::memory_order_relaxed);
+			}
+
+			const vk::render_device* m_device = nullptr;
+			std::mutex m_mutex;
+			std::vector<chunk> m_chunks;
+			std::vector<u32> m_free;
+			u32 m_live = 0;
+		};
+
+		static std::unique_ptr<host_label_pool> g_host_label_pool;
+
+		static host_label_pool& get_host_label_pool(const vk::render_device& dev)
+		{
+			if (!g_host_label_pool)
+			{
+				g_host_label_pool = std::make_unique<host_label_pool>(dev);
+				vk::get_gc()->add_exit_callback([]()
+				{
+					g_host_label_pool.reset();
+				});
+			}
+
+			return *g_host_label_pool;
+		}
+
+		static void release_host_label(u32 id)
+		{
+			// The pool goes with the device; an event that outlives it has nothing to give back.
+			if (g_host_label_pool)
+			{
+				g_host_label_pool->release(id);
+			}
+		}
+#endif
 	}
 
 	// Util
@@ -214,6 +360,19 @@ namespace vk
 			? sync_backend::events_v2
 			: sync_backend::events_v1;
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (domain == sync_domain::host)
+		{
+			// A label in a shared buffer, not a VkEvent of its own (globals::host_label_pool says why)
+			m_backend = sync_backend::gpu_label;
+
+			const auto slot = globals::get_host_label_pool(dev).allocate();
+			m_label = std::make_unique<vk::gpu_label>(slot.buffer, slot.offset, slot.ptr);
+			m_host_label_slot = slot.id;
+			return;
+		}
+#endif
+
 		if (domain == sync_domain::host &&
 			vk::get_driver_vendor() == vk::driver_vendor::AMD &&
 			vk::get_chip_family() < vk::chip_class::AMD_navi1x)
@@ -242,6 +401,15 @@ namespace vk
 
 	event::~event()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		if (m_host_label_slot != umax)
+		{
+			m_label.reset();
+			globals::release_host_label(m_host_label_slot);
+			m_host_label_slot = umax;
+		}
+#endif
+
 		if (m_vk_event) [[likely]]
 		{
 			vkDestroyEvent(*m_device, m_vk_event, nullptr);
@@ -436,6 +604,12 @@ namespace vk
 		reset();
 	}
 
+	gpu_label::gpu_label(VkBuffer buffer, u64 offset, volatile u32* ptr)
+		: m_buffer_handle(buffer), m_buffer_offset(offset), m_ptr(ptr)
+	{
+		reset();
+	}
+
 	gpu_label::~gpu_label()
 	{
 		m_ptr = nullptr;
@@ -562,6 +736,15 @@ namespace vk
 
 	VkResult wait_for_fence(fence* pFence, u64 timeout)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// m57: the frame profiler counts and times each CPU wait for the GPU (ps5/platform/ps5_frameprof.h).
+		const u64 fp_start = ps5::frameprof::now();
+		struct fp_done
+		{
+			u64 start;
+			~fp_done() { ps5::frameprof::add_timed(ps5::frameprof::event::fence_wait, start); }
+		} fp{fp_start};
+#endif
 		pFence->wait_flush();
 
 		if (timeout)

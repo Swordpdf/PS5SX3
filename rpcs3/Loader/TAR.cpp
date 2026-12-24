@@ -532,7 +532,14 @@ void tar_object::save_directory(const std::string& target_path, utils::serial& a
 			}
 			else
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3: 4 MiB at a time, so a savestate's chunk stays within the buffer its writer reserves for it (16 MiB and a block:
+				// ps5/platform/ps5_savestate_memory.h): a 16 MiB block on top of up to 16 MiB already there went past it (a reallocation to
+				// twice the reserve, with the old buffer still held during the copy).
+				constexpr usz transfer_block_size = 0x40'0000;
+#else
 				constexpr usz transfer_block_size = 0x100'0000;
+#endif
 
 				for (usz read_index = 0; read_index < file_stat.size; read_index += transfer_block_size)
 				{
@@ -691,7 +698,14 @@ void tar_object::save_directory(const std::string& target_path, utils::serial& a
 				}
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB14.1: the system cache kept in memory (ps5/filesystem/ps5_memory_cache.h) lists no "." and "..", so an empty folder of it
+			// (a game's cache mounted, nothing written yet: LittleBigPlanet 2, TB8 and TB13 savestates) lists nothing at all; that is still a
+			// folder, saved as one (its header above). Only a folder that could not be opened fails the savestate.
+			ensure(exists || fs::is_dir(target_path));
+#else
 			ensure(exists);
+#endif
 		}
 		else
 		{

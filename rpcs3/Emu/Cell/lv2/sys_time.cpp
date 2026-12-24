@@ -9,6 +9,11 @@
 
 #include "util/sysinfo.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include <atomic>
+#include "ps5/platform/ps5_fast_system_time.h"
+#endif
+
 u64 g_timebase_offs{};
 static u64 systemtime_offset;
 
@@ -146,7 +151,13 @@ static constexpr u64 g_timebase_freq = /*79800000*/ 80000000ull; // 80 Mhz
 u64 convert_to_timebased_time(u64 time)
 {
 	const u64 result = time * (g_timebase_freq / 1000000ull) * g_cfg.core.clocks_scale / 100u;
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-11-04): after a savestate load on a host up for less time than the guest had run, g_timebase_offs is
+	// negative (see initialize_timebased_time): only a time before the guest's zero is an error
+	ensure(static_cast<s64>(result - g_timebase_offs) >= 0);
+#else
 	ensure(result >= g_timebase_offs);
+#endif
 	return result - g_timebase_offs;
 }
 
@@ -203,11 +214,50 @@ void initialize_timebased_time(u64 timebased_init, bool reset)
 	}
 
 	const u64 current = get_timebased_time();
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-11-04): a savestate's guest time against the host time base, in RPCS3.log (a normal boot passes 0)
+	if (timebased_init && current < timebased_init)
+	{
+		sys_time.warning("Savestate guest time %.3f s is ahead of the host time base %.3f s (the console has been up for less time than the game had run): "
+			"a negative offset, divided as signed", timebased_init / 80e6, current / 80e6);
+	}
+	else if (timebased_init)
+	{
+		sys_time.notice("Savestate guest time %.3f s, host time base %.3f s", timebased_init / 80e6, current / 80e6);
+	}
+#endif
 	timebased_init = current - timebased_init;
 
 	g_timebase_offs = timebased_init;
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-11-04): the offset is negative when the host has been up for less time than the guest had run when the
+	// savestate was made (a console turned on minutes before the load). An unsigned division turned -d into (2^64 - d) / 80, which put
+	// the guest system time near 2^64 * 79/80 us: every periodic sys_timer restored from the savestate then fired without end (God of
+	// War: Ascension: "Timer Thread" and the game's brbDriver at a full core each, 6% fewer frames). Divided as signed, the offset
+	// keeps the guest clock continuous; the subtractions that use it are the same modulo 2^64.
+	systemtime_offset = static_cast<u64>(static_cast<s64>(timebased_init) / static_cast<s64>(g_timebase_freq / 1000000));
+#else
 	systemtime_offset = timebased_init / (g_timebase_freq / 1000000);
+#endif
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (v3.9, AI-assisted, 2026-11-05), ps5.yml "Fast System Time": the TSC to microseconds by one 64x64->128-bit multiply with
+// ceil(2^64 * 10^6 / TSC frequency) instead of the three divisions below (each 64-bit DIV ~40 cycles on Zen 2). The RSX thread reads this
+// clock thousands of times a frame (ZCULL's tick in ZCULL_control::update, the FIFO's reservation waits, the semaphore waits, the idle
+// loop): in God of War: Ascension's heavy spot get_system_time itself was 1.2% of the thread. The result is the exact value, or the next
+// microsecond when the exact value lies within tsc / 2^64 us below it (under 2^-14 us while the TSC is under 2^50): monotonic and never
+// behind the exact clock, so switching it on (once, at start-up, ps5_main.cpp) never steps the clock back. 0, the default: the divisions.
+// The arithmetic and its proof: ps5/platform/ps5_fast_system_time.h (tools/ps5/tests/test-stream-copy-ps5.sh tests it).
+static std::atomic<u64> s_ps5_fast_time_mul{0};
+
+u64 ps5_set_fast_system_time(bool on)
+{
+	const u64 mul = on ? ps5::fasttime::mul(utils::get_tsc_freq()) : 0;
+	s_ps5_fast_time_mul.store(mul, std::memory_order_relaxed);
+	return mul;
+}
+#endif
 
 // Returns some relative time in microseconds, don't change this fact
 u64 get_system_time()
@@ -215,6 +265,13 @@ u64 get_system_time()
 	if (u64 freq = utils::get_tsc_freq())
 	{
 		const u64 tsc = utils::get_tsc();
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (const u64 mul = s_ps5_fast_time_mul.load(std::memory_order_relaxed))
+		{
+			return ps5::fasttime::fast_us(tsc, mul);
+		}
+#endif
 
 #if _MSC_VER
 		const u64 result = static_cast<u64>(u128_from_mul(tsc, 1000000ull) / freq);

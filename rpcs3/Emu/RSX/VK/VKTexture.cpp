@@ -1,4 +1,7 @@
 #include "stdafx.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#endif
 #include "VKAsyncScheduler.h"
 #include "VKCompute.h"
 #include "VKDMA.h"
@@ -214,6 +217,16 @@ namespace vk
 			const u32 in_depth_size = packed_length;
 			const u32 in_stencil_size = out_w * out_h;
 
+			if (!packed_length) [[unlikely]]
+			{
+				// PS5SX3: an empty region (a zero width or height) gives z_offset == s_offset == data_offset when the offset is 256-aligned,
+				// and cs_interleave_task::run() terminated the RSX thread on ensure(stencil_offset > data_offset) (Splinter Cell: Blacklist).
+				// There is nothing to transfer; a zero-sized buffer/image copy is not valid Vulkan either.
+				rsx_log.error("[PS5SX3] Skipped an empty depth-stencil transfer (extent %ux%u, row length %u, image height %u)",
+					region.imageExtent.width, region.imageExtent.height, region.bufferRowLength, region.bufferImageHeight);
+				break;
+			}
+
 			const auto allocation_end = region.bufferOffset + packed_length + in_depth_size + in_stencil_size;
 			ensure(dst->size() >= allocation_end);
 
@@ -346,6 +359,16 @@ namespace vk
 			const u32 packed_length = out_w * out_h * 4;
 			const u32 in_depth_size = packed_length;
 			const u32 in_stencil_size = out_w * out_h;
+
+			if (!packed_length) [[unlikely]]
+			{
+				// PS5SX3: an empty region (a zero width or height) gives z_offset == s_offset == data_offset when the offset is 256-aligned,
+				// and cs_interleave_task::run() terminated the RSX thread on ensure(stencil_offset > data_offset) (Splinter Cell: Blacklist).
+				// There is nothing to transfer; a zero-sized buffer/image copy is not valid Vulkan either.
+				rsx_log.error("[PS5SX3] Skipped an empty depth-stencil transfer (extent %ux%u, row length %u, image height %u)",
+					region.imageExtent.width, region.imageExtent.height, region.bufferRowLength, region.bufferImageHeight);
+				break;
+			}
 
 			const auto allocation_end = region.bufferOffset + packed_length + in_depth_size + in_stencil_size;
 			ensure(src->size() >= allocation_end); // "Out of memory (compute heap). Lower your resolution scale setting."
@@ -625,6 +648,50 @@ namespace vk
 			copy_image(cmd, src, dst, src_rect, dst_rect, mip_layers);
 			return;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: a scaled depth/stencil copy goes through a helper image that holds the source and the scaled copy one
+		// above the other (typeless_h below). A tall depth surface at a high resolution scale then asks for an image taller
+		// than the GPU allows: a 4096-line surface going from 300% to 275% needs 12288 + 11264 lines, and vk::image::validate
+		// stops the game (TB5: Sonic & SEGA All-Stars Racing, twice, right after the resolution scale was lowered in game).
+		// Such a copy is done in horizontal bands instead, each well under the limit. Smaller copies are unchanged.
+		if (src != dst && src->aspect() != VK_IMAGE_ASPECT_COLOR_BIT && src->format() == dst->format() &&
+			src_rect.height > 0 && dst_rect.height > 0 && src_rect.depth == 1 && dst_rect.depth == 1)
+		{
+			const u32 src_h = static_cast<u32>(src_rect.height);
+			const u32 dst_h = static_cast<u32>(dst_rect.height);
+			const u32 max_h = std::min<u32>(g_render_device->gpu().get_limits().maxImageDimension2D, 16384u) & ~255u;
+
+			// Each band holds at most about half the limit, so a band never needs banding again. A copy squeezed into fewer rows
+			// than there would be bands (no real case) keeps the old path.
+			const u32 bands = (src_h + dst_h) / (max_h / 2) + 1;
+			if (src_h + dst_h > max_h && bands <= std::min(src_h, dst_h))
+			{
+				for (u32 i = 0; i < bands; ++i)
+				{
+					// Destination rows [d0, d1) and the source rows they are scaled from.
+					const u32 d0 = static_cast<u32>(u64{dst_h} * i / bands);
+					const u32 d1 = static_cast<u32>(u64{dst_h} * (i + 1) / bands);
+					if (d1 <= d0)
+					{
+						continue;
+					}
+
+					const u32 s0 = static_cast<u32>(u64{src_h} * d0 / dst_h);
+					const u32 s1 = std::max(s0 + 1, static_cast<u32>((u64{src_h} * d1 + dst_h - 1) / dst_h));
+
+					coord3i src_band = src_rect;
+					coord3i dst_band = dst_rect;
+					src_band.y += static_cast<int>(s0);
+					src_band.height = static_cast<int>(s1 - s0);
+					dst_band.y += static_cast<int>(d0);
+					dst_band.height = static_cast<int>(d1 - d0);
+					copy_scaled_image(cmd, src, dst, src_band, dst_band, mip_layers, compatible_formats, filter);
+				}
+				return;
+			}
+		}
+#endif
 
 		VkImageSubresourceLayers a_src =
 		{
@@ -1117,6 +1184,14 @@ namespace vk
 		const std::vector<rsx::subresource_layout>& subresource_layout, int format, bool is_swizzled, u16 layer_count,
 		VkImageAspectFlags flags, vk::data_heap &upload_heap, u32 heap_align, rsx::flags32_t image_setup_flags)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// m57: the frame profiler counts and times each texture upload (ps5/platform/ps5_frameprof.h).
+		struct fp_done
+		{
+			u64 start;
+			~fp_done() { ps5::frameprof::add_timed(ps5::frameprof::event::texture_upload, start); }
+		} fp{ps5::frameprof::now()};
+#endif
 		const bool requires_depth_processing = (dst_image->aspect() & VK_IMAGE_ASPECT_STENCIL_BIT) || (format == CELL_GCM_TEXTURE_DEPTH16_FLOAT);
 		auto pdev = vk::get_current_renderer();
 		rsx::texture_uploader_capabilities caps{ .supports_dxt = pdev->get_texture_compression_bc_support(), .alignment = heap_align };

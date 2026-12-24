@@ -1949,6 +1949,22 @@ error_code sys_spu_thread_write_spu_mb(ppu_thread& ppu, u32 id, u32 value)
 		return CELL_ESRCH;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB22): for the games ps5/platform/ps5_title_quirks.h lists (spu_mmio_head_start_us: Blitz: The League II), upstream
+	// RPCS3 #19851's write (SPUThread.cpp, push_in_mbox): the SPU's MB event, the call returning once the SPU it woke runs, then a 100 us head
+	// start ("SPU MMIO Delay" on). Every other game as before.
+	if (thread->mmio_head_start_us())
+	{
+		if (!thread->push_in_mbox(value))
+		{
+			ppu.state += cpu_flag::again;
+			return {};
+		}
+
+		return CELL_OK;
+	}
+#endif
+
 	spu_channel_op_state state{};
 	{
 		std::lock_guard lock(group->mutex);

@@ -182,6 +182,10 @@ public:
 	// Set fpr
 	void SetFpr(u32 r, llvm::Value* val);
 
+	// PS5SX3: lfs*/stfs*: the single loaded into an fpr, the fpr as the single to store (a NaN keeps its bits with "PPU Exact Single NaN Loads and Stores")
+	void SetFprFromSingle(u32 r, llvm::Value* f32_val);
+	llvm::Value* GetFprAsSingle(u32 r);
+
 	// Vector register type
 	enum class VrType
 	{

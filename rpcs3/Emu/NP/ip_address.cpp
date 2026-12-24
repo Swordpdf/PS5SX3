@@ -12,6 +12,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #endif
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+#include "ps5/platform/libc/ps5_socket.h"
+#endif
 
 LOG_CHANNEL(IPv6_log, "IPv6_layer");
 
@@ -292,6 +295,13 @@ namespace np
 #ifdef _WIN32
 			u_long _true = 1;
 			::ioctlsocket(socket, FIONBIO, &_true);
+#elif defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+			// RPCS3-PS5 (m41): fcntl(F_SETFL) (m39) and ioctl(FIONBIO) (m40) on a socket answer EACCES in a title, which left the
+			// games' sockets and the P2P port blocking; ps5_socket.cpp tries Sony's socket option (SO_NBIO) first
+			if (rpcs3_ps5_set_socket_nonblocking(socket) < 0)
+			{
+				IPv6_log.error("set_socket_non_blocking(): socket %d can't be made non-blocking (errno %d)", socket, errno);
+			}
 #else
 			::fcntl(socket, F_SETFL, ::fcntl(socket, F_GETFL, 0) | O_NONBLOCK);
 #endif

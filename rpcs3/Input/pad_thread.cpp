@@ -1,11 +1,16 @@
 #include "stdafx.h"
 #include "pad_thread.h"
 #include "product_info.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/input/ps5_pad_handler.h"
+#include "ps5/input/ps5_usb_pad_handler.h"
+#else
 #include "ds3_pad_handler.h"
 #include "ds4_pad_handler.h"
 #include "dualsense_pad_handler.h"
 #include "skateboard_pad_handler.h"
 #include "ps_move_handler.h"
+#endif
 #ifdef _WIN32
 #include "xinput_pad_handler.h"
 #include "mm_joystick_handler.h"
@@ -15,7 +20,7 @@
 #ifdef HAVE_SDL3
 #include "sdl_pad_handler.h"
 #endif
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(RPCS3_PLATFORM_PS5)
 #include "keyboard_pad_handler.h"
 #endif
 #include "Emu/Io/Null/NullPadHandler.h"
@@ -25,6 +30,9 @@
 #include "Emu/System.h"
 #include "Emu/system_config.h"
 #include "Emu/RSX/Overlays/HomeMenu/overlay_home_menu.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_xmb_menu.h"
+#endif
 #include "Emu/RSX/Overlays/overlay_message.h"
 #include "Emu/Cell/lv2/sys_usbd.h"
 #include "Emu/Cell/Modules/cellGem.h"
@@ -154,7 +162,13 @@ void pad_thread::Init()
 
 	input_log.trace("Using pad config:\n%s", g_cfg_input);
 
-#ifndef ANDROID
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB15.3 (AI-assisted): USB guitars, drums and pads the console does not take as its own controllers get players of their
+	// own (ps5/input/ps5_usb_pad_handler.h): a guitar is cellPad's guitar class with a PS3 guitar's IDs.
+	ps5_usb_pad_handler::assign_players();
+#endif
+
+#if !defined(ANDROID) && !defined(RPCS3_PLATFORM_PS5)
 	std::shared_ptr<keyboard_pad_handler> keyptr;
 #endif
 
@@ -177,7 +191,7 @@ void pad_thread::Init()
 		{
 			if (handler_type == pad_handler::keyboard)
 			{
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(RPCS3_PLATFORM_PS5)
 				keyptr = std::make_shared<keyboard_pad_handler>();
 				keyptr->moveToThread(static_cast<QThread*>(m_curthread));
 				keyptr->SetTargetWindow(static_cast<QWindow*>(m_curwindow));
@@ -857,11 +871,25 @@ std::shared_ptr<PadHandlerBase> pad_thread::GetHandler(pad_handler type)
 	case pad_handler::null:
 		return std::make_shared<NullPadHandler>();
 	case pad_handler::keyboard:
-#ifdef ANDROID
+#if defined(ANDROID) || defined(RPCS3_PLATFORM_PS5)
 		return std::make_shared<NullPadHandler>();
 #else
 		return std::make_shared<keyboard_pad_handler>();
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+	// No HID access on the PS5: its controllers come through the console's pad service instead. The DualSense's
+	// name is the one they answer to (ps5/input/ps5_pad_handler.h); the other Sony pads are not to be had that way.
+	case pad_handler::dualsense:
+		return std::make_shared<ps5_pad_handler>();
+	// PS5SX3 TB15.3: the DualShock 3 handler's place is taken by the USB devices the title reads itself (USB Pad #1 to #3: PS3
+	// guitars, drums and pads, a DualShock 3 on a cable, Xbox 360 pads; ps5/input/ps5_usb_pad_handler.h).
+	case pad_handler::ds3:
+		return std::make_shared<ps5_usb_pad_handler>();
+	case pad_handler::ds4:
+	case pad_handler::skateboard:
+	case pad_handler::move:
+		return std::make_shared<NullPadHandler>();
+#else
 	case pad_handler::ds3:
 		return std::make_shared<ds3_pad_handler>();
 	case pad_handler::ds4:
@@ -872,6 +900,7 @@ std::shared_ptr<PadHandlerBase> pad_thread::GetHandler(pad_handler type)
 		return std::make_shared<skateboard_pad_handler>();
 	case pad_handler::move:
 		return std::make_shared<ps_move_handler>();
+#endif
 #ifdef _WIN32
 	case pad_handler::xinput:
 		return std::make_shared<xinput_pad_handler>();
@@ -935,7 +964,13 @@ void pad_thread::open_home_menu()
 
 		input_log.notice("opening home menu...");
 
-		const error_code result = manager->create<rsx::overlays::home_menu_dialog>()->show([this](s32 status)
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB8: the same menu laid out as the PS3's XMB, with the cheats and the game's patches (ps5/video/ps5_xmb_menu.h).
+		using home_menu_type = rsx::overlays::ps5_xmb_menu;
+#else
+		using home_menu_type = rsx::overlays::home_menu_dialog;
+#endif
+		const error_code result = manager->create<home_menu_type>()->show([this](s32 status)
 		{
 			input_log.notice("closing home menu with status %d", status);
 

@@ -9,6 +9,12 @@
 #include "Input/product_info.h"
 #include "cellPad.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_latency.h" // TB11: the input-to-present time ([GS] latency line)
+#include "ps5/input/ps5_pad_service.h"
+#include "ps5/input/ps5_input_guard.h" // PS5SX3 TB18.1: "Input Guard Until DRM Check"
+#endif
+
 error_code sys_config_start(ppu_thread& ppu);
 error_code sys_config_stop(ppu_thread& ppu);
 
@@ -258,28 +264,64 @@ error_code cellPadInit(ppu_thread& ppu, u32 max_connect)
 {
 	cellPad.warning("cellPadInit(max_connect=%d)", max_connect);
 
-	std::lock_guard lock(pad::g_pad_mutex);
-
 	auto& config = g_fxo->get<pad_info>();
 
-	if (config.max_connect)
-		return CELL_PAD_ERROR_ALREADY_INITIALIZED;
+	// RPCS3-PS5 (PS5SX3 TB17.7, AI-assisted): g_pad_mutex is not held across sys_config_start() and the connection events, as cellKbInit
+	// does with its own mutex. Both can stop this thread in check_state() (sys_config_start starts the _cfg_evt_hndlr PPU thread, of higher
+	// priority; an event takes libio's mutex the lv2 way and wakes that thread), while a game's own pad thread that calls cellPadGetData()
+	// meanwhile waits for g_pad_mutex on a host lock, not in an lv2 wait: it keeps its PPU thread slot and cannot acknowledge a suspension,
+	// so this thread does not run again. London 2012 (BLES01074): main_thread stops right after "_cfg_evt_hndlr created", the game's "input"
+	// thread waits on g_pad_mutex in cellPadGetData and the Pad Thread in apply_copilots, frames stop after the first and the RSX times out
+	// on GCM label 101 (0x60300650: never written, still 0x1337C0D3); every London 2012 hang report of TB3-TB17.4 (9, on 4 consoles) stops at
+	// the first frame, and the six with symbols (TB8, TB15.2, TB17.3, TB17.4) all show these three threads so.
+	{
+		std::lock_guard lock(pad::g_pad_mutex);
 
-	if (max_connect == 0 || max_connect > CELL_MAX_PADS)
-		return CELL_PAD_ERROR_INVALID_PARAMETER;
+		if (config.max_connect)
+			return CELL_PAD_ERROR_ALREADY_INITIALIZED;
+
+		if (max_connect == 0 || max_connect > CELL_MAX_PADS)
+			return CELL_PAD_ERROR_INVALID_PARAMETER;
+	}
 
 	sys_config_start(ppu);
 
-	config.max_connect = max_connect;
-	config.port_setting.fill(CELL_PAD_SETTING_PRESS_OFF | CELL_PAD_SETTING_SENSOR_OFF);
-	config.reported_info = {};
-
-	const auto handler = pad::get_pad_thread();
-	const auto& pads = handler->GetPads();
-
-	for (usz i = 0; i < config.get_max_connect(); ++i)
+	std::array<bool, CELL_PAD_MAX_PORT_NUM> connected{};
+	bool initialized_meanwhile = false;
 	{
-		if (!pads[i]->is_fake_pad && pads[i]->is_connected())
+		std::lock_guard lock(pad::g_pad_mutex);
+
+		if (config.max_connect)
+		{
+			// Another thread initialized the library while this one started libio's thread: undo this call's start below
+			initialized_meanwhile = true;
+		}
+		else
+		{
+			config.max_connect = max_connect;
+			config.port_setting.fill(CELL_PAD_SETTING_PRESS_OFF | CELL_PAD_SETTING_SENSOR_OFF);
+			config.reported_info = {};
+
+			const auto handler = pad::get_pad_thread();
+			const auto& pads = handler->GetPads();
+
+			for (usz i = 0; i < config.get_max_connect(); ++i)
+			{
+				connected[i] = !pads[i]->is_fake_pad && pads[i]->is_connected();
+			}
+		}
+	}
+
+	if (initialized_meanwhile)
+	{
+		sys_config_stop(ppu);
+		return CELL_PAD_ERROR_ALREADY_INITIALIZED;
+	}
+
+	// Outside the lock (see above). A pad that changed meanwhile is harmless: cellPad_NotifyStateChange reports the pad's state at that time.
+	for (usz i = 0; i < connected.size(); ++i)
+	{
+		if (connected[i])
 		{
 			send_sys_io_connect_event(i, CELL_PAD_STATUS_CONNECTED);
 		}
@@ -292,13 +334,16 @@ error_code cellPadEnd(ppu_thread& ppu)
 {
 	cellPad.notice("cellPadEnd()");
 
-	std::lock_guard lock(pad::g_pad_mutex);
-
 	auto& config = g_fxo->get<pad_info>();
 
-	if (!config.max_connect.exchange(0))
-		return CELL_PAD_ERROR_UNINITIALIZED;
+	{
+		std::lock_guard lock(pad::g_pad_mutex);
 
+		if (!config.max_connect.exchange(0))
+			return CELL_PAD_ERROR_UNINITIALIZED;
+	}
+
+	// RPCS3-PS5 (PS5SX3 TB17.7): outside g_pad_mutex, as cellKbEnd does: sys_config_stop() joins libio's thread (see cellPadInit)
 	sys_config_stop(ppu);
 	return CELL_OK;
 }
@@ -354,6 +399,11 @@ error_code cellPadClearBuf(u32 port_no)
 
 void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = false)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::latency::note_pad_read();
+	ps5::input::pad_service::get().note_delivered(static_cast<int>(port_no)); // TB12: the [PAD] input line (ps5/input/ps5_pad_flow.h)
+#endif
+
 	auto& config = g_fxo->get<pad_info>();
 	const auto handler = pad::get_pad_thread();
 	const auto& pad = handler->GetPads()[port_no];
@@ -365,12 +415,22 @@ void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = false)
 		return;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB18.1 (AI-assisted): a game ps5.yml's "Input Guard Until DRM Check" lists (Tales of Xillia 1 and 2: a press on their first logo stops
+	// them for good, upstream RPCS3 #12465) gets no button pressed and the sticks centred from its first pad read until its first DRM check, 15 s
+	// at the most, as while a system dialog closes (ignore_input below). The home menu, the shelf and the overlays read the pads themselves: they
+	// are not held back (ps5/input/ps5_input_guard.h). Every other game: from its first pad read on, a flag is read, nothing else.
+	const bool ps5_input_guard = ps5::input::input_guard_hold_read(port_no, pad->m_buttons_external);
+#else
+	constexpr bool ps5_input_guard = false;
+#endif
+
 	const u32 setting = config.port_setting[port_no];
 	bool btnChanged = false;
 
 	CellPadData& output = pad->data;
 
-	if (rinfo.ignore_input || !is_input_allowed())
+	if (rinfo.ignore_input || !is_input_allowed() || ps5_input_guard)
 	{
 		// Needed for Hotline Miami and Ninja Gaiden Sigma after dialogs were closed and buttons are still pressed.
 		// Gran Turismo 6 would keep registering the Start button during OSK Dialogs if this wasn't cleared and if we'd return with len as CELL_PAD_LEN_NO_CHANGE.

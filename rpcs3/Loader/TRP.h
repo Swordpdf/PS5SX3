@@ -34,6 +34,11 @@ public:
 	void RemoveEntry(std::string_view filename);
 	void RenameEntry(std::string_view oldname, std::string_view newname);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB8: one line that names what Install would write now (sceNpTrophyRegisterContext skips an install that is already there).
+	std::string InstallKey() const;
+#endif
+
 private:
 	const fs::file& m_file;
 	TRPHeader m_header{};

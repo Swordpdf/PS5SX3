@@ -12,6 +12,15 @@
 
 #include "util/asm.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_gowa_debug.h"
+
+// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug, ps5/platform/ps5_gowa_debug.h): the game's local-memory calls.
+#define PS5_GOWA_EVENT(...) do { if (ps5::gowa_debug::on()) [[unlikely]] { ps5::gowa_debug::on_event(__VA_ARGS__); } } while (0)
+#else
+#define PS5_GOWA_EVENT(...) do { } while (0)
+#endif
+
 LOG_CHANNEL(cellGcmSys);
 
 template<>
@@ -294,6 +303,7 @@ error_code cellGcmSetDefaultFifoSize(u32 bufferSize, u32 segmentSize)
 error_code cellGcmBindTile(u8 index)
 {
 	cellGcmSys.warning("cellGcmBindTile(index=%d)", index);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::bind_tile, index);
 
 	if (index >= rsx::limits::tiles_count)
 	{
@@ -309,6 +319,7 @@ error_code cellGcmBindZcull(u8 index, u32 offset, u32 width, u32 height, u32 cul
 {
 	cellGcmSys.warning("cellGcmBindZcull(index=%d, offset=0x%x, width=%d, height=%d, cullStart=0x%x, zFormat=0x%x, aaFormat=0x%x, zCullDir=0x%x, zCullFormat=0x%x, sFunc=0x%x, sRef=0x%x, sMask=0x%x)",
 		index, offset, width, height, cullStart, zFormat, aaFormat, zCullDir, zCullFormat, sFunc, sRef, sMask);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::bind_zcull, index, offset, width, height);
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
 
@@ -389,6 +400,11 @@ u32 g_defaultCommandBufferBegin, g_defaultCommandBufferFragmentCount;
 // Called by cellGcmInit
 error_code _cellGcmInitBody(ppu_thread& ppu, vm::pptr<CellGcmContextData> context, u32 cmdSize, u32 ioSize, u32 ioAddress)
 {
+	// Upstream RPCS3 cdc04e0d5 "Fix _cellGcmInitBody" (2026-10-02): vm::falloc / vm::alloc below take vm::writer_lock, which requires
+	// cpu_flag::wait (PS5SX3 TB5: Saint Seiya: Soldiers' Soul and God of War: Ascension stopped at their start with "vm::writer_lock is
+	// being used without cpu_flag::wait set by the caller!" in this HLE call).
+	ppu.state += cpu_flag::wait;
+
 	cellGcmSys.warning("_cellGcmInitBody(context=**0x%x, cmdSize=0x%x, ioSize=0x%x, ioAddress=0x%x)", context, cmdSize, ioSize, ioAddress);
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
@@ -407,6 +423,7 @@ error_code _cellGcmInitBody(ppu_thread& ppu, vm::pptr<CellGcmContextData> contex
 	}
 
 	cellGcmSys.warning("*** local memory(addr=0x%x, size=0x%x)", gcm_cfg.local_addr, gcm_cfg.local_size);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::gcm_init, cmdSize, ioSize, ioAddress, gcm_cfg.local_size);
 
 	InitOffsetTable();
 
@@ -507,6 +524,7 @@ void cellGcmSetDebugOutputLevel(s32 level)
 error_code cellGcmSetDisplayBuffer(u8 id, u32 offset, u32 pitch, u32 width, u32 height)
 {
 	cellGcmSys.trace("cellGcmSetDisplayBuffer(id=0x%x, offset=0x%x, pitch=%d, width=%d, height=%d)", id, offset, width ? pitch / width : pitch, width, height);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::display_buf, id, offset, pitch, width << 16 | (height & 0xffff));
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
 
@@ -651,6 +669,7 @@ error_code cellGcmSetTileInfo(u8 index, u8 location, u32 offset, u32 size, u32 p
 {
 	cellGcmSys.warning("cellGcmSetTileInfo(index=%d, location=%d, offset=%d, size=%d, pitch=%d, comp=%d, base=%d, bank=%d)",
 		index, location, offset, size, pitch, comp, base, bank);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::set_tile_info, index | u32{location} << 8, offset, size, pitch);
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
 
@@ -752,6 +771,7 @@ void cellGcmSetZcull(u8 index, u32 offset, u32 width, u32 height, u32 cullStart,
 {
 	cellGcmSys.warning("cellGcmSetZcull(index=%d, offset=0x%x, width=%d, height=%d, cullStart=0x%x, zFormat=0x%x, aaFormat=0x%x, zCullDir=0x%x, zCullFormat=0x%x, sFunc=0x%x, sRef=0x%x, sMask=0x%x)",
 		index, offset, width, height, cullStart, zFormat, aaFormat, zCullDir, zCullFormat, sFunc, sRef, sMask);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::set_zcull, index, offset, width, height);
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
 
@@ -784,6 +804,7 @@ void cellGcmSetZcull(u8 index, u32 offset, u32 width, u32 height, u32 cullStart,
 error_code cellGcmUnbindTile(u8 index)
 {
 	cellGcmSys.warning("cellGcmUnbindTile(index=%d)", index);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::unbind_tile, index);
 
 	if (index >= rsx::limits::tiles_count)
 	{
@@ -798,6 +819,7 @@ error_code cellGcmUnbindTile(u8 index)
 error_code cellGcmUnbindZcull(u8 index)
 {
 	cellGcmSys.warning("cellGcmUnbindZcull(index=%d)", index);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::unbind_zcull, index);
 
 	if (index >= 8)
 	{
@@ -1029,6 +1051,8 @@ error_code cellGcmIoOffsetToAddress(u32 ioOffset, vm::ptr<u32> address)
 
 error_code gcmMapEaIoAddress(ppu_thread& ppu, u32 ea, u32 io, u32 size, bool is_strict)
 {
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::map_ea_io, ea, io, size);
+
 	if (!size || (ea & 0xFFFFF) || (io & 0xFFFFF) || (size & 0xFFFFF))
 	{
 		return CELL_GCM_ERROR_FAILURE;
@@ -1076,8 +1100,10 @@ error_code cellGcmMapEaIoAddressWithFlags(ppu_thread& ppu, u32 ea, u32 io, u32 s
 	return gcmMapEaIoAddress(ppu, ea, io, size, true);
 }
 
-error_code cellGcmMapLocalMemory(vm::ptr<u32> address, vm::ptr<u32> size)
+error_code cellGcmMapLocalMemory(ppu_thread& ppu, vm::ptr<u32> address, vm::ptr<u32> size)
 {
+	ppu.state += cpu_flag::wait;
+
 	cellGcmSys.warning("cellGcmMapLocalMemory(address=*0x%x, size=*0x%x)", address, size);
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
@@ -1085,6 +1111,7 @@ error_code cellGcmMapLocalMemory(vm::ptr<u32> address, vm::ptr<u32> size)
 
 	if (!gcm_cfg.local_addr && !gcm_cfg.local_size && vm::falloc(gcm_cfg.local_addr = rsx::constants::local_mem_base, gcm_cfg.local_size = 0xf900000 /* TODO */, vm::video))
 	{
+		PS5_GOWA_EVENT(ps5::gowa_debug::ev::map_local, gcm_cfg.local_addr, gcm_cfg.local_size);
 		*address = gcm_cfg.local_addr;
 		*size = gcm_cfg.local_size;
 		return CELL_OK;
@@ -1096,6 +1123,7 @@ error_code cellGcmMapLocalMemory(vm::ptr<u32> address, vm::ptr<u32> size)
 error_code cellGcmMapMainMemory(ppu_thread& ppu, u32 ea, u32 size, vm::ptr<u32> offset)
 {
 	cellGcmSys.warning("cellGcmMapMainMemory(ea=0x%x, size=0x%x, offset=*0x%x)", ea, size, offset);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::map_main, ea, size);
 
 	if (!size || (ea & 0xFFFFF) || (size & 0xFFFFF)) return CELL_GCM_ERROR_FAILURE;
 
@@ -1155,6 +1183,8 @@ error_code GcmUnmapIoAddress(ppu_thread& ppu, gcm_config& gcm_cfg, u32 io)
 {
 	if (u32 ea = gcm_cfg.offsetTable.eaAddress[io >>= 20], size = gcm_cfg.IoMapTable[ea]; size)
 	{
+		PS5_GOWA_EVENT(ps5::gowa_debug::ev::unmap_io, io << 20, ea << 20, size << 20);
+
 		if (auto error = sys_rsx_context_iounmap(ppu, 0x55555555, io << 20, size << 20))
 		{
 			return error;
@@ -1339,6 +1369,7 @@ error_code cellGcmSetTile(u8 index, u8 location, u32 offset, u32 size, u32 pitch
 {
 	cellGcmSys.warning("cellGcmSetTile(index=%d, location=%d, offset=%d, size=%d, pitch=%d, comp=%d, base=%d, bank=%d)",
 		index, location, offset, size, pitch, comp, base, bank);
+	PS5_GOWA_EVENT(ps5::gowa_debug::ev::set_tile, index | u32{location} << 8, offset, size, pitch);
 
 	auto& gcm_cfg = g_fxo->get<gcm_config>();
 

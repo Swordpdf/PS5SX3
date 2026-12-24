@@ -1,0 +1,7 @@
+# Enemy Front (NPUB31507). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen for the
+# game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# PS5SX3 TB19.4: TB19 (2026-10-30), 13 crashes of all three releases on one console at the same place: "PPU Trap!" in RenderThread at
+# 0x01331b40, 1 to 30 minutes in (RPCS3 itself names Stub PPU Traps as the workaround). No RPCS3 issue for the game. Stub PPU Traps 1 skips
+# the trap instruction and lets the thread go on: a guess until a console runs it; if the game then misbehaves where it crashed, take it out.
+Core:
+  Stub PPU Traps: 1

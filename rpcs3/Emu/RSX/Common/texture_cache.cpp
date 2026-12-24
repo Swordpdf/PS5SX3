@@ -9,6 +9,10 @@
 #include "texture_cache_helpers.h"
 #include "texture_cache_blit_helpers.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_fast.h"
+#endif
+
 namespace rsx
 {
 	constexpr u32 min_lockable_data_size = 4096; // Increasing this value has worse results even on systems with pages > 4k
@@ -41,6 +45,9 @@ namespace rsx
 		{
 			protection_strat = section_protection_strategy::hash;
 			mem_hash = 0;
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_hash4 = false;
+#endif
 		}
 	}
 
@@ -82,7 +89,13 @@ namespace rsx
 		}
 		else if (new_prot != utils::protection::rw)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// ps5sx3-tod-rsx "RSX Fast Paths: thash": the four-lane hash, recorded so that sync() checks with the hash that made it.
+			ps5_hash4 = ps5::rsxfast::on(ps5::rsxfast::thash);
+			mem_hash = ps5_hash4 ? ps5_hash4_internal() : fast_hash_internal();
+#else
 			mem_hash = fast_hash_internal();
+#endif
 		}
 
 		protection = new_prot;
@@ -204,6 +217,15 @@ namespace rsx
 		return hash;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// ps5sx3-tod-rsx "RSX Fast Paths: thash": the same bytes as fast_hash_internal, four independent lanes (ps5::rsxfast::hash4).
+	u64 buffered_section::ps5_hash4_internal() const
+	{
+		const auto hash_range = confirmed_range.valid() ? confirmed_range : cpu_range;
+		return ps5::rsxfast::hash4(get_ptr<const char>(hash_range.start), hash_range.length());
+	}
+#endif
+
 	bool buffered_section::is_locked(bool actual_page_flags) const
 	{
 		if (!actual_page_flags || !locked)
@@ -220,6 +242,14 @@ namespace rsx
 		{
 			return true;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_hash4)
+		{
+			ps5::rsxfast::stats().thash_checks++;
+			return ps5_hash4_internal() == mem_hash;
+		}
+#endif
 
 		return (fast_hash_internal() == mem_hash);
 	}

@@ -1,0 +1,35 @@
+# God of War: Ascension (NPUA80918). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
+# Each frame, RSX waits (NV406E semaphore acquire) on GCM labels 81 and 82 (0x50300510, 0x50300520) that the game's SPU MLAA job sets.
+# On the console that wait often runs past RPCS3's 1 s Driver Recovery Timeout; RSX then skips it, the frame handshake falls out of step
+# and no frame is flipped again: 337 of 361 hang reports without the MLAA patch show the time-out, and 89% of the time-outs never recover
+# (upstream RPCS3 #3986 shows the same two labels; #17179 is the open race). The longest time-out (30 s) lets a late label still arrive.
+# RPCS3's "Disable MLAA" patch (PPU 1.04/1.12) removes the wait itself.
+# TB6: with the MLAA patch on, the game now runs long enough to fill the console's memory at 300% (ps5.yml's common value): TB5 runs of
+# BCES01741/BCUS98232/NPUA80918 at 300% reached 10-12 GB of the 12 GB of direct memory in 5-15 minutes and ended in
+# VK_ERROR_OUT_OF_DEVICE_MEMORY, RSX ensure failures or a hang (one at 250% after 2 hours); at 100-150% the same game stayed at
+# 4-6 GB. 150% (1080p) is the highest scale the reports show to be safe. The options chosen for the game still win.
+# TB11: the time-out is required ("# required"): it goes over a configuration file of the person's own too, which took it away in TB10
+# (BCES01741 with RPCS3's 1 s from a saved configuration hung at 7.5 minutes)..
+# TB18.8 (the owner: "make his the default"): a tester's setup, God of War: Ascension BCUS98232 01.12 on a PS5 Pro (session
+# 20261027-164334, 57 min): 29.6 fps at the 30 fps limit, 3.3 stutters (frames of 50 ms or more) a minute against a median of 54.5 in the
+# 363 reports of 10+ minutes at 150 %, no freeze, direct memory steady at 9.4-10 GB, and none of the game's "BATCHJOB: AddJob: waiting
+# for room in job list" messages (4 in 46 min before). Its only test change was SPU Block Size Mega (larger compiled SPU blocks: the
+# job-list waits come in the seconds when all six SPU threads are busy, and SPU code speed decides them). With it: the 30 fps limit
+# (frame generation stays on Auto: the owner kept it on; he ran it off), the scale threshold the MLAA patch's note asks for, FSR output and the SPU
+# profiler off (it slows SPU code). His thread placement is the game's Title Steps in ps5-defaults.yml. Measured on one console.
+Core:
+  # TB20 (AI-assisted): Accurate SPU floats for this game's programs that ps5-defaults.yml's SPU Approximate Programs leaves out (its
+  # cold e and f programs: one of them broke the picture with all programs Approximate); the hot ones stay Approximate or Relaxed.
+  SPU XFloat Accuracy: Accurate
+  SPU Block Size: Mega
+  SPU Profiler: false
+Video:
+  Driver Recovery Timeout: 30000000  # required
+  Resolution Scale: 150
+  # TB18.8 (above): the tester's 30 fps limit, MLAA threshold and FSR output.
+  # TB20 ran 01.12 with the shipped Unlock FPS (RPCS3's canary list) and its pairing (Vblank Rate 120, Frame limit 60); TB21 turns that patch
+  # off by default (9 crashes on 9 consoles at 1.12 with it in TB20): this 30 is for every version again, with frame generation's Auto on.
+  Frame limit: "30"
+  Minimum Scalable Dimension: 1
+  Output Scaling Mode: FidelityFX Super Resolution

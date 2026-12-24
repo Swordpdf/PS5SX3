@@ -46,6 +46,16 @@ pup_object::pup_object(fs::file&& file) : m_file(std::move(file))
 		return;
 	}
 
+	// The header, then a file entry and a hash entry for each file, all within header_length: a count past that is not a PUP's
+	// (a wrong or damaged file), and is refused before anything is allocated for it.
+	if (m_header.header_length < sizeof(PUPHeader) ||
+		m_header.file_count > (m_header.header_length - sizeof(PUPHeader)) / (sizeof(PUPFileEntry) + sizeof(PUPHashEntry)))
+	{
+		m_formatted_error = fmt::format("Invalid file count: %u files in a header of 0x%x bytes", m_header.file_count, m_header.header_length);
+		m_error = pup_error::header_file_count;
+		return;
+	}
+
 	if (!m_file.read(m_file_tbl, m_header.file_count) || !m_file.read(m_hash_tbl, m_header.file_count))
 	{
 		m_error = pup_error::header_file_count;
@@ -83,9 +93,16 @@ pup_error pup_object::validate_hashes()
 {
 	AUDIT(m_error == pup_error::ok);
 
-	std::vector<u8> buffer;
+	// The files are hashed a piece at a time: one of them (update_files.tar) is most of the PUP, some 200 MB.
+	std::vector<u8> buffer(0x10'0000);
 
 	const usz size = m_file.size();
+
+	if (m_hash_tbl.size() != m_file_tbl.size())
+	{
+		m_formatted_error = fmt::format("Hash table has %u entries for %u files", m_hash_tbl.size(), m_file_tbl.size());
+		return pup_error::file_entries;
+	}
 
 	for (const PUPFileEntry& file : m_file_tbl)
 	{
@@ -96,13 +113,27 @@ pup_error pup_object::validate_hashes()
 			return pup_error::file_entries;
 		}
 
-		// Reuse buffer
-		buffer.resize(file.data_length);
+		sha1_context ctx{};
+		sha1_hmac_starts(&ctx, PUP_KEY, sizeof(PUP_KEY));
+
 		m_file.seek(file.data_offset);
-		m_file.read(buffer.data(), file.data_length);
+
+		for (u64 left = file.data_length; left;)
+		{
+			const usz chunk = static_cast<usz>(std::min<u64>(left, buffer.size()));
+
+			if (m_file.read(buffer.data(), chunk) != chunk)
+			{
+				m_formatted_error = fmt::format("File entry cannot be read. (offset=0x%x, length=0x%x, PUP.size=0x%x)", file.data_offset, file.data_length, size);
+				return pup_error::file_entries;
+			}
+
+			sha1_hmac_update(&ctx, buffer.data(), chunk);
+			left -= chunk;
+		}
 
 		u8 output[20] = {};
-		sha1_hmac(PUP_KEY, sizeof(PUP_KEY), buffer.data(), buffer.size(), output);
+		sha1_hmac_finish(&ctx, output);
 
 		// Compare to hash entry
 		if (std::memcmp(output, m_hash_tbl[&file - m_file_tbl.data()].hash, 20) != 0)

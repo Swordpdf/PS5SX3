@@ -27,6 +27,13 @@
 #include "Emu/NP/np_helpers.h"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include <cerrno>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 LOG_CHANNEL(clan_log, "clans");
 
 const char* REQ_TYPE_FUNC = "func";
@@ -186,7 +193,15 @@ namespace clan
 
 	clans_client::~clans_client()
 	{
-		idm::clear<clan_request_ctx>();
+		// PS5SX3 TB25: a game that is stopped with clans still initialised (no sceNpClansTerm, as Resistance 2) has this client destroyed
+		// by g_fxo at the emulator's stop, from sce_np_clans_manager's destructor. That object has no savestate position (0), so g_fxo
+		// made it before the request contexts' id map (position 55) and destroys it after the map: clearing the destroyed map released
+		// its contexts a second time (TB24.1 Resistance 2 BCES00226/BCUS98120: SIGBUS in idm::clear<clan_request_ctx> under
+		// Emulator::Kill). The map's own destruction has already released them; at sceNpClansTerm the map is there and is cleared as before.
+		if (g_fxo->is_init<id_manager::id_map<clan_request_ctx>>())
+		{
+			idm::clear<clan_request_ctx>();
+		}
 	}
 
 	SceNpClansError clans_client::create_request(s32& req_id)
@@ -287,6 +302,25 @@ namespace clan
 		{
 			clan_log.error("curl_easy_perform() failed: %s", curl_easy_strerror(err));
 			clan_log.error("Error buffer: %s", err_buf);
+#ifdef RPCS3_PLATFORM_PS5
+			if (err == CURLE_OUT_OF_MEMORY)
+			{
+				// PS5SX3 TB19.5: TB19.4's Home clans failed here on every request. Name what curl's multi handle needs (a pipe,
+				// an IPv4 / IPv6 socket) in case it is one of those and not memory.
+				int p[2] = {-1, -1};
+				const int pipe_rc = ::pipe(p);
+				const int pipe_errno = pipe_rc ? errno : 0;
+				if (!pipe_rc) { ::close(p[0]); ::close(p[1]); }
+				const int s4 = ::socket(AF_INET, SOCK_STREAM, 0);
+				const int s4_errno = s4 < 0 ? errno : 0;
+				if (s4 >= 0) ::close(s4);
+				const int s6 = ::socket(AF_INET6, SOCK_DGRAM, 0);
+				const int s6_errno = s6 < 0 ? errno : 0;
+				if (s6 >= 0) ::close(s6);
+				clan_log.error("PS5: curl's needs: pipe %s (errno %d), IPv4 socket %s (errno %d), IPv6 socket %s (errno %d); url %s",
+					pipe_rc ? "failed" : "ok", pipe_errno, s4 < 0 ? "failed" : "ok", s4_errno, s6 < 0 ? "failed" : "ok", s6_errno, url);
+			}
+#endif
 			return SCE_NP_CLANS_ERROR_BAD_REQUEST;
 		}
 

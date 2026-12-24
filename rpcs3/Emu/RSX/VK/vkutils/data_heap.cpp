@@ -8,6 +8,10 @@
 #include "Emu/IdManager.h"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
+#endif
+
 #include <memory>
 
 namespace vk
@@ -108,6 +112,14 @@ namespace vk
 			rsx_log.error("[%s] Pool limit was reached. Will attempt to swap out the current heap.", m_name);
 			aligned_new_size = size_limit;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB23 (AI-assisted): which ring grows, and to what. The base-PS5 "Out of video memory" stops in A Crack in Time
+		// (TB21/TB22) were one allocation of 320-900 MiB, larger than the largest free block of direct memory: a ring that grows
+		// asks for its whole new size at once (the old one is freed only once the GPU is done with it).
+		ps5::log::info("RSX", "data heap '%s' grows from %llu to %llu MiB, one allocation of the new size (for a request of %llu KiB)", m_name, static_cast<unsigned long long>(m_size >> 20),
+			static_cast<unsigned long long>(aligned_new_size >> 20), static_cast<unsigned long long>(size >> 10));
+#endif
 
 		// Wait for DMA activity to end
 		g_fxo->get<rsx::dma_manager>().sync();

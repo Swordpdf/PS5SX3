@@ -808,13 +808,15 @@ void compressed_zstd_serialization_file_handler::initialize(utils::serial& ar)
 
 		m_write_inited = true;
 		m_errored = false;
+		m_pending_bytes = 0;
 
 		m_compression_threads.clear();
 		m_file_writer_thread.reset();
 
 		// Make sure at least one thread is free
 		// Limit thread count in order to make sure memory limits are under control (TODO: scale with RAM size)
-		const usz thread_count = std::min<u32>(std::max<u32>(utils::get_thread_count(), 2) - 1, 32);
+		// PS5SX3: and to what set_write_limits() allows (the console's free memory)
+		const usz thread_count = std::min<usz>(std::min<u32>(std::max<u32>(utils::get_thread_count(), 2) - 1, 32), m_max_threads);
 
 		for (usz i = 0; i < thread_count; i++)
 		{
@@ -849,11 +851,6 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 	{
 		initialize(ar);
 
-		if (m_errored)
-		{
-			return false;
-		}
-
 		if (data)
 		{
 			ensure(false);
@@ -861,6 +858,16 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 
 		// Writing not at the end is forbidden
 		ensure(ar.pos == ar.data_offset + ar.data.size());
+
+		if (m_errored)
+		{
+			// PS5SX3: the file cannot be completed (is_valid()): what comes is thrown away, in the serial's own buffer (nothing more is
+			// allocated for it). RPCS3 returned false here, which ends the writing thread (utils::serial::breathe ensures true) and left
+			// the compressing threads waiting.
+			ar.data_offset = ar.pos;
+			ar.data.clear();
+			return true;
+		}
 
 		if (ar.data.empty())
 		{
@@ -875,6 +882,21 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 
 		ar.seek_end();
 
+		// PS5SX3: the memory in flight held to set_write_limits()'s bound: the chunks handed to the compressing threads and their results
+		// not yet in the file, a chunk counted at its capacity (one alone always goes). RPCS3 handed the chunks over as fast as they were
+		// made, and its twelve threads on the console held about 1 GiB at once, which a game at 4K had not left.
+		const usz chunk_bytes = ar.data.capacity();
+
+		while (m_max_pending_bytes != umax && !m_errored)
+		{
+			if (const usz pending = m_pending_bytes; !pending || pending + chunk_bytes <= m_max_pending_bytes)
+			{
+				break;
+			}
+
+			thread_ctrl::wait_for(1'000);
+		}
+
 		const usz buffer_idx = m_input_buffer_index++ % m_compression_threads.size();
 		auto& input = m_compression_threads[buffer_idx].m_input;
 
@@ -884,11 +906,36 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 			thread_ctrl::wait_for(2'000);
 		}
 
+		m_pending_bytes += chunk_bytes;
 		input.store(stx::make_single_value(std::move(ar.data)));
 		input.notify_all();
 
 		ar.data_offset = ar.pos;
 		ar.data.clear();
+
+		// PS5SX3: the next chunk's memory at its full size, and here, where a failure can be waited out: in the serializers it cannot be
+		// handled (their operator() is noexcept, and RPCS3 is built without exceptions: one that went through them would leave their
+		// frames without cleanup), and a vector that grows past 16 MiB by doubling is a 32 MiB block. Without memory the chunks in flight
+		// give theirs back as they are written; with none in flight the file cannot be completed.
+		while (m_chunk_reserve)
+		{
+			try
+			{
+				ar.data.reserve(m_chunk_reserve);
+				break;
+			}
+			catch (const std::bad_alloc&)
+			{
+				if (!m_pending_bytes)
+				{
+					sys_log.error("Savestate: no memory for the next 0x%x bytes of the state", m_chunk_reserve);
+					m_errored = true;
+					break;
+				}
+
+				thread_ctrl::wait_for(1'000);
+			}
+		}
 
 		if (pos == umax && size == umax && *m_file)
 		{
@@ -1218,6 +1265,17 @@ void compressed_zstd_serialization_file_handler::stream_data_prepare_thread_op()
 	const stx::shared_ptr<std::vector<u8>> null_ptr = stx::null_ptr;
 	const usz thread_index = m_thread_buffer_index++;
 
+	// PS5SX3: what goes to the file's writer in this thread's turn for a chunk that could not be compressed (no memory): not empty (that
+	// ends the writer) and never written (m_errored is set before it goes). Made now, while there is memory. RPCS3 ended the program
+	// there (an ensure, or the exception), or left the writer waiting for this thread's turn (the break on m_errored).
+	const stx::shared_ptr<std::vector<u8>> failed_output = make_single<std::vector<u8>>(1);
+
+	if (!m_zc)
+	{
+		sys_log.error("Savestate: no memory for a zstd context");
+		m_errored = true;
+	}
+
 	while (true)
 	{
 		auto& input = m_compression_threads[thread_index].m_input;
@@ -1237,19 +1295,59 @@ void compressed_zstd_serialization_file_handler::stream_data_prepare_thread_op()
 			break;
 		}
 
-		stream_data.resize(::ZSTD_compressBound(data->size()));
-		const usz out_size = ZSTD_compressCCtx(m_zc, stream_data.data(), stream_data.size(), data->data(), data->size(), ZSTD_btultra);
+		stx::shared_ptr<std::vector<u8>> data_ptr = failed_output;
+		const usz chunk_bytes = data->capacity();
 
-		ensure(!ZSTD_isError(out_size) && out_size);
-
-		if (m_errored)
+		if (!m_errored)
 		{
-			break;
+			// PS5SX3: into this thread's own buffer, kept for its next chunk; the chunk goes as soon as it is compressed, and only the result
+			// goes on, at its size. RPCS3 moved the buffer on with the result (each chunk made a new one, ZSTD_compressBound of it, and each
+			// result held the chunk's size of memory) and held the chunk until the writer had taken the result.
+			try
+			{
+				const usz bound = ::ZSTD_compressBound(data->size());
+
+				if (stream_data.size() < bound)
+				{
+					// The old one goes first (`= {}` would keep its memory: that is vector's initializer_list assignment)
+					stream_data = std::vector<u8>();
+					stream_data.resize(bound);
+				}
+
+				const usz in_size = data->size();
+				const usz out_size = ZSTD_compressCCtx(m_zc, stream_data.data(), bound, data->data(), in_size, ZSTD_btultra);
+				data.reset();
+
+				if (ZSTD_isError(out_size) || !out_size)
+				{
+					// ZSTD_error_memory_allocation, as a rule (the context's tables are made at the first chunk)
+					sys_log.error("Savestate: zstd could not compress 0x%x bytes (%s)", in_size, ZSTD_getErrorName(out_size));
+					m_errored = true;
+				}
+				else
+				{
+					stx::shared_ptr<std::vector<u8>> result = make_single<std::vector<u8>>();
+					result->assign(stream_data.begin(), stream_data.begin() + out_size);
+					data_ptr = std::move(result);
+				}
+			}
+			catch (const std::bad_alloc&)
+			{
+				sys_log.error("Savestate: no memory to compress 0x%x bytes", chunk_bytes);
+				m_errored = true;
+			}
+
+			if (stream_data.size() > 0x200'0000)
+			{
+				// An outsized chunk's buffer is not kept
+				stream_data = std::vector<u8>();
+			}
 		}
 
-		stream_data.resize(out_size);
-
-		const stx::shared_ptr<std::vector<u8>> data_ptr = make_single<std::vector<u8>>(std::move(stream_data));
+		// In flight from here: the result instead of the chunk (counted first, so the count is never short)
+		data.reset();
+		m_pending_bytes += data_ptr->size();
+		m_pending_bytes -= chunk_bytes;
 
 		while (output || !output.compare_and_swap_test(null_ptr, data_ptr))
 		{
@@ -1284,7 +1382,23 @@ void compressed_zstd_serialization_file_handler::file_writer_thread_op()
 			break;
 		}
 
-		m_file->write(*data);
+		// PS5SX3: once a chunk could not be compressed the file cannot be completed (is_valid()): nothing more goes into it
+		if (!m_errored)
+		{
+			try
+			{
+				m_file->write(*data);
+			}
+			catch (const std::bad_alloc&)
+			{
+				sys_log.error("Savestate: no memory to write 0x%x bytes", data->size());
+				m_errored = true;
+			}
+		}
+
+		const usz written = data->size();
+		data.reset();
+		m_pending_bytes -= written;
 	}
 }
 

@@ -1,0 +1,17 @@
+# Pro Evolution Soccer 2013 (BLES01708). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them (a configuration file the person wrote themselves replaces all of it). None of it is required.
+# PES 2013's discs in the PS5SX3 reports: BLES01708, BLES01709, BLES01710, BLES01746 and BLUS31029. RPCS3's config database (the RPCS3
+# wiki's recommended settings, game_configs_wiki) has Write Color Buffers on for BLES01709 and BLES01710 only; BLES01708, BLES01746 and
+# BLUS31029 get this file instead, with the same setting.
+# Without it the players and the referee are drawn black or not at all while the pitch, the crowd and the menus look right: three people
+# said so in the testers' chat (TB3, 2026-10-11 to 10-13), one of them on BLUS31029, who found that Write Color Buffers fixed it in RPCS3 on
+# a PC; another, on a European disc (which has it from the database), saw the players. A later report (the game at 01.04): "players invisible".
+# The reports TB3-TB17.3: with the recommended settings on, Write Color Buffers was off in 62 of 76 BLUS31029 runs, 5 of 5 BLES01708 and
+# 4 of 7 BLES01746 runs that record it (on in the others by the person's own choice), and on in all 118 BLES01709 and BLES01710 runs.
+# Its cost: runs with it on reached 55-59.6 game frames a second on many consoles (BLES01709 TB16.3 59.6 over 174,652 frames, BLES01710
+# TB8 59.1, BLUS31029 TB14.2 57.8); the best runs without it, the same (BLES01746 59.8, BLES01708 58.3).
+# Not yet run on a console from this file: if a report shows the players still missing with it on, try Read Color Buffers or Disable ZCull
+# Occlusion Queries (the options sheet) before anything else; if it shows the game slower, take it out again.
+Video:
+  # What the RSX draws is written back to the PS3's memory too, for a game that reads it from there (RPCS3's default: off).
+  Write Color Buffers: true

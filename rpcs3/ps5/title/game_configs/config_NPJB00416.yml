@@ -1,0 +1,16 @@
+# Tales of Symphonia (NPJB00416). The discs BLUS31172, BLES01864 and BLJS10231 and the PSN bundles NPUB50101 and NPJB00421 hold both
+# games; NPUB31193, NPEB01389 and NPJB00416 are Tales of Symphonia alone. Shipped with the title: the launcher writes these into the game's
+# custom configuration, with the options chosen for the game over them.
+# On the PS3 Tales of Symphonia (the PS2 version in HD) runs at 30 fps, and its logic counts in frames. With RPCS3's frame limit Auto it
+# flips at 60 and runs at double speed: TB16.2, frame generation off, 56.4 fps over 27 minutes (BLUS31172), a tester: "animation speeds in
+# the overworld are doubled". Frame generation hid it while it held every game at 30 (TB5, BLES01864: 29.9 fps in two runs); since TB13.2
+# its Auto turns itself off for a game it holds at 30 that would run faster (TB15.2: off after 20 s, then 60), and on a 120 Hz display it
+# lets the game run at 59.8 (TB17).
+# RPCS3's config database sets "Frame limit: PS3 Native" for every release of both games (each flip waits for a vblank, as on the PS3), the
+# RPCS3 wiki a frame limit of 30 for both. make-wiki-configs.py leaves frame limits out, and on the PS5 frame generation's own limit takes
+# PS3 Native's place while it is on (at 120 Hz it would hold the game at 59.9). A frame limit of 30 holds the game at its own rate with
+# frame generation off, Auto or on, at 60 or 120 Hz, and Auto then keeps frame generation on (60 shown at 60 Hz). Dawn of the New World
+# alone (NPUB31194, NPEB01388, NPJB00420) has no file yet: no run of it in the reports. The options sheet's Frame rate limit wins over this
+# file.
+Video:
+  Frame limit: "30"

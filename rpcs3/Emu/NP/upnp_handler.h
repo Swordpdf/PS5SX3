@@ -22,6 +22,11 @@ private:
 	void remove_port_redir_external(u16 external_port, std::string_view protocol, bool verbose = true);
 
 private:
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB19.9): the title's one search and the port mappings are upnp_handler.cpp's; a handler (one a boot) has its number
+	// there, 0 until upnp_enable (UPnP off for that boot)
+	u64 m_owner = 0;
+#else
 	atomic_t<bool> m_active = false;
 
 	shared_mutex m_mutex;
@@ -29,4 +34,5 @@ private:
 	IGDdatas m_igd_data{};
 	UPNPUrls m_igd_urls{};
 	std::unordered_map<std::string, std::unordered_map<u16, u16>> m_bindings;
+#endif
 };

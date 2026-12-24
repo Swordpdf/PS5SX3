@@ -67,6 +67,30 @@
 #include "llvm/Config/llvm-config.h"
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/Cell/lv2/sys_fs.h"
+#include "ps5/filesystem/ps5_hdd0.h"
+#include "ps5/filesystem/ps5_install_copy_check.h"
+#include "ps5/filesystem/ps5_install_writer.h"
+#include "ps5/logging/ps5_log.h"
+#include "ps5/filesystem/ps5_memory_cache.h"
+#include "ps5/platform/ps5_boot_update.h" // PS5SX3 TB23: a disc game's updates after its first start's own data
+#include "ps5/platform/ps5_custom_config.h"
+#include "ps5/platform/ps5_pkg_version.h"
+#include "ps5/platform/ps5_stop_rules.h"
+#include "ps5/platform/ps5_savestate.h"
+#include "ps5/platform/ps5_platform.h"
+#include "ps5/platform/ps5_tty_log.h"
+#include "ps5/platform/ps5_gowa_debug.h"
+
+extern usz get_sysutil_pending_game_callbacks();
+
+namespace ps5::stop
+{
+	std::atomic<bool> g_join_ended{false};
+}
+#endif
+
 LOG_CHANNEL(sys_log, "SYS");
 
 // Preallocate 32 MiB
@@ -287,8 +311,18 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
 }
 
 // Some settings are not allowed with certain conditions
+#ifdef RPCS3_PLATFORM_PS5
+void ps5_fixup_settings(bool global_stage); // rpcs3/ps5/platform/ps5_emu_fixups.cpp
+#endif
+
 static void fixup_settings(const psf::registry* _psf)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// The PS5 layer's configuration (ps5.yml, after config.yml only) and what this build cannot honour yet, before
+	// the checks below
+	ps5_fixup_settings(_psf == nullptr);
+#endif
+
 	// Disable some incompatible settings in headless mode
 	if (Emu.IsHeadless())
 	{
@@ -655,6 +689,15 @@ void Emulator::Init()
 			make_path_verbose(dev_hdd1 + "caches/", false);
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB14): the game data folder of a drive that is not connected is not made (on whatever is at its path); the
+		// launcher starts no game meanwhile (ps5/filesystem/ps5_hdd0.h).
+		if (!ps5::hdd0::may_create(dev_hdd0))
+		{
+			sys_log.warning("Not creating %s: the game data folder's drive is not connected", dev_hdd0);
+		}
+		else
+#endif
 		if (make_path_verbose(dev_hdd0, true))
 		{
 			make_path_verbose(dev_hdd0 + "game/", false);
@@ -1172,6 +1215,15 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 		return game_boot_result::still_running;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (recursion_count == 0)
+	{
+		ps5::install::title_files_stop(false); // PS5SX3 TB13: the helper takes the title's file calls again (Kill() stopped them)
+		fs::set_title_folder_writes(false); // PS5SX3 TB18.9: until the game stage names a listed game (ps5/platform/ps5_title_folder_writes.h)
+		rsx::g_fifo_get_read_pointer = false; // PS5SX3 TB19.5: likewise (ps5/platform/ps5_fifo_get.h)
+	}
+#endif
+
 	struct cleanup_t
 	{
 		Emulator* _this;
@@ -1350,7 +1402,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				{
 					if (is_iso_file(game_path))
 					{
-						game_path = iso_device::virtual_device_name + "/PS3_GAME/./";
+						game_path = iso_device::virtual_device_name + "/" + m_game_dir + "/./"; // PS5SX3 TB23: the game's own folder (PS3_GMxx on a multi-game disc)
 					}
 
 					if (game_path.ends_with("/./"))
@@ -1405,7 +1457,13 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 			if (!hdd1.empty())
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 TB8: back into memory when the caches are kept there (ps5/filesystem/ps5_memory_cache.h), where the game had it: on storage
+				// it would cost the game's writes again, and the cache's removal at the game's end, which looks in memory, would never find it.
+				hdd1 = (ps5::syscache::enabled() ? ps5::syscache::root() : rpcs3::utils::get_hdd1_dir() + "caches/") + hdd1 + "/";
+#else
 				hdd1 = rpcs3::utils::get_hdd1_dir() + "caches/" + hdd1 + "/";
+#endif
 				load_tar(hdd1, get_syscache_state_corruption_indicator_file_path(hdd1));
 			}
 
@@ -1776,9 +1834,22 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 					if (fs::file cfg_file{config_path})
 					{
+						const std::string cfg_text = cfg_file.to_string();
+
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 TB19: a file with nothing in it (0 bytes, or only blanks) is as if it were not there: the next configuration in this
+						// order is used, and the file is left as it is. Until TB18 it was "not a map", a fatal error, and the launcher stopped the game at
+						// every start (ps5/platform/ps5_custom_config.h).
+						if (ps5::config::blank_config_text(cfg_text))
+						{
+							sys_log.notice("Custom config %s is empty (%u bytes): not used, as if it were not there", config_path, cfg_text.size());
+							continue;
+						}
+#endif
+
 						sys_log.notice("Applying custom config: %s", config_path);
 
-						if (g_cfg.from_string(cfg_file.to_string()))
+						if (g_cfg.from_string(cfg_text))
 						{
 							g_cfg.name = config_path;
 							m_config_path = config_path;
@@ -2121,7 +2192,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 					load_iso(game_path);
 					launching_from_disc_archive = true;
-					game_path = iso_device::virtual_device_name + "/PS3_GAME/./";
+					game_path = iso_device::virtual_device_name + "/" + m_game_dir + "/./"; // PS5SX3 TB23: the game's own folder (PS3_GMxx on a multi-game disc)
 				}
 
 				if (game_path.ends_with("/./"))
@@ -2182,6 +2253,167 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 					sys_log.error("Failed to save BDVD location of title '%s' (error=%s)", m_title_id, fs::g_tls_error);
 				}
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (PS5SX3 TB16.5): Fallout: New Vegas's copies of its disc's files in its game data that a stopped install left short
+			// are removed, so that the game copies them again instead of crashing on them at every start (ps5/filesystem/ps5_install_copy_check.h).
+			if (ps5::installcopy::applies(m_title_id))
+			{
+				const std::string copy_dir = vfs::get("/dev_hdd0/game/" + m_title_id + "/" + std::string(ps5::installcopy::c_folder));
+				const std::string disc_dir = vfs::get("/dev_bdvd/PS3_GAME/" + std::string(ps5::installcopy::c_folder));
+
+				if (!copy_dir.empty() && !disc_dir.empty() && fs::is_dir(copy_dir))
+				{
+					const ps5::installcopy::result r = ps5::installcopy::check(copy_dir, disc_dir,
+						[](const std::string& dir)
+						{
+							std::vector<ps5::installcopy::entry> out;
+
+							for (const fs::dir_entry& e : fs::dir(dir))
+							{
+								out.push_back({e.name, e.is_directory, e.size});
+							}
+
+							return out;
+						},
+						[](const std::string& path) -> std::optional<u64>
+						{
+							fs::stat_t info{};
+
+							if (!fs::get_stat(path, info) || info.is_directory)
+							{
+								return std::nullopt;
+							}
+
+							return info.size;
+						},
+						[](const std::string& path) { return fs::remove_file(path); });
+
+					if (r.short_)
+					{
+						std::string named;
+
+						for (const std::string& p : r.paths)
+						{
+							named += named.empty() ? "" : "; ";
+							named += p;
+						}
+
+						sys_log.error("PS5: %s's install copies: %u of %u shorter than the disc's file, %u removed (the game copies them again now), %u not: %s",
+							m_title_id, r.short_, r.files, r.removed, r.failed, named);
+						ps5::log::warning("FS", "%s: %llu install cop%s shorter than the disc's file removed from its game data (the game copies them again at this start): %s",
+							m_title_id.c_str(), static_cast<unsigned long long>(r.removed), r.removed == 1 ? "y" : "ies", named.c_str());
+					}
+					else
+					{
+						sys_log.notice("PS5: %s's install copies: %u, none shorter than the disc's file", m_title_id, r.files);
+					}
+				}
+			}
+
+			// RPCS3-PS5 (PS5SX3 TB18.1): Juiced 2's copies of its disc's files in its HDD cache that a run of an earlier build left cut short
+			// (TB18's cellFsChmod marks hold only for the copies cut short since) are removed, with the other file of their pair, so that the
+			// game copies them again instead of stopping on its own PPU trap whenever it loads one (ps5/filesystem/ps5_install_copy_check.h).
+			// Not at a savestate's start: the state's descriptors open the game's files again by their paths.
+			if (ps5::installcopy::cache_applies(m_title_id))
+			{
+				const std::string copy_dir = vfs::get("/dev_hdd0/game/" + m_title_id + "/USRDIR");
+				const std::string disc_dir = vfs::get("/dev_bdvd/PS3_GAME/USRDIR");
+
+				if (m_ar)
+				{
+					sys_log.notice("PS5: %s's cache of its disc's files is not checked at a savestate's start", m_title_id);
+					ps5::log::info("FS", "%s: its cache of the disc's files is not checked at a savestate's start", m_title_id.c_str());
+				}
+				else if (copy_dir.empty() || disc_dir.empty() || !fs::is_dir(copy_dir) || !fs::is_dir(disc_dir) || fs::is_file(copy_dir + "/EBOOT.BIN"))
+				{
+					// An update's EBOOT.BIN there: its files are not the cache's copies (the game has no update on Sony's list; this leaves one
+					// put there some other way alone)
+					const char* const why = copy_dir.empty() || !fs::is_dir(copy_dir) ? "the game made no cache yet" :
+						disc_dir.empty() || !fs::is_dir(disc_dir) ? "the disc has no PS3_GAME/USRDIR" : "an update is installed in its game data";
+					sys_log.notice("PS5: %s's cache of its disc's files is not checked: %s", m_title_id, why);
+					ps5::log::info("FS", "%s: its cache of the disc's files is not checked: %s", m_title_id.c_str(), why);
+				}
+				else
+				{
+					const std::string& title_id = m_title_id;
+
+					const ps5::installcopy::cache_result r = ps5::installcopy::check_cache(copy_dir, disc_dir,
+						[](const std::string& dir)
+						{
+							std::vector<ps5::installcopy::entry> out;
+
+							for (const fs::dir_entry& e : fs::dir(dir))
+							{
+								out.push_back({e.name, e.is_directory, e.size});
+							}
+
+							return out;
+						},
+						[](const std::string& path) -> std::optional<u64>
+						{
+							fs::stat_t info{};
+
+							if (!fs::get_stat(path, info) || info.is_directory)
+							{
+								return std::nullopt;
+							}
+
+							return info.size;
+						},
+						[&title_id](const std::string& path, const ps5::installcopy::cache_removal& what)
+						{
+							if (!fs::remove_file(path))
+							{
+								const std::string error = fmt::format("%s", fs::g_tls_error);
+								sys_log.error("PS5: %s's cache: USRDIR/%s (%u bytes, the disc's file %u) could not be removed (%s)", title_id, what.path,
+									what.size, what.disc_size, error);
+								ps5::log::error("FS", "%s: cache copy USRDIR/%s (%llu bytes, the disc's file %llu) could not be removed (%s): delete it by hand",
+									title_id.c_str(), what.path.c_str(), static_cast<unsigned long long>(what.size), static_cast<unsigned long long>(what.disc_size),
+									error.c_str());
+								return false;
+							}
+
+							// Its cellFsChmod mark, if any, goes with it (sys_fs.cpp, config/cellfs_modes.txt)
+							lv2_fs_forget_mode(path);
+
+							if (what.pair_of.empty())
+							{
+								sys_log.warning("PS5: %s's cache: USRDIR/%s removed, %u bytes of the disc file's %u (cut short in an earlier run)", title_id,
+									what.path, what.size, what.disc_size);
+								ps5::log::warning("FS", "%s: cache copy USRDIR/%s removed: %llu bytes of the disc file's %llu (cut short in an earlier run); "
+									"the game copies it from the disc again", title_id.c_str(), what.path.c_str(), static_cast<unsigned long long>(what.size),
+									static_cast<unsigned long long>(what.disc_size));
+							}
+							else
+							{
+								sys_log.warning("PS5: %s's cache: USRDIR/%s removed with its pair USRDIR/%s (%u bytes, as the disc's)", title_id, what.path,
+									what.pair_of, what.size);
+								ps5::log::warning("FS", "%s: cache copy USRDIR/%s removed with its pair USRDIR/%s (%llu bytes, as the disc's); the game copies "
+									"both again", title_id.c_str(), what.path.c_str(), what.pair_of.c_str(), static_cast<unsigned long long>(what.size));
+							}
+
+							return true;
+						});
+
+					if (r.short_)
+					{
+						sys_log.warning("PS5: %s's cache of its disc's files: %u copies, %u shorter than the disc's file: %u files removed (%u of them the other "
+							"file of a pair), %u not", m_title_id, r.files, r.short_, r.removed, r.pairs, r.failed);
+						ps5::log::warning("FS", "%s: cache of the disc's files: %llu copies looked at, %llu shorter than the disc's file: %llu file(s) removed "
+							"(%llu of them the other file of a pair), %llu could not be; the game copies them again at this start", m_title_id.c_str(),
+							static_cast<unsigned long long>(r.files), static_cast<unsigned long long>(r.short_), static_cast<unsigned long long>(r.removed),
+							static_cast<unsigned long long>(r.pairs), static_cast<unsigned long long>(r.failed));
+					}
+					else
+					{
+						sys_log.notice("PS5: %s's cache of its disc's files: %u copies, none shorter than the disc's file", m_title_id, r.files);
+						ps5::log::info("FS", "%s: cache of the disc's files: %llu copies looked at, none shorter than the disc's file", m_title_id.c_str(),
+							static_cast<unsigned long long>(r.files));
+					}
+				}
+			}
+#endif
 		}
 		else if (m_cat == "1P" && from_hdd0_game)
 		{
@@ -2382,6 +2614,20 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 			if (!pkgs.empty())
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5 (PS5SX3 TB9): these are the disc's own packages: the version checks for updates do not refuse them (one that what is
+				// installed is already past stays out instead), see ps5/platform/ps5_pkg_version.h. Nine discs never started because of those
+				// refusals, Gran Turismo 5 and Minecraft among them.
+				const ps5::pkg::disc_packages disc_own(pkgs, psf::get_string(disc_psf_obj, "TITLE_ID"), psf::get_string(disc_psf_obj, "APP_VER"));
+
+				// Installed only when the callback ran and said so. The main thread skips a call queued before the emulator stopped, and then the
+				// lock file below marked the disc's packages as installed for good, though nothing was.
+				bool install_success = false;
+				BlockingCallFromMainThread([&pkgs, &install_success, launching_from_optical_drive]()
+				{
+					install_success = g_emu_callbacks.on_install_pkgs(pkgs, launching_from_optical_drive);
+				});
+#else
 				bool install_success = true;
 				BlockingCallFromMainThread([this, &pkgs, &install_success, launching_from_optical_drive]()
 				{
@@ -2390,6 +2636,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 						install_success = false;
 					}
 				});
+#endif
 				if (!install_success)
 				{
 					sys_log.error("Failed to install packages");
@@ -2403,6 +2650,16 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				// Do it after installation to prevent false positives when RPCS3 closed in the middle of the operation
 				lock_file.open(lock_file_path, fs::read + fs::create + fs::excl);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB23: this start installed the disc's own data just now (the game's first start from its disc): its updates, which waited
+			// for that, go in before the executable is chosen ("Updates found" below switches to the update's) and before anything compiles, so
+			// the game's modules are compiled once (ps5/platform/ps5_boot_update.h; the launcher's function, none outside a launcher run)
+			if (!pkgs.empty() && recursion_count == 0 && !m_ar)
+			{
+				ps5::bootupdate::run(m_title_id);
+			}
+#endif
 		}
 
 		// ISO has no USRDIR/EBOOT.BIN, and we've examined its PKGDIR and extras.
@@ -2496,7 +2753,18 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 		bool had_been_decrypted = false;
 
 		// Check SELF header
-		if (elf_file.size() >= 4 && elf_file.read<u32>() == "SCE\0"_u32)
+		u32 elf_magic = 0;
+
+		if (elf_file.size() >= 4 && !elf_file.read(elf_magic))
+		{
+			// PS5SX3: read<u32>() stopped the emulator on a failed read ("Unexpected fs::error", a fatal error in Emulator::Load): a disc
+			// image that ends early or cannot be read where EBOOT.BIN is (TB5: 5 runs of one console, "[ISO] read_at: EBOOT.BIN: Error
+			// reading from file"). That is a game that does not boot, with the reason in the log.
+			sys_log.error("Failed to read the executable (an incomplete or unreadable file or disc image?): %s", elf_path);
+			return game_boot_result::invalid_file_or_folder;
+		}
+
+		if (elf_magic == "SCE\0"_u32)
 		{
 			// Decrypt SELF
 			had_been_decrypted = true;
@@ -3458,6 +3726,36 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 
 				std::vector<std::pair<shared_ptr<named_thread<spu_thread>>, u32>> paused_spus;
 
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3: a capture the console has no memory for is not tried, and the game goes on: once the game is stopped, a state that
+				// cannot be written ends it (ps5/platform/ps5_savestate_memory.h; GoW Ascension at 4K, 2026-11-04, std::bad_alloc).
+				if (!ps5::savestate::enough_memory_to_save())
+				{
+					sys_log.error("Failed to savestate: not enough free memory.");
+
+					m_emu_state_close_pending = false;
+
+					CallFromMainThread([pause = std::move(pause_thread)]()
+					{
+						// Join thread
+					}, nullptr, false);
+
+					return;
+				}
+
+				// PS5SX3 TB13.1: sysutil callbacks queued for the game (a dialog's result, a system event) cannot go into the state
+				// (sysutil_cb_manager::save): the running game reads them with cellSysutilCheckCallback, mostly within a frame. Up to 0.5 s.
+				for (int i = 0; i < 100 && Emu.IsRunning() && get_sysutil_pending_game_callbacks(); i++)
+				{
+					std::this_thread::sleep_for(5ms);
+				}
+
+				if (const usz pending = get_sysutil_pending_game_callbacks())
+				{
+					sys_log.warning("Savestate: %u sysutil callback(s) are still queued for the game", pending);
+				}
+#endif
+
 				if (!try_lock_spu_threads_in_a_state_compatible_with_savestates(false, &paused_spus))
 				{
 					sys_log.error("Failed to savestate: failed to lock SPU threads execution.");
@@ -3510,6 +3808,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 					if (savedata_error)
 					{
 						rsx::overlays::queue_message(localized_string_id::SAVESTATE_FAILED_DUE_TO_SAVEDATA);
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 TB15: what the player sees on the PS5 (the overlay's line says the same, ps5_localized_strings.cpp).
+						ps5::platform::notify("PS5SX3: The game is busy (saving or loading); try the savestate again in a few seconds");
+#endif
 
 						sys_log.error("Failed to savestate: Savedata operation is active."
 							"\nYour best chance is to wait for the current game saving operation to finish and retry."
@@ -3610,6 +3912,14 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 
 	sys_log.notice("Stopping emulator...");
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB13: no thread waits on the PS5SX3 Helper while the threads are joined (TB12: a game thread in a write through it, "Stopping
+	// the emulator took too long"): its calls in progress return, the title makes the rest itself until the next game is loaded.
+	ps5::install::title_files_stop(true);
+	fs::set_title_folder_writes(false); // PS5SX3 TB18.9: a listed game's own folders and renames end with it (ps5/platform/ps5_title_folder_writes.h)
+	rsx::g_fifo_get_read_pointer = false; // PS5SX3 TB19.5: likewise (ps5/platform/ps5_fifo_get.h)
+#endif
+
 	const bool continuous_savestate_mode = savestate && !g_cfg.savestate.suspend_emu;
 
 	// Decide upfront (before the renderer is torn down) whether this stop should return to Big Picture
@@ -3627,7 +3937,28 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 	{
 		// Notify progress dialog that we are going to stop emulation
 		g_system_progress_stopping = continuous_savestate_mode ? system_progress_stop_state::stop_state_continuous_savestate : system_progress_stop_state::stop_state_stopping;
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB12: "Creating savestate. Please wait..." stays on the screen while the state is written (the last picture the renderer
+		// presented), but 30 ms are not one frame on the console: a game at 17 to 30 fps, and the picture queued behind the swapchain's images
+		// and frame generation's, and TB11.1's testers saw the game's frame without it (a frozen picture that looked like a hang). The game
+		// flips three more times (the dialog made, drawn, presented), 600 ms at most.
+		if (const rsx::thread* render = rsx::get_current_renderer())
+		{
+			const u64 flips_before = render->int_flip_index;
+			const auto until = std::chrono::steady_clock::now() + 600ms;
+
+			while (render->int_flip_index < flips_before + 3 && std::chrono::steady_clock::now() < until)
+			{
+				std::this_thread::sleep_for(5ms);
+			}
+		}
+		else
+		{
+			std::this_thread::sleep_for(30ms);
+		}
+#else
 		std::this_thread::sleep_for(30ms); // Enough for one frame to be rendered
+#endif
 	}
 
 	// Signal threads
@@ -3655,9 +3986,16 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 	// There is no race condition because it is only accessed by the same thread
 	std::shared_ptr<std::shared_ptr<void>> join_thread = std::make_shared<std::shared_ptr<void>>();
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::stop::g_join_ended = false;
+#endif
+
 	*join_thread = make_ptr(new named_thread("Emulation Join Thread"sv, [join_thread, reset_emu_state, savestate, allow_autoexit, save_stage = save_stage ? *save_stage : savestate_stage{}, return_to_big_picture_mode, this]() mutable
 	{
 		fs::pending_file file;
+#ifdef RPCS3_PLATFORM_PS5
+		std::shared_ptr<ps5::install::helper_file_status> helper_status;
+#endif
 
 		auto verbose_message = std::make_shared<atomic_ptr<std::string>>();
 		auto init_mtx = std::make_shared<stx::init_mutex>();
@@ -3700,7 +4038,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 				if (auto ar_ptr = to_ar->load())
 				{
 					// Total amount of waiting: about 10s
+#ifdef RPCS3_PLATFORM_PS5
+					// PS5SX3 TB12: the frontend's progress (the console's notifications) for a save that continues the game too.
+					if (true)
+#else
 					if (g_cfg.savestate.suspend_emu)
+#endif
 					{
 						g_emu_callbacks.on_save_state_progress(closed_sucessfully, ar_ptr, verbose_message.get(), init_mtx);
 					}
@@ -3779,6 +4122,9 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 			if (!fs::create_path(fs::get_parent_dir(path)))
 			{
 				sys_log.error("Failed to create savestate directory! (path='%s', %s)", fs::get_parent_dir(path), fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+				ps5::savestate::note_failure("the file could not be made");
+#endif
 				savestate = false;
 				break;
 			}
@@ -3786,12 +4132,40 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 			if (!file.open(path))
 			{
 				sys_log.error("Failed to create savestate temporary file! (path='%s', %s)", file.get_temp_path(), fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+				ps5::savestate::note_failure("the file could not be made");
+#endif
 				savestate = false;
 				break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB12: the PS5SX3 Helper writes the state when it runs (another process: the console slows the title's own writes down to
+			// about 2 MiB/s once a budget is spent, and a 186 MiB state took 93 s); the title writes it otherwise. The title made the temporary
+			// file and renames it into place after the sync, as before.
+			{
+				std::string why;
+
+				if (fs::file helper_file = ps5::install::open_helper_file(file.get_temp_path(), helper_status, why))
+				{
+					file.file = std::move(helper_file);
+					sys_log.notice("Savestate: the PS5SX3 Helper writes '%s'", file.get_temp_path());
+				}
+				else
+				{
+					helper_status.reset();
+					sys_log.notice("Savestate: the title writes '%s' (%s)", file.get_temp_path(), why);
+				}
+			}
+#endif
+
 			auto serial_ptr = stx::make_single<utils::serial>();
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: the writer held to the console's free memory, and the first chunk's memory (ps5/platform/ps5_savestate_memory.h)
+			ps5::savestate::set_state_writer(*serial_ptr, file.file, false);
+#else
 			serial_ptr->m_file_handler = make_compressed_zstd_serialization_file_handler(file.file);
+#endif
 			*to_ar = std::move(serial_ptr);
 
 			signal_system_cache_can_stay();
@@ -3800,10 +4174,14 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 
 		*join_ended = true;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB13: what the console's stop watchdog waits for once it has passed its mark (ps5/platform/ps5_callbacks.cpp).
+		ps5::stop::g_join_ended = true;
+#endif
+
 		if (savestate)
 		{
-			// Savestate thread
-			named_thread emu_state_cap_thread("Emu State Capture Thread", [&]()
+			const auto capture_state = [&]()
 			{
 				g_tls_log_prefix = []()
 				{
@@ -3968,16 +4346,118 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 				// Final file write, the file is ready to be committed
 				ar.seek_end();
 				ar.m_file_handler->finalize(ar);
+			};
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: why the console ran out of memory for the state twice (empty: it did not). The writer is held to the free memory
+			// (Savestate Prepare Thread and ps5/platform/ps5_savestate_memory.h); this is the rest. A std::bad_alloc in the capture ended
+			// the program (GoW Ascension at 4K, 2026-11-04: in the TAR writer's buffer, with RPCS3's twelve compressing threads holding
+			// 1.2 GiB): it is caught (ps5::savestate::try_capture, built with exceptions), the writer says when it could not have memory
+			// (is_valid()), and the state is written again from the start, with one compressing thread. The game's threads have stopped by
+			// then: the game goes on only from a state that was written.
+			std::string capture_out_of_memory;
+
+			// Savestate thread
+			named_thread emu_state_cap_thread("Emu State Capture Thread", [&]()
+			{
+				for (bool minimal = false;; minimal = true)
+				{
+					if (ps5::savestate::try_capture(capture_state, *to_ar->load(), capture_out_of_memory))
+					{
+						return;
+					}
+
+					const u64 written = file.file.size();
+
+					if (minimal)
+					{
+						return;
+					}
+
+					sys_log.error("Savestate: out of memory (%s, 0x%x bytes written): writing it again with one compressing thread", capture_out_of_memory, written);
+					ps5::log::error("SAVE", "the console ran out of memory for the game's state (%s, %llu MiB written): it is written again from the start, "
+						"with one compressing thread", capture_out_of_memory.c_str(), static_cast<unsigned long long>(written >> 20));
+					ps5::platform::notify("RPCS3: memory is short, saving the game's state again (more slowly)");
+
+					// The next try writes the same file from its start
+					auto& ar = *to_ar->load();
+					auto reset = init_mtx->reset();
+					ar = {};
+					file.file.trunc(0);
+					file.file.seek(0);
+					ps5::savestate::set_state_writer(ar, file.file, true);
+					reset.set_init();
+					capture_out_of_memory.clear();
+				}
 			});
+#else
+			// Savestate thread
+			named_thread emu_state_cap_thread("Emu State Capture Thread", [&]()
+			{
+				capture_state();
+			});
+#endif
 
 			// Join it
 			emu_state_cap_thread();
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (emu_state_cap_thread != thread_state::errored && !capture_out_of_memory.empty())
+			{
+				sys_log.error("Saving savestate failed: out of memory (%s)", capture_out_of_memory);
+
+				{
+					auto& ar = *to_ar->load();
+					auto reset = init_mtx->reset();
+					ar = {};
+					ar.set_reading_state(); // Guard against using it
+					reset.set_init();
+				}
+
+				to_ar->reset();
+				savestate = false;
+
+				// The temporary file goes now (fs::pending_file removes it at the end of the stop too; a title that ended in the capture left it)
+				const std::string temp_path = file.get_temp_path();
+				file.file.close();
+				const bool removed = fs::remove_file(temp_path);
+
+				ps5::log::error("SAVE", "the state was not saved: the console ran out of memory again (%s); its temporary file %s", capture_out_of_memory.c_str(),
+					removed ? "is removed" : "could not be removed");
+				ps5::savestate::note_failure("not enough memory");
+			}
+#endif
+
 			if (emu_state_cap_thread == thread_state::errored)
 			{
 				sys_log.error("Saving savestate failed due to fatal error!");
+
+				// PS5SX3 TB13.1: let go of the half-written serial (and its compressing file handler, which points at the temporary file
+				// below) under the progress readers' mutex, as the commit does: the frontend's progress thread holds the serial too and read
+				// its size through that handler after the file was gone (TB13: "Segfault executing location" in the heap a second later).
+				{
+					auto& ar = *to_ar->load();
+#ifdef RPCS3_PLATFORM_PS5
+					// PS5SX3: the writer's threads end first: they wait for chunks that will not come, and its destructor would join them with
+					// no time limit (thread_base::join while the emulator is stopping; nothing wakes their waits).
+					if (ar.is_writing() && ar.m_file_handler)
+					{
+						ar.data = std::vector<u8>();
+						ar.seek_end();
+						ar.m_file_handler->finalize(ar);
+					}
+#endif
+					auto reset = init_mtx->reset();
+					ar = {};
+					ar.set_reading_state(); // Guard against using it
+					reset.set_init();
+				}
+
 				to_ar->reset();
 				savestate = false;
+#ifdef RPCS3_PLATFORM_PS5
+				ps5::savestate::note_failure("the state could not be captured (RPCS3.log: \"Saving savestate failed\")");
+#endif
 			}
 		}
 
@@ -3995,9 +4475,24 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 				reset.set_init();
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// A write the helper (or the title, after the helper went) could not make leaves the temporary file out of place, and it is removed.
+			const bool all_written = !helper_status || !helper_status->failed;
+
+			if (!all_written)
+			{
+				sys_log.error("Failed to write savestate to file! (path='%s', %s)", path, helper_status->error());
+				ps5::savestate::note_failure("the file could not be written");
+				savestate = false;
+			}
+			else
+#endif
 			if (!file.commit() || !fs::get_stat(path, file_stat))
 			{
 				sys_log.error("Failed to write savestate to file! (path='%s', %s)", path, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+				ps5::savestate::note_failure("the file could not be written");
+#endif
 				savestate = false;
 			}
 			else
@@ -4021,6 +4516,14 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 
 				sys_log.success("Saved savestate! path='%s' (file_size=0x%x (%d MiB), time_to_save=%gs)", path, file_stat.size, utils::aligned_div<u64>(file_stat.size, 1u << 20), (get_system_time() - start_time) / 1000000.);
 
+#ifdef RPCS3_PLATFORM_PS5
+				if (helper_status)
+				{
+					sys_log.notice("Savestate: %u MiB written by the PS5SX3 Helper, %u MiB by the title%s", helper_status->by_helper.load() >> 20, helper_status->by_title.load() >> 20,
+						helper_status->dropped ? " (the helper stopped answering in the middle)" : "");
+				}
+#endif
+
 				if (!g_cfg.savestate.suspend_emu)
 				{
 					// Allow to reboot from GUI
@@ -4037,6 +4540,41 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 		}
 
 		// Log additional debug information - do not do it on the main thread due to the concern of halting UI events
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB18: TTY.log is written by a thread of its own (ps5/platform/ps5_tty_log.h): the game's last lines go to the file before it
+		// is read back below, and before the frontend reads a test program's output (once the emulator has stopped). The game's threads are
+		// gone; the wait is short unless the console holds the title's writes back (~1 s a write then).
+		if (g_tty && !ps5::tty_log::drain(std::chrono::milliseconds(3000)))
+		{
+			sys_log.warning("TTY.log: the game's last lines were not all written within 3 s (the console's storage is behind): the TTY section below may miss them");
+		}
+
+		// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): its totals, and the file closed.
+		ps5::gowa_debug::stop();
+
+		if (const ps5::tty_log::writer::counts tty = ps5::tty_log::read(); tty.dropped_lines || tty.queue.failed_writes || tty.queue.start_failures)
+		{
+			if (tty.dropped_lines)
+			{
+				sys_log.warning("TTY.log: %u TTY line(s) (%u KiB) left out since the title started, the writer being behind the console's storage (noted in the file; "
+					"they are in this log as sys_tty_write lines); its longest write took %u ms", tty.dropped_lines, tty.dropped_bytes / 1024, tty.queue.longest_us / 1000);
+			}
+
+			// (Before TB18 a write the file system refused ended the emulator on the game thread: fs::file's write_direct, "file::write".)
+			if (tty.queue.failed_writes)
+			{
+				sys_log.warning("TTY.log: %u write(s) of it (%u bytes) refused by the file system since the title started (errno %d): those lines are not in the file "
+					"(they are in this log as sys_tty_write lines)", tty.queue.failed_writes, tty.queue.failed_bytes, tty.queue.last_error);
+			}
+
+			if (tty.queue.start_failures)
+			{
+				sys_log.warning("TTY.log: its writer thread could not be started %u time(s) (the console had no thread to give): the lines waited in the queue meanwhile",
+					tty.queue.start_failures);
+			}
+		}
+#endif
 
 		if (g_tty && sys_log.notice)
 		{

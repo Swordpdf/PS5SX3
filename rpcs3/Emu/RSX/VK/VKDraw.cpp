@@ -7,7 +7,142 @@
 #include "VKGSRender.h"
 #include "vkutils/buffer_object.h"
 #include "vkutils/chip_class.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_rsx_fast.h"
+
+#include <chrono>
+#include <cstring>
+#endif
 #include <vulkan/vulkan_core.h>
+
+#ifdef RPCS3_PLATFORM_PS5
+namespace
+{
+	// RPCS3-PS5 (m67), ps5.yml "RSX Fast Paths: layout": what analyse_inputs_interleaved read at its last run. A draw whose inputs are the
+	// same keeps the layout that run made. rsx::vertex_input_layout holds pointers into itself, so the layout is kept where it is
+	// (m_vertex_layout), never copied: anything else that changes it (a rebase between a draw's parts) is undone below, as RPCS3's own
+	// rebase does it.
+	struct ps5_layout_inputs
+	{
+		// The input mask register, the vertex program's inputs, the frequency dividers, the vertex data base offset, the draw's kind.
+		u32 header[5] = {};
+		// For every input read: the array's format and offset registers, and the immediate attribute's size (with the input's number).
+		u32 regs[16][3] = {};
+		u32 used = 0;
+		bool valid = false;
+	};
+
+	ps5_layout_inputs g_ps5_layout_last;
+
+	// The inputs now. False for a draw whose layout is always worked out: an immediate draw (the analysis pads its push buffers) and an
+	// inlined array (it reads the inline array's own layout).
+	bool ps5_layout_read(ps5_layout_inputs& in, u32 referenced_inputs_mask)
+	{
+		const auto& r = rsx::method_registers;
+		const auto& clause = r.current_draw_clause;
+
+		if (clause.is_immediate_draw || clause.command == rsx::draw_command::inlined_array)
+		{
+			return false;
+		}
+
+		const u32 input_mask = r.vertex_attrib_input_mask();
+		in.header[0] = input_mask;
+		in.header[1] = referenced_inputs_mask;
+		in.header[2] = r.frequency_divider_operation_mask();
+		in.header[3] = r.vertex_data_base_offset();
+		in.header[4] = static_cast<u32>(clause.command);
+		in.used = 0;
+
+		for (u32 mask = input_mask & referenced_inputs_mask, index = 0; mask; mask >>= 1, index++)
+		{
+			if (mask & 1)
+			{
+				in.regs[in.used][0] = r.registers[NV4097_SET_VERTEX_DATA_ARRAY_FORMAT + index];
+				in.regs[in.used][1] = r.registers[NV4097_SET_VERTEX_DATA_ARRAY_OFFSET + index];
+				in.regs[in.used][2] = r.register_vertex_info[index].size | (index << 8);
+				in.used++;
+			}
+		}
+
+		in.valid = true;
+		return true;
+	}
+
+	bool ps5_layout_same(const ps5_layout_inputs& a, const ps5_layout_inputs& b)
+	{
+		return a.valid && b.valid && a.used == b.used && std::memcmp(a.header, b.header, sizeof(a.header)) == 0 &&
+			std::memcmp(a.regs, b.regs, sizeof(a.regs[0]) * a.used) == 0;
+	}
+
+	// The kept layout made ready for this draw, as a fresh analysis would leave it: the blocks' addresses from the vertex data base offset
+	// (and the IO map, for arrays in main memory), and no vertex range kept from the last draw.
+	void ps5_layout_ready(rsx::vertex_input_layout& layout)
+	{
+		const u32 base = rsx::method_registers.vertex_data_base_offset();
+
+		for (rsx::interleaved_range_info* block : layout.interleaved_blocks)
+		{
+			block->vertex_range.second = 0;
+			block->real_offset_address = rsx::get_address(rsx::get_vertex_offset_from_base(base, block->base_offset), block->memory_location);
+		}
+	}
+
+	// A digest of a layout, for "verify": the kept one against the one worked out again.
+	u64 ps5_layout_digest(const rsx::vertex_input_layout& layout)
+	{
+		u64 h = 0xcbf29ce484222325ull;
+		const auto mix = [&h](u64 v)
+		{
+			h = (h ^ v) * 0x100000001b3ull;
+			h ^= h >> 29;
+		};
+
+		mix(layout.attribute_mask);
+
+		for (u32 index = 0; index < 16; index++)
+		{
+			if (layout.attribute_mask & (1u << index))
+			{
+				mix(layout.attribute_placement[index] | (index << 8));
+			}
+		}
+
+		for (const rsx::interleaved_range_info* block : layout.interleaved_blocks)
+		{
+			mix(u64{block->interleaved} | (u64{block->single_vertex} << 1) | (u64{block->memory_location} << 2) | (u64{block->attribute_stride} << 8));
+			mix(block->base_offset);
+			mix(block->real_offset_address);
+
+			for (const rsx::interleaved_attribute_t& location : block->locations)
+			{
+				mix(u64{location.index} | (u64{location.modulo} << 8) | (u64{location.frequency} << 16));
+			}
+
+			mix(0xb10c);
+		}
+
+		for (const auto& [index, bytes] : layout.volatile_blocks)
+		{
+			mix(u64{index} | (u64{bytes} << 8));
+		}
+
+		for (const u8 index : layout.referenced_registers)
+		{
+			mix(0x100u | index);
+		}
+
+		return h;
+	}
+}
+
+// A renderer was made (VKGSRender's constructor): its layout starts empty, so nothing is kept from the last renderer's draws.
+void ps5_layout_reset()
+{
+	g_ps5_layout_last = {};
+}
+#endif
 
 namespace vk
 {
@@ -166,12 +301,76 @@ void VKGSRender::update_draw_state()
 {
 	m_profiler.start();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// m58 "RSX Fast Paths: dynstate": skip a vkCmdSet* whose value is already set in this command buffer (RADV marks every value set as dirty and
+	// re-emits its registers at the next draw). The shadow starts over whenever RPCS3 asks for all dynamic state again (a new render pass or
+	// command buffer, an overlay pass's own pipeline) and in another command buffer.
+	const bool shadow = ps5::rsxfast::on(ps5::rsxfast::dynstate);
+
+	if (!shadow || m_ps5_dyn.cmd != m_current_command_buffer || (m_current_command_buffer->flags & vk::command_buffer::cb_reload_dynamic_state))
+	{
+		m_ps5_dyn = {};
+		m_ps5_dyn.cmd = m_current_command_buffer;
+	}
+
+	// Whether the value `v` of state `slot` must be set (and remember it); counts a skip.
+	const auto need = [&](bool& valid, u32& last, u32 v) -> bool
+	{
+		if (shadow && valid && last == v)
+		{
+			ps5::rsxfast::stats().dynstate_skipped++;
+			return false;
+		}
+
+		valid = true;
+		last = v;
+		return true;
+	};
+
+	// A stencil value for the faces in `faces` (front and/or back): set when either face holds another value.
+	const auto stencil_need = [&](VkStencilFaceFlags faces, u32 what, u32 v) -> bool
+	{
+		bool must = !shadow;
+
+		for (u32 face = 0; face < 2; face++)
+		{
+			if (faces & (face ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT))
+			{
+				must = must || !m_ps5_dyn.stencil_valid[face][what] || m_ps5_dyn.stencil[face][what] != v;
+			}
+		}
+
+		for (u32 face = 0; face < 2; face++)
+		{
+			if (faces & (face ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT))
+			{
+				m_ps5_dyn.stencil_valid[face][what] = 1;
+				m_ps5_dyn.stencil[face][what] = v;
+			}
+		}
+
+		if (!must)
+		{
+			ps5::rsxfast::stats().dynstate_skipped++;
+		}
+
+		return must;
+	};
+#endif
+
 	// Update conditional dynamic state
 	if (rsx::method_registers.current_draw_clause.primitive >= rsx::primitive_type::points &&   // AMD/AMDVLK driver does not like it if you render points without setting line width for some reason
 		rsx::method_registers.current_draw_clause.primitive <= rsx::primitive_type::line_strip)
 	{
 		const float actual_line_width =
+#ifdef RPCS3_PLATFORM_PS5
+			m_device->get_wide_lines_support() ? rsx::method_registers.line_width() * resolution_scaling_config.scale_factor() * (ps5_aaflat_active ? 2.f : 1.f) : 1.f; // "aaflat"
+#else
 			m_device->get_wide_lines_support() ? rsx::method_registers.line_width() * resolution_scaling_config.scale_factor() : 1.f;
+#endif
+#ifdef RPCS3_PLATFORM_PS5
+		if (need(m_ps5_dyn.line_valid, m_ps5_dyn.line_width, std::bit_cast<u32>(actual_line_width)))
+#endif
 		vkCmdSetLineWidth(*m_current_command_buffer, actual_line_width);
 	}
 
@@ -179,7 +378,23 @@ void VKGSRender::update_draw_state()
 	{
 		// Update blend constants
 		auto blend_colors = rsx::get_constant_blend_colors();
+#ifdef RPCS3_PLATFORM_PS5
+		const std::array<u32, 4> bits{std::bit_cast<u32>(blend_colors[0]), std::bit_cast<u32>(blend_colors[1]), std::bit_cast<u32>(blend_colors[2]),
+			std::bit_cast<u32>(blend_colors[3])};
+
+		if (shadow && m_ps5_dyn.blend_valid && m_ps5_dyn.blend == bits)
+		{
+			ps5::rsxfast::stats().dynstate_skipped++;
+		}
+		else
+		{
+			m_ps5_dyn.blend_valid = true;
+			m_ps5_dyn.blend = bits;
+			vkCmdSetBlendConstants(*m_current_command_buffer, blend_colors.data());
+		}
+#else
 		vkCmdSetBlendConstants(*m_current_command_buffer, blend_colors.data());
+#endif
 	}
 
 	if (rsx::method_registers.stencil_test_enabled())
@@ -187,6 +402,24 @@ void VKGSRender::update_draw_state()
 		const bool two_sided_stencil = rsx::method_registers.two_sided_stencil_test_enabled();
 		VkStencilFaceFlags face_flag = (two_sided_stencil) ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FRONT_AND_BACK;
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (stencil_need(face_flag, 0, rsx::method_registers.stencil_mask()))
+			vkCmdSetStencilWriteMask(*m_current_command_buffer, face_flag, rsx::method_registers.stencil_mask());
+		if (stencil_need(face_flag, 1, rsx::method_registers.stencil_func_mask()))
+			vkCmdSetStencilCompareMask(*m_current_command_buffer, face_flag, rsx::method_registers.stencil_func_mask());
+		if (stencil_need(face_flag, 2, rsx::method_registers.stencil_func_ref()))
+			vkCmdSetStencilReference(*m_current_command_buffer, face_flag, rsx::method_registers.stencil_func_ref());
+
+		if (two_sided_stencil)
+		{
+			if (stencil_need(VK_STENCIL_FACE_BACK_BIT, 0, rsx::method_registers.back_stencil_mask()))
+				vkCmdSetStencilWriteMask(*m_current_command_buffer, VK_STENCIL_FACE_BACK_BIT, rsx::method_registers.back_stencil_mask());
+			if (stencil_need(VK_STENCIL_FACE_BACK_BIT, 1, rsx::method_registers.back_stencil_func_mask()))
+				vkCmdSetStencilCompareMask(*m_current_command_buffer, VK_STENCIL_FACE_BACK_BIT, rsx::method_registers.back_stencil_func_mask());
+			if (stencil_need(VK_STENCIL_FACE_BACK_BIT, 2, rsx::method_registers.back_stencil_func_ref()))
+				vkCmdSetStencilReference(*m_current_command_buffer, VK_STENCIL_FACE_BACK_BIT, rsx::method_registers.back_stencil_func_ref());
+		}
+#else
 		vkCmdSetStencilWriteMask(*m_current_command_buffer, face_flag, rsx::method_registers.stencil_mask());
 		vkCmdSetStencilCompareMask(*m_current_command_buffer, face_flag, rsx::method_registers.stencil_func_mask());
 		vkCmdSetStencilReference(*m_current_command_buffer, face_flag, rsx::method_registers.stencil_func_ref());
@@ -197,6 +430,7 @@ void VKGSRender::update_draw_state()
 			vkCmdSetStencilCompareMask(*m_current_command_buffer, VK_STENCIL_FACE_BACK_BIT, rsx::method_registers.back_stencil_func_mask());
 			vkCmdSetStencilReference(*m_current_command_buffer, VK_STENCIL_FACE_BACK_BIT, rsx::method_registers.back_stencil_func_ref());
 		}
+#endif
 	}
 
 	// The remaining dynamic state should only be set once and we have signals to enable/disable mid-renderpass
@@ -217,7 +451,9 @@ void VKGSRender::update_draw_state()
 		const auto polygon_offset_scale = rsx::method_registers.poly_offset_scale();
 		auto polygon_offset_bias = rsx::method_registers.poly_offset_bias();
 
-		if (m_draw_fbo->depth_format() == VK_FORMAT_D24_UNORM_S8_UINT && is_NVIDIA(vk::get_chip_family()))
+		if (!m_draw_fbo->attachments.empty() &&
+			m_draw_fbo->depth_format() == VK_FORMAT_D24_UNORM_S8_UINT &&
+			is_NVIDIA(vk::get_chip_family()))
 		{
 			// Empirically derived to be 0.5 * (2^24 - 1) for fixed type on Pascal. The same seems to apply for other NVIDIA GPUs.
 			// RSX seems to be using 2^24 - 1 instead making the biases twice as large when using fixed type Z-buffer on NVIDIA.
@@ -648,6 +884,56 @@ bool VKGSRender::bind_texture_env()
 {
 	bool out_of_memory = false;
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5::rsxfast::on(ps5::rsxfast::tprefetch)) [[unlikely]]
+	{
+		// RSX Fast Paths "tprefetch" (ps5_rsx_fast.h): ask for every view this draw binds first (and its sampler), then for their images
+		// and RADV views, so that the misses overlap instead of waiting on each other in the loop below. The same textures the loop
+		// dereferences (enabled, a valid descriptor with a view): nothing is read that it would not read.
+		vk::image_view* views[rsx::limits::fragment_textures_count];
+		u32 count = 0;
+
+		for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+		{
+			if (!(textures_ref & 1) || !fs_sampler_state[i] || !rsx::method_registers.fragment_textures[i].enabled())
+			{
+				continue;
+			}
+
+			const auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
+
+			if (sampler_state->validate() && sampler_state->image_handle)
+			{
+				vk::image_view* const view = sampler_state->image_handle;
+				__builtin_prefetch(view);
+				__builtin_prefetch(reinterpret_cast<const char*>(view) + 64);
+				__builtin_prefetch(reinterpret_cast<const char*>(view) + 128);
+				views[count++] = view;
+			}
+
+			if (fs_sampler_handles[i])
+			{
+				__builtin_prefetch(fs_sampler_handles[i]);
+			}
+		}
+
+		for (u32 k = 0; k < count; k++)
+		{
+			const char* const image = reinterpret_cast<const char*>(views[k]->image());
+			__builtin_prefetch(image);
+			__builtin_prefetch(image + 64);
+
+			// RADV's image view (the handle is its object): what vkUpdateDescriptorSets copies the descriptor from.
+			const char* const radv_view = reinterpret_cast<const char*>(views[k]->value);
+
+			for (u32 offset = 0; offset < 512; offset += 64)
+			{
+				__builtin_prefetch(radv_view + offset);
+			}
+		}
+	}
+#endif
+
 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 	{
 		if (!(textures_ref & 1))
@@ -790,6 +1076,15 @@ bool VKGSRender::bind_texture_env()
 
 	if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
 	{
+		if (current_fragment_program.mrt_buffers_count != m_draw_buffers.size()) [[unlikely]]
+		{
+			// PS5SX3: the state that used to end here (PES 2018 and others); RSXThread.cpp now keeps PB off for such draws.
+			rsx_log.fatal("[PS5SX3] Programmable blending with %u MRT outputs but %u bound color targets (layout target %d, colors 0x%x 0x%x 0x%x 0x%x, zeta 0x%x)",
+				current_fragment_program.mrt_buffers_count, ::size32(m_draw_buffers), static_cast<u32>(m_framebuffer_layout.target),
+				m_framebuffer_layout.color_addresses[0], m_framebuffer_layout.color_addresses[1], m_framebuffer_layout.color_addresses[2],
+				m_framebuffer_layout.color_addresses[3], m_framebuffer_layout.zeta_address);
+		}
+
 		ensure(current_fragment_program.mrt_buffers_count == m_draw_buffers.size());
 		const auto remap = rsx::default_remap_vector.with_encoding(vk::VK_REMAP_IDENTITY);
 
@@ -980,7 +1275,42 @@ void VKGSRender::emit_geometry(u32 sub_index)
 
 	if (state_flags & rsx::vertex_arrays_changed)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// m67 "RSX Fast Paths: layout": the layout kept while its inputs are the same ("verify": worked out anyway and compared).
+		ps5_layout_inputs ps5_now;
+
+		if (ps5::rsxfast::on(ps5::rsxfast::layout) && ps5_layout_read(ps5_now, current_vp_metadata.referenced_inputs_mask) &&
+			ps5_layout_same(ps5_now, g_ps5_layout_last))
+		{
+			ps5_layout_ready(m_vertex_layout);
+
+			if (ps5::rsxfast::on(ps5::rsxfast::verify))
+			{
+				const u64 kept = ps5_layout_digest(m_vertex_layout);
+				m_draw_processor.analyse_inputs_interleaved(m_vertex_layout, current_vp_metadata);
+
+				if (ps5_layout_digest(m_vertex_layout) != kept)
+				{
+					ps5::rsxfast::stats().layout_mismatch++;
+				}
+				else
+				{
+					ps5::rsxfast::stats().layout_kept++;
+				}
+			}
+			else
+			{
+				ps5::rsxfast::stats().layout_kept++;
+			}
+		}
+		else
+		{
+			m_draw_processor.analyse_inputs_interleaved(m_vertex_layout, current_vp_metadata);
+			g_ps5_layout_last = ps5_now; // not valid unless the fast path is on and this draw's kind can keep it
+		}
+#else
 		m_draw_processor.analyse_inputs_interleaved(m_vertex_layout, current_vp_metadata);
+#endif
 	}
 	else if (state_flags & rsx::vertex_base_changed)
 	{
@@ -1015,8 +1345,14 @@ void VKGSRender::emit_geometry(u32 sub_index)
 		return;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geo_layout);
+#endif
 	// Programs data is dependent on vertex state
 	auto upload_info = upload_vertex_data();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geo_upload);
+#endif
 	if (!upload_info.vertex_draw_count)
 	{
 		// Malformed vertex setup; abort
@@ -1086,6 +1422,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
 		m_program->bind_uniform(persistent_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location);
 		m_program->bind_uniform(volatile_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location + 1);
 	}
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geo_env);
+#endif
 
 	bool reload_state = (!m_current_draw.subdraw_id++);
 	vk::renderpass_op(*m_current_command_buffer, [&](const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo)
@@ -1131,6 +1470,15 @@ void VKGSRender::emit_geometry(u32 sub_index)
 
 	// Bind both pipe and descriptors in one go
 	// FIXME: We only need to rebind the pipeline when reload state is set. Flags?
+#ifdef RPCS3_PLATFORM_PS5
+	// ps5sx3-tod-desc "RSX Fast Paths: dcache" (ps5_rsx_fast.h): a set written earlier in this command buffer with the same slots is
+	// bound again instead of writing a new one.
+	if (ps5::rsxfast::on(ps5::rsxfast::dcache)) [[unlikely]]
+	{
+		m_program->ps5_bind_draw(*m_current_command_buffer);
+	}
+	else
+#endif
 	m_program->bind(*m_current_command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS);
 
 	if (reload_state)
@@ -1153,30 +1501,36 @@ void VKGSRender::emit_geometry(u32 sub_index)
 
 	// Bind the new set of descriptors for use with this draw call
 	m_frame_stats.setup_time += m_profiler.duration();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geo_bind);
+#endif
+
+	// The vertex shader uses the instance base as the draw parameters index (upstream RPCS3 #19987, backported by hand)
+	const u32 first_instance = m_device->get_shader_draw_parameters_support() ? m_draw_parameters_index : 0;
 
 	if (!upload_info.index_info)
 	{
 		if (draw_call.is_trivial_instanced_draw)
 		{
-			vkCmdDraw(*m_current_command_buffer, upload_info.vertex_draw_count, draw_call.pass_count(), 0, 0);
+			vkCmdDraw(*m_current_command_buffer, upload_info.vertex_draw_count, draw_call.pass_count(), 0, first_instance);
 		}
 		else if (draw_call.is_single_draw())
 		{
-			vkCmdDraw(*m_current_command_buffer, upload_info.vertex_draw_count, 1, 0, 0);
+			vkCmdDraw(*m_current_command_buffer, upload_info.vertex_draw_count, 1, 0, first_instance);
 		}
 		else if (m_device->get_multidraw_support())
 		{
-			const auto subranges = draw_call.get_subranges();
-			auto ptr = utils::bless<const VkMultiDrawInfoEXT>(& subranges.front().first);
-			_vkCmdDrawMultiEXT(*m_current_command_buffer, ::size32(subranges), ptr, 1, 0, sizeof(rsx::draw_range_t));
+			const auto& subranges = draw_call.get_subranges();
+			auto ptr = utils::bless<const VkMultiDrawInfoEXT>(&subranges.front().first);
+			_vkCmdDrawMultiEXT(*m_current_command_buffer, ::size32(subranges), ptr, 1, first_instance, sizeof(rsx::draw_range_t));
 		}
 		else
 		{
 			u32 vertex_offset = 0;
-			const auto subranges = draw_call.get_subranges();
-			for (const auto &range : subranges)
+			const auto& subranges = draw_call.get_subranges();
+			for (const auto& range : subranges)
 			{
-				vkCmdDraw(*m_current_command_buffer, range.count, 1, vertex_offset, 0);
+				vkCmdDraw(*m_current_command_buffer, range.count, 1, vertex_offset, first_instance);
 				vertex_offset += range.count;
 			}
 		}
@@ -1185,27 +1539,43 @@ void VKGSRender::emit_geometry(u32 sub_index)
 	{
 		const VkIndexType index_type = std::get<1>(*upload_info.index_info);
 		const VkDeviceSize offset = std::get<0>(*upload_info.index_info);
+		u32 first_index = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// m70 "RSX Fast Paths: ibind": the ring bound once at offset 0, the draw starting at its own first index (offsets in the ring are
+		// 64-byte aligned, so a whole number of indices of either size).
+		if (ps5::rsxfast::on(ps5::rsxfast::ibind))
+		{
+			m_current_command_buffer->bind_index_buffer_base(m_index_buffer_ring_info.heap->value, index_type);
+			first_index = static_cast<u32>(offset / (index_type == VK_INDEX_TYPE_UINT32 ? 4 : 2));
+		}
+		else
+		{
+			m_current_command_buffer->forget_index_buffer();
+			vkCmdBindIndexBuffer(*m_current_command_buffer, m_index_buffer_ring_info.heap->value, offset, index_type);
+		}
+#else
 		vkCmdBindIndexBuffer(*m_current_command_buffer, m_index_buffer_ring_info.heap->value, offset, index_type);
+#endif
 
 		if (draw_call.is_trivial_instanced_draw)
 		{
-			vkCmdDrawIndexed(*m_current_command_buffer, upload_info.vertex_draw_count, draw_call.pass_count(), 0, 0, 0);
+			vkCmdDrawIndexed(*m_current_command_buffer, upload_info.vertex_draw_count, draw_call.pass_count(), first_index, 0, first_instance);
 		}
 		else if (rsx::method_registers.current_draw_clause.is_single_draw())
 		{
-			vkCmdDrawIndexed(*m_current_command_buffer, upload_info.vertex_draw_count, 1, 0, 0, 0);
+			vkCmdDrawIndexed(*m_current_command_buffer, upload_info.vertex_draw_count, 1, first_index, 0, first_instance);
 		}
 		else if (m_device->get_multidraw_support())
 		{
-			const auto subranges = draw_call.get_subranges();
+			const auto& subranges = draw_call.get_subranges();
 			const auto subranges_count = ::size32(subranges);
 			const auto allocation_size = subranges_count * sizeof(VkMultiDrawIndexedInfoEXT);
 
 			m_multidraw_parameters_buffer.resize(allocation_size);
 			auto base_ptr = utils::bless<VkMultiDrawIndexedInfoEXT>(m_multidraw_parameters_buffer.data());
 
-			u32 vertex_offset = 0;
+			u32 vertex_offset = first_index;
 			auto _ptr = base_ptr;
 
 			for (const auto& range : subranges)
@@ -1218,23 +1588,69 @@ void VKGSRender::emit_geometry(u32 sub_index)
 				_ptr++;
 				vertex_offset += count;
 			}
-			_vkCmdDrawMultiIndexedEXT(*m_current_command_buffer, subranges_count, base_ptr, 1, 0, sizeof(VkMultiDrawIndexedInfoEXT), nullptr);
+			_vkCmdDrawMultiIndexedEXT(*m_current_command_buffer, subranges_count, base_ptr, 1, first_instance, sizeof(VkMultiDrawIndexedInfoEXT), nullptr);
 		}
 		else
 		{
-			u32 vertex_offset = 0;
-			const auto subranges = draw_call.get_subranges();
-			for (const auto &range : subranges)
+			u32 vertex_offset = first_index;
+			const auto& subranges = draw_call.get_subranges();
+			for (const auto& range : subranges)
 			{
 				const auto count = get_index_count(draw_call.primitive, range.count);
-				vkCmdDrawIndexed(*m_current_command_buffer, count, 1, vertex_offset, 0, 0);
+				vkCmdDrawIndexed(*m_current_command_buffer, count, 1, vertex_offset, 0, first_instance);
 				vertex_offset += count;
 			}
 		}
 	}
 
 	m_frame_stats.draw_exec_time += m_profiler.duration();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geo_draw);
+#endif
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB16 (AI-assisted): the out-of-memory rounds a frame (VKGSRender.h, m_ps5_oom_*). True: make this round.
+bool VKGSRender::ps5_oom_round_begin()
+{
+	constexpr u32 c_rounds_a_frame = 2;
+
+	if (const u64 frame = vk::get_current_frame_id(); frame != m_ps5_oom_frame)
+	{
+		m_ps5_oom_frame = frame;
+		m_ps5_oom_rounds = 0;
+	}
+
+	if (m_ps5_oom_rounds < c_rounds_a_frame)
+	{
+		m_ps5_oom_rounds++;
+		return true;
+	}
+
+	m_ps5_oom_skipped++;
+
+	const u64 now_ms = static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+
+	if (!m_ps5_oom_log_ms || now_ms - m_ps5_oom_log_ms >= 1000)
+	{
+		rsx_log.warning("PS5: out of video memory again in this frame: %llu draw(s) since the last line used placeholder textures instead of another reclaim "
+			"(RPCS3's Vulkan memory %lluM)", m_ps5_oom_skipped, vk::vmm_ps5_total_usage() / 0x100000);
+		m_ps5_oom_log_ms = now_ms;
+		m_ps5_oom_skipped = 0;
+	}
+
+	return false;
+}
+
+void VKGSRender::ps5_oom_round_end(u64 vk_bytes_before)
+{
+	if (vk::vmm_ps5_total_usage() >= vk_bytes_before)
+	{
+		// Nothing came back: no more rounds in this frame (the next frame's trim() and the frame-end check go on reclaiming).
+		m_ps5_oom_rounds = umax;
+	}
+}
+#endif
 
 void VKGSRender::begin()
 {
@@ -1262,7 +1678,8 @@ void VKGSRender::begin()
 
 void VKGSRender::end()
 {
-	if (skip_current_frame || !m_graphics_state.test(rsx::rtt_config_valid) || swapchain_unavailable || cond_render_ctrl.disable_rendering())
+	// PS5SX3: upstream PR #19775 dropped the swapchain_unavailable checks here; they stay (the port's swapchain and frame generation code set it).
+	if (should_skip_draw() || swapchain_unavailable)
 	{
 		execute_nop_draw();
 		rsx::thread::end();
@@ -1288,13 +1705,41 @@ void VKGSRender::end()
 		m_current_frame->flags &= ~frame_context_state::dirty;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5::frameprof::g_targets) [[unlikely]]
+	{
+		// m70 "Frame Profile Targets": this draw counted by the render target it goes to.
+		const auto& fb = m_framebuffer_layout;
+		u32 color = 0;
+		bool color_writes = false;
+
+		for (u32 i = 0; i < 4; i++)
+		{
+			if (fb.color_addresses[i])
+			{
+				color = color ? color : fb.color_addresses[i];
+				color_writes |= fb.color_write_enabled[i];
+			}
+		}
+
+		ps5::frameprof::note_target(color, fb.zeta_address, fb.width, fb.height, static_cast<u8>(fb.color_format), static_cast<u8>(fb.depth_format),
+			color_writes, fb.zeta_write_enabled);
+	}
+#endif
+
 	analyse_current_rsx_pipeline();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::setup);
+#endif
 
 	m_frame_stats.setup_time += m_profiler.duration();
 
 	load_texture_env();
 	m_frame_stats.textures_upload_time += m_profiler.duration();
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::textures);
+#endif
 	if (!load_program())
 	{
 		// Program is not ready, skip drawing this
@@ -1302,13 +1747,22 @@ void VKGSRender::end()
 		execute_nop_draw();
 		// m_rtts.on_write(); - breaks games for obvious reasons
 		rsx::thread::end();
+#ifdef RPCS3_PLATFORM_PS5
+		ps5::frameprof::note_phase(ps5::frameprof::draw_phase::tail);
+#endif
 		return;
 	}
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::program);
+#endif
 
 	// Load program execution environment
 	load_program_env();
 	m_frame_stats.setup_time += m_profiler.duration();
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::env);
+#endif
 	// Apply write memory barriers
 	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
 	{
@@ -1365,16 +1819,38 @@ void VKGSRender::end()
 		}
 
 		// Handle OOM
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB16: at most two rounds a frame, and none after one that gave nothing back (upstream RPCS3 #19391's loop); the rest use
+		// placeholder textures, as below.
+		if (!ps5_oom_round_begin())
+		{
+			break;
+		}
+
+		const u64 ps5_vk_bytes_before = vk::vmm_ps5_total_usage();
+		m_rtts.ps5_evict_allowed = true;
+		const bool ps5_relieved = on_vram_exhausted(rsx::problem_severity::fatal);
+		m_rtts.ps5_evict_allowed = false;
+
+		if (!ps5_relieved)
+#else
 		if (!on_vram_exhausted(rsx::problem_severity::fatal))
+#endif
 		{
 			// It is not possible to free memory. Just use placeholder textures. Can cause graphics glitches but shouldn't crash otherwise
 			break;
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_oom_round_end(ps5_vk_bytes_before);
+#endif
 	}
 
 	m_texture_cache.release_uncached_temporary_subresources();
 	m_frame_stats.textures_upload_time += m_profiler.duration();
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::bind);
+#endif
 	u32 sub_index = 0;               // RSX subdraw ID
 	m_current_draw.subdraw_id = 0;   // Host subdraw ID. Invalid RSX subdraws do not increment this value
 
@@ -1396,6 +1872,9 @@ void VKGSRender::end()
 		}
 	}
 	while (draw_call.next());
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geometry);
+#endif
 
 	if (m_current_command_buffer->flags & vk::command_buffer::cb_has_conditional_render)
 	{
@@ -1405,5 +1884,11 @@ void VKGSRender::end()
 
 	m_rtts.on_write(m_framebuffer_layout.color_write_enabled, m_framebuffer_layout.zeta_write_enabled);
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::rsxfast::g_es_draws++; // ps5sx3-tod-rsx round 5 "esubmit": a draw in the current command buffer
+#endif
 	rsx::thread::end();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::tail);
+#endif
 }

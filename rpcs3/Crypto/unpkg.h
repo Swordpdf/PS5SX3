@@ -9,6 +9,13 @@
 #include <span>
 #include <deque>
 
+#ifdef RPCS3_PLATFORM_PS5
+namespace ps5::install
+{
+	class writer;
+}
+#endif
+
 // Constants
 enum : u32
 {
@@ -333,6 +340,14 @@ struct package_install_result
 		std::string expected;
 		std::string installed;
 	} version;
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): no error, and nothing to install: a disc's own package that what is installed is already past
+	// (check_target_app_version, ps5/platform/ps5_pkg_version.h); extract_data leaves it out and goes on with the next one
+	bool skip = false;
+	// RPCS3-PS5 (PS5SX3 TB19.9): the folder of dev_hdd0/game a patch goes into instead of its own: its game's, installed under another name
+	// (ps5_pkg_version.h, other_folder_newer)
+	std::string folder;
+#endif
 };
 
 class package_reader
@@ -381,6 +396,25 @@ public:
 
 	void abort_extract();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB13): the folder set_install_path() will name (dev_hdd0's path, '/' at its end) is the one an earlier install of this
+	// package left when it did not end, and made itself (ps5/platform/ps5_pkg_start.h): it is taken as new, so a stop may cut the install
+	// short and the folder goes, as for a folder that was not there.
+	void take_folder_as_new(std::string dir) { m_own_partial = std::move(dir); }
+
+	// RPCS3-PS5 (PS5SX3 TB15.3): the paths the package writes under its folder, as they are named on the disk (vfs::escape), the folders apart;
+	// nothing is written. The shelf's Game version records an update's files with it (ps5/shelf/shelf_versions.h).
+	bool list_install_paths(std::vector<std::string>& files, std::vector<std::string>& dirs);
+
+	// RPCS3-PS5 (PS5SX3 TB19.9): the folder of dev_hdd0/game a patch went into instead of its own (package_install_result::folder), empty
+	// when it went into its own. Its marker names it (ps5/platform/ps5_pkg.cpp).
+	const std::string& into_game_folder() const { return m_into_game; }
+
+	// RPCS3-PS5 (PS5SX3 TB24): the title ID of a "[GO]" package (ps5/platform/ps5_pkg_games.h: a disc folder in dev_hdd0/GAMES/<ID>/, put
+	// into PS5SX3's games/<ID>/ instead), empty for every other package. Known once extract_data has named the folders.
+	const std::string& games_folder_title() const { return m_games_id; }
+#endif
+
 	fs::file& file()
 	{
 		return m_file;
@@ -407,6 +441,18 @@ private:
 	atomic_t<usz> m_entry_indexer = 0;
 	atomic_t<usz> m_written_bytes = 0;
 	bool m_was_null = false;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB9): what writes the files (ps5/filesystem/ps5_install_writer.h), made by extract_data for each package, and
+	// whether a stop cut a file short (a package whose folder was new is removed at once: its last file need not be finished)
+	ps5::install::writer* m_writer = nullptr;
+	atomic_t<bool> m_cut_short = false;
+	std::string m_own_partial; // PS5SX3 TB13: take_folder_as_new()
+	std::string m_into_game;   // PS5SX3 TB19.9: into_game_folder()
+	std::string m_games_id;        // PS5SX3 TB24: games_folder_title()
+	bool m_games_complete = false; // PS5SX3 TB24: every file of that package is in its games/<ID>/ already, with its size
+	void find_games_folder();      // PS5SX3 TB24: sets both (set_install_path)
+#endif
 
 	static constexpr usz BUF_SIZE = 8192 * 1024; // 8 MB
 	static constexpr usz BUF_PADDING = 32;

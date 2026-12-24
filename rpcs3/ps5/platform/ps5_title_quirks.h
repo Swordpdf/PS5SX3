@@ -1,0 +1,267 @@
+// RPCS3-PS5 (PS5SX3 TB19): emulator behaviours a few games need that a setting cannot give, by title ID. Header only, no RPCS3 core, so
+// tools/ps5/tests/test-title-quirks-ps5.sh checks the lists on the host.
+//
+//   - spu_first_run_compiled: a new SPU program runs as LLVM code from its first run (the SPU thread waits for the SPU LLVM workers)
+//     instead of through RPCS3's interpreter stage first (spu_fast, SPUCommonRecompiler.cpp). Blur: with an empty SPU cache (the first
+//     start of the game, or of its update's executable) the game stops for good after 3 frames in about half of the starts (the reports
+//     TB3-TB18.8: 61 of 98 such starts with SPU XFloat Accuracy Accurate, on many consoles); with the cache filled by an earlier run, so
+//     that the game's first SPU programs run compiled from the start, 1 of 152 (and that one interpreted 425 new programs in its first
+//     10 s). With Approximate floats the compiled programs stop it too (6 of 9 warm starts), so the game's first SPU jobs most likely need
+//     the float results of the compiled Accurate code, which the interpreter stage does not give (it rounds every instruction's result to
+//     the 32-bit register; the compiled code keeps doubles within a block). Upstream RPCS3 #17381 (a restart works around it).
+//   - fifo_get_past_semaphore_acquire: while the RSX waits in NV406E semaphore_acquire, FIFO GET is past the acquire command (the RSX has
+//     read it) instead of on it, as for labels (nv47_sync.hpp). Ridge Racer Unbounded waits for GET == PUT before it releases the semaphore
+//     the RSX waits on: "semaphore_acquire has timed out. semaphore_address=0x60300630" and then no frame (TB18.3, upstream RPCS3 #14238,
+//     which upstream's PR #19606 fixed by making GET the read pointer).
+//   - memory_free_grace (TB19.7): a block the game gives back with sys_memory_free stays mapped for a moment (k_memory_free_grace_ms)
+//     before RPCS3 unmaps it (sys_memory.cpp). Alice: Madness Returns, when Kynapse (its AI middleware) starts its AsyncManager thread:
+//     main_thread allocates three 256 KiB blocks, the thread ends after 40-170 us, main_thread frees the three blocks, and 0-11 ms later
+//     the SPURS kernels' jobs still write to them (+0x80) and fault; another kernel then stops on its SPU halt (0xffdead00). All 12 crash
+//     reports read (TB14.1-TB19.2, US and EU, several consoles) show that sequence; of the reports whose log reaches the Kynapse start, 41
+//     crashed and 7 did not, and about 40 crash reports TB3-TB19.6fast end with the halt or the write. On a PS3 the jobs are done before
+//     the free; on the PS5 they are still running. No upstream report (the game is playable on a PC).
+//   - memory_free_compile_wait (TB22): the grace stopped the write's fault, not the crash. TB19.8-TB21: all 30 Alice crashes end on the
+//     SPU halt (0xffdead00 is RPCS3's own address for SPU HALT), 9-12 ms after the AsyncManager thread's end, with or without the grace
+//     holding the blocks; and in all 36 runs since TB18 that reached the Kynapse start and crashed, the SPU recompiler was building new
+//     functions (the same four, 0x3050 / 0x2248 / 0x85d8 / 0x30bc) within 50 ms of that end, in none of the 9 that went on. The jobs run
+//     their slow fallback while their code compiles and the game's main thread tears their work down under them; with the code compiled
+//     they are done first, as on a PS3. So a free the grace holds also waits while SPU functions are being compiled (spu_thread::
+//     g_spu_work_count), at most k_memory_free_compile_wait_ms, then k_memory_free_compile_margin_ms more, and in all at most
+//     k_memory_free_compile_budget_ms a run.
+//
+// Copyright (C) 2026 swordpdf
+// SPDX-License-Identifier: GPL-2.0-only
+
+#pragma once
+
+#include <string_view>
+
+namespace ps5::quirks
+{
+	// Blur: the discs (EU, US, JP) and the two demos (as rpcs3/ps5/title/game_configs/config_BLES00759.yml). PS5SX3 TB23 (AI-assisted):
+	// Alice: Madness Returns (BLUS30607, BLES01265, NPUB30545, NPEB00625): its Kynapse halt (SPU 0x7f44 in function 0x7ee8, a check of a
+	// descriptor) came while that function ran in the interpreter stage: in 46 of the 56 halts in the reports its LLVM build began 11-128 ms
+	// after the halt, never before; in the 11 runs that went on it came from the SPU cache. TB22's wait on a free did not reach it.
+	inline constexpr std::string_view k_spu_first_run_compiled[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428",
+		"BLUS30607", "BLES01265", "NPUB30545", "NPEB00625"};
+
+	// Ridge Racer Unbounded: the discs (US, EU), the European download and its demo.
+	inline constexpr std::string_view k_fifo_get_past_semaphore_acquire[] = {"BLUS30777", "BLES01341", "NPEB01141", "NPEB90430"};
+
+	template <typename List>
+	constexpr bool listed(const List& list, std::string_view title_id)
+	{
+		for (const std::string_view id : list)
+		{
+			if (id == title_id)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	constexpr bool spu_first_run_compiled(std::string_view title_id)
+	{
+		return listed(k_spu_first_run_compiled, title_id);
+	}
+
+	constexpr bool fifo_get_past_semaphore_acquire(std::string_view title_id)
+	{
+		return listed(k_fifo_get_past_semaphore_acquire, title_id);
+	}
+
+	// Alice: Madness Returns: the discs (US, EU) and the downloads (US, EU).
+	inline constexpr std::string_view k_memory_free_grace[] = {"BLUS30607", "BLES01265", "NPUB30545", "NPEB00625"};
+
+	// How long a freed block stays mapped (the faults came 0-11 ms after the free), the largest block held (Alice's are 256 KiB; larger
+	// ones are freed at once), and the most held at a time (the oldest go first): 16 MiB of the user memory's 256 MiB address range.
+	inline constexpr unsigned k_memory_free_grace_ms = 250;
+	inline constexpr unsigned long long k_memory_free_grace_max_block = 1ull << 20;
+	inline constexpr unsigned long long k_memory_free_grace_max_bytes = 16ull << 20;
+
+	constexpr bool memory_free_grace(std::string_view title_id)
+	{
+		return listed(k_memory_free_grace, title_id);
+	}
+
+	// Whether a freed block of `size` bytes is held: a listed game and a block no larger than k_memory_free_grace_max_block.
+	constexpr bool memory_free_grace_holds(std::string_view title_id, unsigned long long size)
+	{
+		return size != 0 && size <= k_memory_free_grace_max_block && memory_free_grace(title_id);
+	}
+
+	// TB22: the longest one free waits for the SPU compiles (the four functions took about 10 ms), the time after they are done (the jobs
+	// then run compiled code: microseconds), and the most a run waits in all (a game that frees while it compiles for minutes is not slowed
+	// for good).
+	inline constexpr unsigned k_memory_free_compile_wait_ms = 100;
+	inline constexpr unsigned k_memory_free_compile_margin_ms = 2;
+	inline constexpr unsigned k_memory_free_compile_budget_ms = 5000;
+
+	// Whether a free waits: a block the grace holds, freed while `spu_compiles` SPU recompiler workers are busy, with budget left.
+	constexpr bool memory_free_compile_wait(std::string_view title_id, unsigned long long size, unsigned spu_compiles, unsigned waited_ms)
+	{
+		return spu_compiles != 0 && waited_ms < k_memory_free_compile_budget_ms && memory_free_grace_holds(title_id, size);
+	}
+
+	// PS5SX3 TB22 (every game): RSX's FIFO recovery (rsx::thread::recover_fifo) gives up with "Dead FIFO commands queue state" when the
+	// 20th recovery comes within a window of the oldest of them (2 s, less with a Driver Wake-Up Delay). TB20: every one of the 24 Dead FIFO
+	// crashes is 21 recoveries in the last 2 s (0-4 earlier in the session); in 7 of them the game still flipped frames to the end (Call of
+	// Duty 3, SOCOM 4, The Godfather, GT5 Prologue, MotorStorm Apocalypse, NFS The Run), in 17 frames had stopped 2-5 s before. Hopeless now
+	// also needs no frame flipped since the oldest of those recoveries: a game that still flips is recovered again (a stuck one still ends).
+	constexpr bool fifo_recovery_hopeless(unsigned long long now_us, unsigned long long oldest_us, unsigned driver_wakeup_delay,
+		unsigned long long flips_now, unsigned long long flips_at_oldest)
+	{
+		const unsigned long long shorten = driver_wakeup_delay * 700ull < 1'400'000ull ? driver_wakeup_delay * 700ull : 1'400'000ull;
+		return now_us - oldest_us < 2'000'000ull - shorten && flips_now <= flips_at_oldest;
+	}
+
+	// PS5SX3 TB22: the head start an SPU gets after the PPU writes its mailbox (SPU_In_MBox) or a signal register (SNR), upstream RPCS3's
+	// #19826 / f3ef0e609 / #19851 (rpcs3/Emu/Cell/SPUThread.cpp push_in_mbox, push_snr): the write waits until the SPU it woke runs (an SPU
+	// wakes at once on the PS3), then this many microseconds. Every game's Raw SPUs get upstream's default (3 us, Rio's crashes). The
+	// games listed get upstream's "SPU MMIO Delay" on (100 us) for every SPU, the SPU threads of a group too (sys_spu_thread_write_spu_mb,
+	// sys_spu_thread_write_snr): Blitz: The League II (BLUS30203), fixed upstream by #19851 (#11529, "a desync between PPU and SPU because
+	// RPCS3 is too fast": its 141-979 mailbox writes a run); in TB15.2-TB21 it hung on 17 of the 18 consoles that started it, no session
+	// past 17 s. Every other game's SPU threads keep RPCS3's timing (0: no wait, no head start).
+	// PS5SX3 TB23: and Rio (BLES01139, BLUS30614), whose Raw SPU crashes (a DMA from address 0 after ~3 minutes) TB22's 3 us did not
+	// prove away (and whose signal writes never waited before TB23's spu_channel::push fix)
+	inline constexpr std::string_view k_spu_mmio_delay_games[] = {"BLUS30203", "BLES01139", "BLUS30614"};
+	inline constexpr unsigned k_spu_mmio_delay_us = 100;           // upstream's "SPU MMIO Delay" when it is on
+	inline constexpr unsigned k_raw_spu_mmio_head_start_us = 3;    // upstream's head start without it
+
+	constexpr bool spu_mmio_delay(std::string_view title_id)
+	{
+		return listed(k_spu_mmio_delay_games, title_id);
+	}
+
+	constexpr unsigned spu_mmio_head_start_us(std::string_view title_id, bool raw_spu)
+	{
+		return spu_mmio_delay(title_id) ? k_spu_mmio_delay_us : raw_spu ? k_raw_spu_mmio_head_start_us : 0;
+	}
+
+	// PS5SX3 TB23 (AI-assisted; the owner, 2026-11-21: "#19987 behind a switch"): upstream RPCS3 #19987, backported by hand with TB22's
+	// R&C work: the vertex shaders take the draw parameters index from the draw's base instance (GL_ARB_shader_draw_parameters) instead
+	// of a push constant. TB22 and TB22.1 turned it on for every game; from TB23 only for the games whose speed was measured with it (the
+	// goptimize benches of Ratchet & Clank Future: Tools of Destruction, A Crack in Time, Quest for Booty and Into the Nexus, every
+	// release), every other game back on TB21's path. VKGSRender sets it once a run (vkutils/device.h get_shader_draw_parameters_support),
+	// before any shader is made: a shader and its draw must agree.
+	inline constexpr std::string_view k_base_instance_draw_games[] = {
+		"BCUS98127", "BCES00052", "NPUA80965", "NPEA00452", "BCJS30014",              // Tools of Destruction
+		"BCUS98124", "BCES00511", "BCES00748", "NPEA00453", "NPUA80966",              // A Crack in Time
+		"NPUA80145", "BCES00301", "BCAS20052", "NPEA00088", "NPEA00106", "NPJA00033", // Quest for Booty
+		"BCES01908", "BCES01949", "BCUS99245", "NPEA00457", "NPUA80908"};             // Into the Nexus
+
+	constexpr bool base_instance_draw(std::string_view title_id)
+	{
+		return listed(k_base_instance_draw_games, title_id);
+	}
+
+	// PS5SX3 TB19.2: games restarted once by themselves when their frames stop right after the start (Blur's first start: its frames stop
+	// for good after 3 when the SPU cache is empty, on every console since TB17.2 (27 of 27 such starts in the reports TB17.2-TB19), while
+	// a start with the cache that run leaves behind goes through: TB18-TB19's second starts built 3600-4300 new SPU programs and played).
+	// TB19's spu_first_run_compiled did not change it (8 of 8 TB19 first starts stopped; no "no LLVM code after 2 s" line in any).
+	inline constexpr std::string_view k_restart_on_start_stall[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428"};
+
+	// At most this many frames flipped, then none for k_start_stall_seconds: Blur stops at 3. TB19.7: 12 s, was 20. In the hang logs of
+	// TB3-TB19.6 (runs of Blur alone), 135 of 143 stops at 10 frames or fewer (142 of them at 3) never flipped a frame again; the earliest
+	// that did came back after 10.6 and 10.9 s (TB18.3's "stood 10 s and went on"), the next after 18.6 s. Every TB19.2-TB19.6 first-start
+	// stop ran into the restart (7 of 8 restarted starts played), and one player closed the game 16 s into the stop, before the restart at
+	// 20 s. The hang watch counts these seconds once a second and falls behind the clock by its 8 s snapshot (about 1.6 s), so 12 lands
+	// about 14 s after the last frame.
+	inline constexpr unsigned long long k_start_stall_max_frames = 10;
+	inline constexpr unsigned k_start_stall_seconds = 12;
+
+	constexpr bool restart_on_start_stall(std::string_view title_id)
+	{
+		return listed(k_restart_on_start_stall, title_id);
+	}
+
+	// PS5SX3 TB22: at most this many restarts in a run of PS5SX3 (TB19.2-TB21: one). TB21 (2026-11-15): of the 3 restarted first starts
+	// of Blur on 2 consoles, 1 played 84 minutes and 2 stopped at 3 frames again (still 3 frames 300 and 600 s later): the start after the
+	// restart had compiled more of the SPU programs but not all; the next one has them too. TB19.2-TB19.6: 7 of 8 played after one.
+	inline constexpr unsigned k_start_stall_max_restarts = 2;
+
+	// Whether to restart the game now: a listed game, a few frames and then `still_seconds` without one, and fewer than
+	// k_start_stall_max_restarts restarts before in this run of PS5SX3 (a stop after them stays, for the hang watch and the player).
+	// PS5SX3 TB23 (AI-assisted): a start after a restart that stops before its first frame (TB22.1: 2 of Blur's 3 stops after the restart, 211 and
+	// 289 s with no frame flipped: the second restart could never come, the hang watch's hook ran only after a frame) is restarted again after
+	// k_start_stall_zero_seconds; the restarted start that played drew its first frame about 43 s in. A first start at 0 frames (it may be
+	// compiling) is never restarted.
+	inline constexpr unsigned k_start_stall_zero_seconds = 90;
+
+	constexpr bool start_stall_restart(std::string_view title_id, unsigned long long frames, unsigned still_seconds, unsigned restarts_before)
+	{
+		if (restarts_before >= k_start_stall_max_restarts || !restart_on_start_stall(title_id))
+		{
+			return false;
+		}
+
+		if (frames == 0)
+		{
+			return restarts_before >= 1 && still_seconds >= k_start_stall_zero_seconds;
+		}
+
+		return frames <= k_start_stall_max_frames && still_seconds >= k_start_stall_seconds;
+	}
+
+	// PS5SX3 TB19.2: the same games get the home menu's system commands (DRAWING_BEGIN, SYSTEM_MENU_OPEN, BGMPLAYBACK_PLAY, then the closing
+	// three; pad_thread::open_home_menu) without the menu, when their frames stop in play. A tester's Blur (#bugs thread, TB18.4-TB19) froze
+	// in career level 2 every time and came back when the home menu (L1+R1+Touch) was opened, which pauses nothing by default ("Pause
+	// Emulation During Home Menu" off): only those commands reach the game. The in-play stops in the reports have the first start's shape
+	// (main_thread in a sys_timer_usleep(30) loop, the fios threads waiting, the FIFO empty: TB19 20261029-182707 after 13231 frames).
+	enum class stall_step
+	{
+		none,
+		menu_nudge, // the home menu's opening commands, its closing ones k_stall_menu_close_after_ms later
+		restart,    // start_stall_restart
+	};
+
+	// At 6 s and 30 s of a stop (the tester's menu was open for seconds: closing 2 s later); for a stop at the start the restart at
+	// k_start_stall_seconds (12 s) comes between the two.
+	inline constexpr unsigned k_stall_menu_nudge_seconds[] = {6, 30};
+	inline constexpr unsigned k_stall_menu_close_after_ms = 2000;
+
+	// What to do at the second `still_seconds` of a stop (the hang watch's stall hook calls it once a second).
+	constexpr stall_step stall_step_at(std::string_view title_id, unsigned long long frames, unsigned still_seconds, unsigned restarts_before)
+	{
+		if (!restart_on_start_stall(title_id))
+		{
+			return stall_step::none;
+		}
+
+		// TB23: before the first frame, only the restart of a restarted start (no menu nudge)
+		if (frames == 0)
+		{
+			return still_seconds == k_start_stall_zero_seconds && start_stall_restart(title_id, frames, still_seconds, restarts_before) ?
+				stall_step::restart : stall_step::none;
+		}
+
+		if (still_seconds == k_start_stall_seconds && start_stall_restart(title_id, frames, still_seconds, restarts_before))
+		{
+			return stall_step::restart;
+		}
+
+		for (const unsigned at : k_stall_menu_nudge_seconds)
+		{
+			if (still_seconds == at)
+			{
+				return stall_step::menu_nudge;
+			}
+		}
+
+		return stall_step::none;
+	}
+
+	// PS5SX3 TB23 (AI-assisted): an empty folder a game's disc has and the game needs, which copy tools leave out of a game folder (an empty
+	// folder holds no file to copy). Assassin's Creed (the discs) looks for PS3_GAME/USRDIR/ASSASSIN_ISO and ends with exit status 1 and no
+	// frame without it (upstream RPCS3 #15146): in TB21-TB22.1, 64 of its 68 starts with no frame, on 11 consoles, had sys_fs_stat
+	// CELL_ENOENT on it. The launcher makes it before the boot of a game folder (ps5_launcher.cpp ensure_disc_empty_dir); a disc image has it.
+	inline constexpr std::string_view k_assassin_iso_games[] = {"BLUS30089", "BLES00158", "BLES00199", "BLES00288", "BLKS20049", "BLJM60046"};
+
+	// The empty folder (from the disc's top: PS3_GAME/...) the game `title_id`'s disc has and needs, or "" for none.
+	constexpr std::string_view disc_empty_dir(std::string_view title_id)
+	{
+		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") : std::string_view();
+	}
+}

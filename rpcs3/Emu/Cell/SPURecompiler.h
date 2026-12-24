@@ -16,6 +16,20 @@ class spu_cache
 {
 	fs::file m_file;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB14.3): the records add() has not appended yet. The file is opened for appending, which the PS5SX3 Helper
+	// never takes (fs::remote_writer, Utilities/File.h), so each record was a write() of the title's own, ~3.3 ms each and far more once
+	// the console slows the title's writes down, made under add()'s lock: during the SPU precompilation (Gran Turismo 6: ~57,000 programs
+	// in ~500 s, ~114 a second, on 16 workers) every worker waited for it, and in a game each new block's compile thread did. They are
+	// now collected here and appended in one write of up to 512 KiB, at the latest a second after the oldest one (at the next add()),
+	// at the end of the precompilation, and when the cache is replaced or destroyed (a title killed in between loses at most that much:
+	// those blocks compile again at the next start, as for a cache file that is not there).
+	std::vector<u8> m_pending;
+	u64 m_pending_since = 0; // steady clock, ms
+
+	void flush_pending_locked();
+#endif
+
 public:
 	spu_cache() = default;
 
@@ -23,7 +37,14 @@ public:
 
 	spu_cache(spu_cache&&) noexcept = default;
 
+#ifdef RPCS3_PLATFORM_PS5
+	spu_cache& operator=(spu_cache&&) noexcept; // appends what this one still holds first
+
+	// Appends what add() collected (the end of the precompilation).
+	void flush();
+#else
 	spu_cache& operator=(spu_cache&&) noexcept = default;
+#endif
 
 	~spu_cache();
 
@@ -91,6 +112,12 @@ public:
 	atomic_t<u8> cached = false;
 	atomic_t<u8> logged = false;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m35): the program's entry chunk, which its main function jumps to once the code is verified. A return into the
+	// program can go straight here (SPULLVMRecompiler.cpp, "fast returns").
+	atomic_t<spu_function_t> entry_chunk = nullptr;
+#endif
+
 	spu_item(spu_program&& data)
 		: data(std::move(data))
 	{
@@ -150,6 +177,17 @@ public:
 
 	// Generate a patchable trampoline to spu_recompiler_base::branch
 	spu_function_t make_branch_patchpoint(u16 data = 0) const;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m35): the item of the program find() would return
+	const spu_item* find_item(const u32* ls, u32 addr) const;
+
+	// RPCS3-PS5 (m35): a patchable trampoline for the return of one call site, to spu_recompiler_base::branch_ret
+	spu_function_t make_return_patchpoint() const;
+
+	// Trampoline to spu_recompiler_base::branch_ret
+	static const spu_function_t tr_branch_ret;
+#endif
 
 	// All dispatchers (array allocated in jit memory)
 	static std::array<atomic_t<spu_function_t>, (1 << 20)>* const g_dispatcher;
@@ -874,6 +912,11 @@ public:
 
 	// Target for the unresolved patch point (second arg is unused)
 	static void branch(spu_thread&, void*, u8* rip);
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m35): target for an unresolved return patch point (second arg is unused)
+	static void branch_ret(spu_thread&, void*, u8* rip);
+#endif
 
 	// Legacy interpreter loop
 	static void old_interpreter(spu_thread&, void* ls, u8*);

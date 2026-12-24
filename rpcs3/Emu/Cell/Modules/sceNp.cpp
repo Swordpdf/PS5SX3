@@ -27,8 +27,14 @@
 #include "Emu/system_config.h"
 
 #include "Emu/RSX/Overlays/overlay_manager.h"
+#include "Emu/RSX/Overlays/overlay_message.h"
+#include "Emu/localized_string.h"
 #include "Emu/RSX/Overlays/Network/overlay_recvmessage_dialog.h"
 #include "Emu/RSX/Overlays/Network/overlay_sendmessage_dialog.h"
+
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/input/ps5_input_guard.h" // PS5SX3 TB18.1: a DRM check ends the game's input guard
+#endif
 
 LOG_CHANNEL(sceNp);
 
@@ -570,7 +576,7 @@ void fmt_class_string<SceNpError>::format(std::string& out, u64 arg)
 
 void message_data::print() const
 {
-	sceNp.notice("commId: %s, msgId: %d, mainType: %d, subType: %d, subject: %s, body: %s, data_size: %d", static_cast<const char *>(commId.data), msgId, mainType, subType, subject, body, data.size());
+	sceNp.notice("commId: %s, msgId: %d, mainType: %d, subType: %d, subject: %s, body: %s, data_size: %d", static_cast<const char *>(commId.data), msgId, mainType, subType, np::log_text(subject), np::log_text(body), data.size());
 }
 
 extern void lv2_sleep(u64 timeout, ppu_thread* ppu = nullptr);
@@ -738,6 +744,11 @@ error_code sceNpDrmIsAvailable(ppu_thread& ppu, vm::cptr<u8> k_licensee_addr, vm
 {
 	sceNp.warning("sceNpDrmIsAvailable(k_licensee=*0x%x, drm_path=*0x%x)", k_licensee_addr, drm_path);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB18.1 (AI-assisted): the game's DRM check (Tales of Xillia's DLC check, after its logos) ends its input guard (ps5/input/ps5_input_guard.h)
+	ps5::input::input_guard_drm_check("sceNpDrmIsAvailable");
+#endif
+
 	if (!drm_path)
 	{
 		return SCE_NP_DRM_ERROR_INVALID_PARAM;
@@ -754,6 +765,11 @@ error_code sceNpDrmIsAvailable(ppu_thread& ppu, vm::cptr<u8> k_licensee_addr, vm
 error_code sceNpDrmIsAvailable2(ppu_thread& ppu, vm::cptr<u8> k_licensee_addr, vm::cptr<char> drm_path)
 {
 	sceNp.warning("sceNpDrmIsAvailable2(k_licensee=*0x%x, drm_path=*0x%x)", k_licensee_addr, drm_path);
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB18.1 (AI-assisted): as in sceNpDrmIsAvailable
+	ps5::input::input_guard_drm_check("sceNpDrmIsAvailable2");
+#endif
 
 	if (!drm_path)
 	{
@@ -1220,6 +1236,48 @@ error_code sceNpBasicLimited_0xEB42E2E6(vm::cptr<SceNpId> to, vm::cptr<void> dat
 	return _sceNpBasicSendMessage(to, data, size, true);
 }
 
+// PS5SX3: an "add friend" message (sceNpBasicAddFriend, or sceNpBasicSendMessageGui with SCE_NP_BASIC_MESSAGE_MAIN_TYPE_ADD_FRIEND)
+// sends an RPCN friend request to the contact, the way the PS3 sends a PSN one after its confirmation dialog. Before this the
+// call went to the send-message dialog: it failed at its "!msg->size" check (an add-friend message has no attachment, so
+// every sceNpBasicAddFriend returned SCE_NP_BASIC_ERROR_INVALID_ARGUMENT: PlayStation Home's "Add friend"), and that dialog
+// only lists the friends one already has. The game asked because its player chose "Add friend", so no second dialog: the
+// overlay says the request went out. The result reaches the game as SCE_NP_BASIC_EVENT_ADD_FRIEND_RESULT (0 or -1).
+static error_code np_basic_send_friend_request(ppu_thread& ppu, np::np_handler& nph, const SceNpId& contact)
+{
+	const std::string username = np::npid_to_string(contact);
+
+	if (g_cfg.net.psn_status != np_psn_status::psn_rpcn)
+	{
+		sceNp.warning("sceNpBasicAddFriend: no RPCN (PSN status not RPCN): no friend request for \"%s\"", username);
+		nph.send_basic_event(SCE_NP_BASIC_EVENT_ADD_FRIEND_RESULT, -1, 0);
+		return CELL_OK;
+	}
+
+	ppu.state += cpu_flag::wait;
+
+	s32 callback_result = -1;
+	// The instance np_handler already holds (online here), as the home menu's friends list takes it
+	const auto error = rpcn::rpcn_client::get_instance(0)->add_friend(username);
+
+	if (!error)
+	{
+		sceNp.error("sceNpBasicAddFriend: the friend request for \"%s\" did not reach RPCN (connection lost)", username);
+	}
+	else if (*error == rpcn::ErrorType::NoError || *error == rpcn::ErrorType::AlreadyFriend)
+	{
+		sceNp.success("sceNpBasicAddFriend: RPCN friend request sent to \"%s\"%s", username, *error == rpcn::ErrorType::AlreadyFriend ? " (already a friend)" : "");
+		rsx::overlays::queue_message(fmt::format("%s: %s", get_localized_string(localized_string_id::HOME_MENU_FRIENDS_REQUEST_SENT), username));
+		callback_result = 0;
+	}
+	else
+	{
+		sceNp.error("sceNpBasicAddFriend: RPCN refused the friend request for \"%s\": %s", username, *error);
+	}
+
+	nph.send_basic_event(SCE_NP_BASIC_EVENT_ADD_FRIEND_RESULT, callback_result, 0);
+	return CELL_OK;
+}
+
 error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageDetails> msg, sys_memory_container_t containerId)
 {
 	sceNp.warning("sceNpBasicSendMessageGui(msg=*0x%x, containerId=%d)", msg, containerId);
@@ -1229,10 +1287,15 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 		sceNp.notice("sceNpBasicSendMessageGui: msgId: %d, mainType: %d, subType: %d, msgFeatures: %d, count: %d, npids: *0x%x", msg->msgId, msg->mainType, msg->subType, msg->msgFeatures, msg->count, msg->npids);
 		for (u32 i = 0; i < msg->count && msg->npids; i++)
 		{
-			sceNp.trace("sceNpBasicSendMessageGui: NpId[%d] = %s", i, np::npid_to_string(msg->npids[i]));
+			sceNp.trace("sceNpBasicSendMessageGui: NpId[%d] = %s", i, np::log_npid(msg->npids[i]));
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5: no message text in the log (np_helpers.h log_text).
+		sceNp.notice("sceNpBasicSendMessageGui: subject: *0x%x, body: *0x%x", msg->subject, msg->body);
+#else
 		sceNp.notice("sceNpBasicSendMessageGui: subject: %s", msg->subject);
 		sceNp.notice("sceNpBasicSendMessageGui: body: %s", msg->body);
+#endif
 	}
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
@@ -1302,7 +1365,11 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 	if (!msg->data && msg->mainType != SCE_NP_BASIC_MESSAGE_MAIN_TYPE_ADD_FRIEND)
 		return SCE_NP_BASIC_ERROR_INVALID_ARGUMENT;
 
-	if (!msg->size)
+	// PS5SX3: an add-friend message carries no attachment (sceNpBasicAddFriend sets size 0)
+	if (!msg->size && msg->mainType != SCE_NP_BASIC_MESSAGE_MAIN_TYPE_ADD_FRIEND)
+		return SCE_NP_BASIC_ERROR_INVALID_ARGUMENT;
+
+	if (msg->mainType == SCE_NP_BASIC_MESSAGE_MAIN_TYPE_ADD_FRIEND && !msg->npids)
 		return SCE_NP_BASIC_ERROR_INVALID_ARGUMENT;
 
 	if (msg->count > SCE_NP_BASIC_SEND_MESSAGE_MAX_RECIPIENTS)
@@ -1386,6 +1453,11 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 		return not_an_error(SCE_NP_BASIC_ERROR_NOT_CONNECTED);
 	}
 
+	if (msg->mainType == SCE_NP_BASIC_MESSAGE_MAIN_TYPE_ADD_FRIEND)
+	{
+		return np_basic_send_friend_request(ppu, nph, msg->npids[0]);
+	}
+
 	// Prepare message data
 	message_data msg_data = {
 		.commId = nph.get_basic_handler_context(),
@@ -1436,7 +1508,13 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 		Emu.BlockingCallFromMainThread([=, &result, msg_data = std::move(msg_data), npids = std::move(npids)]() mutable
 		{
 			auto send_dlg = g_emu_callbacks.get_sendmessage_dialog();
-			result = send_dlg->Exec(msg_data, npids);
+
+			// RPCS3-PS5: there is no host dialog on PS5 (the callback returns nullptr when the
+			// overlay display manager is missing, e.g. the Null renderer): cancel instead of crashing.
+			if (send_dlg)
+			{
+				result = send_dlg->Exec(msg_data, npids);
+			}
 		});
 
 		input::SetIntercepted(false);
@@ -1474,7 +1552,11 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 
 error_code sceNpBasicSendMessageAttachment(ppu_thread& ppu, vm::cptr<SceNpId> to, vm::cptr<char> subject, vm::cptr<char> body, vm::cptr<void> data, u32 size, sys_memory_container_t containerId)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	sceNp.warning("sceNpBasicSendMessageAttachment(to=*0x%x, subject=*0x%x, body=*0x%x, data=*0x%x, size=%d, containerId=%d)", to, subject, body, data, size, containerId);
+#else
 	sceNp.warning("sceNpBasicSendMessageAttachment(to=*0x%x, subject=%s, body=%s, data=%s, size=%d, containerId=%d)", to, subject, body, data, size, containerId);
+#endif
 
 	vm::var<SceNpBasicMessageDetails> msg;
 	msg->msgId = 0;
@@ -1620,7 +1702,12 @@ error_code recv_message_gui(ppu_thread& ppu, u16 mainType, u32 recvOptions)
 		Emu.BlockingCallFromMainThread([=, &result, &recv_result, &chosen_msg_id]()
 		{
 			auto recv_dlg = g_emu_callbacks.get_recvmessage_dialog();
-			result = recv_dlg->Exec(static_cast<SceNpBasicMessageMainType>(mainType), static_cast<SceNpBasicMessageRecvOptions>(recvOptions), recv_result, chosen_msg_id);
+
+			// RPCS3-PS5: see sendmessage above; no dialog = cancelled.
+			if (recv_dlg)
+			{
+				result = recv_dlg->Exec(static_cast<SceNpBasicMessageMainType>(mainType), static_cast<SceNpBasicMessageRecvOptions>(recvOptions), recv_result, chosen_msg_id);
+			}
 		});
 
 		input::SetIntercepted(false);
@@ -1748,7 +1835,11 @@ error_code sceNpBasicAbortGui()
 
 error_code sceNpBasicAddFriend(ppu_thread& ppu, vm::cptr<SceNpId> contact, vm::cptr<char> body, sys_memory_container_t containerId)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	sceNp.warning("sceNpBasicAddFriend(contact=*0x%x, body=*0x%x, containerId=%d)", contact, body, containerId);
+#else
 	sceNp.warning("sceNpBasicAddFriend(contact=*0x%x, body=%s, containerId=%d)", contact, body, containerId);
+#endif
 
 	vm::var<SceNpBasicMessageDetails> msg;
 	msg->msgId = 0;
@@ -3268,7 +3359,12 @@ error_code sceNpLookupCreateTitleCtx(vm::cptr<SceNpCommunicationId> communicatio
 		return SCE_NP_COMMUNITY_ERROR_INSUFFICIENT_ARGUMENT;
 	}
 
-	return not_an_error(create_lookup_title_context(communicationId));
+	const s32 id = create_lookup_title_context(communicationId);
+
+	if (id > 0)
+		return not_an_error(id);
+
+	return id;
 }
 
 error_code sceNpLookupDestroyTitleCtx(s32 titleCtxId)
@@ -3304,7 +3400,19 @@ error_code sceNpLookupCreateTransactionCtx(s32 titleCtxId)
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return not_an_error(create_lookup_transaction_context(titleCtxId));
+	auto title_ctx = idm::get_unlocked<lookup_title_ctx>(titleCtxId);
+
+	if (!title_ctx)
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
+	}
+
+	const s32 id = create_lookup_transaction_context(title_ctx);
+
+	if (id > 0)
+		return not_an_error(id);
+
+	return id;
 }
 
 error_code sceNpLookupDestroyTransactionCtx(s32 transId)
@@ -3328,7 +3436,7 @@ error_code sceNpLookupDestroyTransactionCtx(s32 transId)
 
 error_code sceNpLookupSetTimeout(s32 ctxId, usecond_t timeout)
 {
-	sceNp.todo("sceNpLookupSetTimeout(ctxId=%d, timeout=%d)", ctxId, timeout);
+	sceNp.warning("sceNpLookupSetTimeout(ctxId=%d, timeout=%d)", ctxId, timeout);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
@@ -3337,9 +3445,22 @@ error_code sceNpLookupSetTimeout(s32 ctxId, usecond_t timeout)
 		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
 	}
 
-	if (timeout < 10000000) // 10 seconds
+	if (timeout < 10'000'000) // 10 seconds
 	{
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
+	}
+
+	if (auto trans = idm::get_unlocked<lookup_transaction_ctx>(ctxId))
+	{
+		trans->timeout = timeout;
+	}
+	else if (auto title_ctx = idm::get_unlocked<lookup_title_ctx>(ctxId))
+	{
+		title_ctx->timeout = timeout;
+	}
+	else
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
 	}
 
 	return CELL_OK;
@@ -3347,7 +3468,7 @@ error_code sceNpLookupSetTimeout(s32 ctxId, usecond_t timeout)
 
 error_code sceNpLookupAbortTransaction(s32 transId)
 {
-	sceNp.todo("sceNpLookupAbortTransaction(transId=%d)", transId);
+	sceNp.warning("sceNpLookupAbortTransaction(transId=%d)", transId);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
@@ -3355,13 +3476,21 @@ error_code sceNpLookupAbortTransaction(s32 transId)
 	{
 		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
 	}
+
+	auto trans = idm::get_unlocked<lookup_transaction_ctx>(transId);
+	if (!trans)
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
+	}
+
+	trans->abort_transaction();
 
 	return CELL_OK;
 }
 
 error_code sceNpLookupWaitAsync(s32 transId, vm::ptr<s32> result)
 {
-	sceNp.todo("sceNpLookupWaitAsync(transId=%d, result=%d)", transId, result);
+	sceNp.warning("sceNpLookupWaitAsync(transId=%d, result=%d)", transId, result);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
@@ -3369,13 +3498,21 @@ error_code sceNpLookupWaitAsync(s32 transId, vm::ptr<s32> result)
 	{
 		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
 	}
+
+	auto trans = idm::get_unlocked<lookup_transaction_ctx>(transId);
+	if (!trans)
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
+	}
+
+	*result = trans->wait_for_completion();
 
 	return CELL_OK;
 }
 
 error_code sceNpLookupPollAsync(s32 transId, vm::ptr<s32> result)
 {
-	sceNp.todo("sceNpLookupPollAsync(transId=%d, result=*0x%x)", transId, result);
+	sceNp.warning("sceNpLookupPollAsync(transId=%d, result=*0x%x)", transId, result);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
@@ -3384,8 +3521,20 @@ error_code sceNpLookupPollAsync(s32 transId, vm::ptr<s32> result)
 		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
 	}
 
-	*result = 0;
+	auto trans = idm::get_unlocked<lookup_transaction_ctx>(transId);
+	if (!trans)
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
+	}
 
+	const auto res = trans->get_transaction_status();
+
+	if (!res)
+	{
+		return not_an_error(1);
+	}
+
+	*result = *res;
 	return CELL_OK;
 }
 
@@ -3668,9 +3817,12 @@ error_code sceNpLookupTitleStorageAsync()
 	return CELL_OK;
 }
 
-error_code sceNpLookupTitleSmallStorage(s32 transId, vm::ptr<void> data, u32 maxSize, vm::ptr<u32> contentLength, vm::ptr<void> option)
+error_code scenp_lookup_title_small_storage(s32 transId, vm::ptr<void> data, u32 maxSize, vm::ptr<u32> contentLength, vm::ptr<void> option, bool async)
 {
-	sceNp.todo("sceNpLookupTitleSmallStorage(transId=%d, data=*0x%x, maxSize=%d, contentLength=*0x%x, option=*0x%x)", transId, data, maxSize, contentLength, option);
+	if (maxSize > 0x10000)
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
+	}
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
@@ -3679,7 +3831,7 @@ error_code sceNpLookupTitleSmallStorage(s32 transId, vm::ptr<void> data, u32 max
 		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
 	}
 
-	if (!data)
+	if (!data || !contentLength)
 	{
 		return SCE_NP_COMMUNITY_ERROR_INSUFFICIENT_ARGUMENT;
 	}
@@ -3689,55 +3841,33 @@ error_code sceNpLookupTitleSmallStorage(s32 transId, vm::ptr<void> data, u32 max
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
 	}
 
-	//if (something > maxSize)
-	//{
-	//	return SCE_NP_COMMUNITY_ERROR_BODY_TOO_LARGE;
-	//}
-
 	if (nph.get_psn_status() != SCE_NP_MANAGER_STATUS_ONLINE)
 	{
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
+
+	auto trans_ctx = idm::get_unlocked<lookup_transaction_ctx>(transId);
+
+	if (!trans_ctx)
+	{
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
+	}
+
+	nph.lookup_get_tss(trans_ctx, data, maxSize, contentLength, async);
 
 	return CELL_OK;
 }
 
+error_code sceNpLookupTitleSmallStorage(s32 transId, vm::ptr<void> data, u32 maxSize, vm::ptr<u32> contentLength, vm::ptr<void> option)
+{
+	sceNp.warning("sceNpLookupTitleSmallStorage(transId=%d, data=*0x%x, maxSize=%d, contentLength=*0x%x, option=*0x%x)", transId, data, maxSize, contentLength, option);
+	return scenp_lookup_title_small_storage(transId, data, maxSize, contentLength, option, false);
+}
+
 error_code sceNpLookupTitleSmallStorageAsync(s32 transId, vm::ptr<void> data, u32 maxSize, vm::ptr<u32> contentLength, s32 prio, vm::ptr<void> option)
 {
-	sceNp.todo("sceNpLookupTitleSmallStorageAsync(transId=%d, data=*0x%x, maxSize=%d, contentLength=*0x%x, prio=%d, option=*0x%x)", transId, data, maxSize, contentLength, prio, option);
-
-	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
-
-	if (!nph.is_NP_Lookup_init)
-	{
-		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
-	}
-
-	if (!data)
-	{
-		return SCE_NP_COMMUNITY_ERROR_INSUFFICIENT_ARGUMENT;
-	}
-
-	if (option) // option check at least until fw 4.71
-	{
-		return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
-	}
-
-	//if (something > maxSize)
-	//{
-	//	return SCE_NP_COMMUNITY_ERROR_BODY_TOO_LARGE;
-	//}
-
-	if (nph.get_psn_status() != SCE_NP_MANAGER_STATUS_ONLINE)
-	{
-		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
-	}
-
-	// TSS are game specific data we don't have access to, set buf to 0, return size 0
-	std::memset(data.get_ptr(), 0, maxSize);
-	*contentLength = 0;
-
-	return CELL_OK;
+	sceNp.warning("sceNpLookupTitleSmallStorageAsync(transId=%d, data=*0x%x, maxSize=%d, contentLength=*0x%x, prio=%d, option=*0x%x)", transId, data, maxSize, contentLength, prio, option);
+	return scenp_lookup_title_small_storage(transId, data, maxSize, contentLength, option, true);
 }
 
 error_code sceNpManagerRegisterCallback(vm::ptr<SceNpManagerCallback> callback, vm::ptr<void> arg)
@@ -4965,7 +5095,7 @@ error_code sceNpMatchingQuickMatchGUI(u32 ctx_id, vm::cptr<SceNpCommunicationId>
 error_code sceNpMatchingSendInvitationGUI(u32 ctx_id, vm::cptr<SceNpRoomId> room_id, vm::cptr<SceNpCommunicationId> communicationId, vm::cptr<SceNpId> dsts, s32 num, s32 slot_type,
     vm::cptr<char> subject, vm::cptr<char> body, sys_memory_container_t container, vm::ptr<SceNpMatchingGUIHandler> handler, vm::ptr<void> arg)
 {
-	sceNp.todo("sceNpMatchingSendInvitationGUI(ctx_id=%d, room_id=*0x%x, communicationId=*0x%x, dsts=*0x%x, num=%d, slot_type=%d, subject=%s, body=%s, container=%d, handler=*0x%x, arg=*0x%x)", ctx_id,
+	sceNp.todo("sceNpMatchingSendInvitationGUI(ctx_id=%d, room_id=*0x%x, communicationId=*0x%x, dsts=*0x%x, num=%d, slot_type=%d, subject=*0x%x, body=*0x%x, container=%d, handler=*0x%x, arg=*0x%x)", ctx_id,
 	    room_id, communicationId, dsts, num, slot_type, subject, body, container, handler, arg);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
@@ -7147,7 +7277,7 @@ error_code sceNpUtilCanonicalizeNpIdForPsp(vm::ptr<SceNpId> npId)
 
 error_code sceNpUtilCmpNpId(vm::ptr<SceNpId> id1, vm::ptr<SceNpId> id2)
 {
-	sceNp.trace("sceNpUtilCmpNpId(id1=*0x%x(%s), id2=*0x%x(%s))", id1, id1 ? np::npid_to_string(*id1) : std::string(), id2, id2 ? np::npid_to_string(*id2) : std::string());
+	sceNp.trace("sceNpUtilCmpNpId(id1=*0x%x(%s), id2=*0x%x(%s))", id1, id1 ? np::log_npid(*id1) : std::string(), id2, id2 ? np::log_npid(*id2) : std::string());
 
 	if (!id1 || !id2)
 	{

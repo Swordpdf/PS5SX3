@@ -14,10 +14,281 @@
 #include "Emu/System.h"
 #include "Emu/Cell/lv2/sys_process.h"
 
+#include <atomic>
+#include <bit>
+#include <charconv>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <shared_mutex>
+#include <unordered_map>
 
 LOG_CHANNEL(sys_fs);
+
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_case_fallback.h"
+#include "ps5/filesystem/ps5_plain_sdata.h"
+#include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_fdlimit.h"
+#include "ps5/filesystem/ps5_pooled_file.h"
+#include "ps5/platform/ps5_gowa_debug.h"
+
+// The PS5's setting for collecting a game's small writes to a file (ps5_platform.cpp): the buffer's size in bytes, 0 = off.
+extern u64 ps5_write_buffer_bytes();
+
+// m78: ps5.yml "SDATA Plain Opens" (ps5_platform.cpp), default true.
+extern bool ps5_plain_sdata();
+
+namespace
+{
+	// m78: a converted HDD copy of a disc game can keep its own data files as SDATA ("NPD", flag 0x01000000) while the game's code opens
+	// them as plain files, the way it opens the disc's. Uncharted 2's "[GO]" packages (EP9000-NPEA00509: the PSN copy's data, every
+	// psarc archive, film and texture, with the disc's 1.09 EBOOT) made FIOS refuse every archive ("failed header check"): the fonts did
+	// not load and the game crashed a second later. A PS3 would hand out the same wrapper; SDATA takes no licence (its key comes from the
+	// file's own header), so for a read-only plain open of a file in the running game's own folder the PS5 build reads the file
+	// decrypted. The SDATA opens (cellFsSdataOpen, type sdata) are not affected, and cellFsSdataOpenByFd on such a descriptor decrypts
+	// the file itself (0x80000009).
+
+	// The file decrypted when it is SDATA (true), or left as it was.
+	bool ps5_wrap_sdata(fs::file& file)
+	{
+		u8 header[0x90]{};
+
+		if (file.read_at(0, header, sizeof(header)) != sizeof(header) || std::memcmp(header, "NPD\0", 4) != 0 ||
+			!(read_from_ptr<be_t<u32>>(header, 0x80) & SDAT_FLAG))
+		{
+			return false; // not NPDRM, or EDATA, which needs a licence the game asks for itself
+		}
+
+		auto sdata = std::make_unique<EDATADecrypter>(std::move(file));
+
+		if (!sdata->ReadHeader(false))
+		{
+			file = std::move(sdata->m_edata_file);
+			return false;
+		}
+
+		file.reset(std::move(sdata));
+		return true;
+	}
+
+	// Whether a plain open of `vpath` (host path `local_path`) reads it decrypted when it is SDATA: the setting is on and the path is the
+	// running game's, its /app_home, or (TB18.7) a file of a disc game kept on the HDD, a "[GO]" copy (ps5/filesystem/ps5_plain_sdata.h).
+	bool ps5_plain_sdata_scope(std::string_view vpath, std::string_view local_path)
+	{
+		return ps5_plain_sdata() && ps5::sdata::plain_scope(vpath, local_path, Emu.GetDir(), [] { return rpcs3::utils::get_hdd0_game_dir(); });
+	}
+
+	void ps5_read_plain_sdata(std::string_view vpath, const std::string& local_path, fs::file& file)
+	{
+		if (!ps5_plain_sdata_scope(vpath, local_path) || !ps5_wrap_sdata(file))
+		{
+			return;
+		}
+
+		static atomic_t<u32> s_count = 0;
+
+		if (const u32 n = ++s_count; n <= 3 || std::has_single_bit(n))
+		{
+			sys_fs.warning("PS5: '%s' is an SDATA file the game opened as a plain file: read decrypted (%u so far)", vpath, n);
+		}
+	}
+
+	// PS5SX3 TB18.2: a file whose name marks it as NPDRM data (".sdat" or ".edat", any case). The game that names its files so opens them
+	// as SDATA itself (cellFsSdataOpen) and takes the size sys_fs_stat gives for the file's own size, as the PS3 gives it.
+	bool ps5_named_npdrm(std::string_view vpath)
+	{
+		return ps5::sdata::named_npdrm(vpath);
+	}
+
+	// PS5SX3 TB17.1: the size sys_fs_stat gives for a file that a plain open reads decrypted (ps5_read_plain_sdata): the decrypted size,
+	// the one that open's fstat and reads give, or 0 for a file read as it is. Mortal Kombat Komplete Edition from a "[GO]" copy
+	// (NPEB01508 as the disc, the BLES01508 update; TB17, one console, 2 of 2) copies its SDATA COALESCED.INI / .ENG from /dev_bdvd into
+	// USRDIR/MK9/, stats the copy (the SDATA size, 0x28c30), opens it (read decrypted: 0x289b5 bytes, the plain disc file's size) and
+	// reads the stat's size: after the short read it asked for 0xabd00000 bytes of memory, did not get them and wrote to 0x3. A disc
+	// copy's COALESCED.INI is the plain 0x289b5 bytes, which the game stats, opens and reads the same way (another console, TB17).
+	// TB18.7: the size the game read came from its stat of /dev_bdvd/PS3_GAME/USRDIR/CONFIG/COALESCED.INI (the [GO] copy's own SDATA file,
+	// out of scope while the update folder is booted), not of the copy, which it does not stat after copying: TB18.5 crashed the same way.
+	// A disc game kept on the HDD is in scope now (ps5_plain_sdata_scope), so the disc file reads and stats as the plain file a disc has.
+	// Answers are kept per host path while the file's size and time stay the same (otherwise a stat costs an open and a header read).
+	u64 ps5_plain_sdata_size(std::string_view vpath, const std::string& local_path, const fs::stat_t& info)
+	{
+		if (info.is_directory || info.size < 0x100 || !ps5_plain_sdata_scope(vpath, local_path))
+		{
+			return 0;
+		}
+
+		// TB18.2: never for a .sdat/.edat file (ps5_named_npdrm), which keeps the size of the file itself, as before TB17.1. PlayStation
+		// Home (NPIA00005) keeps what it downloads as USRDIR/CACHE_*/SCENES|OBJECTDEFS/<n>_DAT.sdat and stats a cached file against the
+		// size it downloaded before it uses it: given the decrypted (smaller) size it took the complete file for a cut-short download,
+		// fetched the "missing" bytes again and wrote them after the file's end (open O_CREAT|O_RDWR, +raw-decrypted bytes), which broke
+		// the cached space. A space then loaded the first time (a fresh download) and not when it was opened again (the cache): TB17.2 to
+		// TB18.1 on two consoles (both revival clients), 12 such appends in one TB18.1 session; never in TB16.x, which has no such stat.
+		if (ps5_named_npdrm(vpath))
+		{
+			static atomic_t<u32> s_named = 0;
+
+			if (const u32 n = ++s_named; n <= 3 || std::has_single_bit(n))
+			{
+				sys_fs.notice("PS5: stat of '%s' gives the file's own size: the game opens its .sdat/.edat files as SDATA (%u so far)", vpath, n);
+			}
+
+			return 0;
+		}
+
+		struct entry
+		{
+			u64 raw_size;
+			s64 mtime;
+			u64 plain_size;
+		};
+
+		static std::shared_mutex s_mutex;
+		static std::unordered_map<std::string, entry> s_sizes;
+
+		{
+			std::lock_guard lock(s_mutex);
+
+			if (const auto found = s_sizes.find(local_path); found != s_sizes.end() && found->second.raw_size == info.size && found->second.mtime == info.mtime)
+			{
+				return found->second.plain_size;
+			}
+		}
+
+		u64 plain_size = 0;
+
+		if (fs::file file(local_path); file && ps5_wrap_sdata(file))
+		{
+			plain_size = file.size();
+		}
+
+		std::lock_guard lock(s_mutex);
+
+		if (s_sizes.size() >= 4096)
+		{
+			s_sizes.clear();
+		}
+
+		s_sizes.insert_or_assign(local_path, entry{info.size, info.mtime, plain_size});
+		return plain_size;
+	}
+
+	// PS5SX3 TB15: after a miss (ENOENT) on a game's read path, the host path of the file whose name differs only in case, or empty
+	// (ps5/filesystem/ps5_case_fallback.h). Never for a file being created. Each file is logged once.
+	std::string ps5_case_fallback(std::string_view vpath, const std::string& local_path)
+	{
+		const std::vector<std::string_view> roots = ps5::casefs::game_roots(vpath);
+
+		if (roots.empty() || local_path.empty())
+		{
+			return {};
+		}
+
+		static ps5::casefs::resolver s_resolver({
+			.exists = [](const std::string& path)
+			{
+				fs::stat_t info{};
+				return fs::get_stat(path, info);
+			},
+			.list = [](const std::string& path, std::vector<std::string>& names)
+			{
+				fs::dir dir(path);
+
+				if (!dir)
+				{
+					return false;
+				}
+
+				for (const auto& entry : dir)
+				{
+					if (entry.name != "." && entry.name != "..")
+					{
+						names.push_back(entry.name);
+					}
+				}
+
+				return true;
+			}});
+
+		for (const std::string_view root : roots)
+		{
+			std::string floor = vfs::get(root);
+
+			if (floor.empty())
+			{
+				continue;
+			}
+
+			if (floor.back() != '/')
+			{
+				floor += '/';
+			}
+
+			if (!local_path.starts_with(floor))
+			{
+				continue;
+			}
+
+			const ps5::casefs::resolved r = s_resolver.resolve(floor, local_path);
+
+			if (r.what == ps5::casefs::outcome::found)
+			{
+				if (s_resolver.first_time(std::string(vpath)))
+				{
+					sys_fs.warning("PS5: case fallback: '%s' -> '%s'", vpath, r.path);
+					ps5::log::info("VFS", "case fallback: %s → %s", std::string(vpath).c_str(), r.path.c_str());
+				}
+
+				return r.path;
+			}
+
+			if (r.what == ps5::casefs::outcome::ambiguous && s_resolver.first_time("?" + std::string(vpath)))
+			{
+				sys_fs.warning("PS5: case fallback: '%s' matches more than one name at '%s': left as not found", vpath, r.path);
+				ps5::log::warning("VFS", "case fallback: %s matches more than one name at %s: left as not found", std::string(vpath).c_str(), r.path.c_str());
+			}
+
+			return {};
+		}
+
+		return {};
+	}
+}
+
+// m78: boot.txt "sdata-check <file>" (ps5_main.cpp): what a plain open of that file reads in a game's folder.
+std::string ps5_sdata_check(const std::string& local_path)
+{
+	fs::file file(local_path);
+
+	if (!file)
+	{
+		return fmt::format("%s cannot be opened (%s)", local_path, fs::g_tls_error);
+	}
+
+	const u64 raw_size = file.size();
+	const bool wrapped = ps5_wrap_sdata(file);
+	u8 first[16]{};
+	const u64 got = file.read_at(0, first, sizeof(first));
+	std::string text;
+
+	for (u64 i = 0; i < got; i++)
+	{
+		text += (first[i] >= 0x20 && first[i] < 0x7f) ? static_cast<char>(first[i]) : '.';
+	}
+
+	// Every block, so that a block that does not decrypt (its hash) shows as a short read.
+	u64 total = 0;
+	std::vector<u8> buf(1 << 20);
+
+	for (u64 n; (n = file.read_at(total, buf.data(), buf.size())) != 0;)
+	{
+		total += n;
+	}
+
+	return fmt::format("%s: %u bytes; %s; reads %u bytes, %u in all, starting \"%s\"", local_path, raw_size,
+		wrapped ? "SDATA, read decrypted" : "not SDATA, read as it is", file.size(), total, text);
+}
+#endif
 
 lv2_fs_mount_point g_mp_sys_dev_usb{"/dev_usb", "CELL_FS_FAT", "CELL_FS_IOS:USB_MASS_STORAGE", 512, 0x100, 4096, lv2_mp_flag::no_uid_gid};
 lv2_fs_mount_point g_mp_sys_dev_dvd{"/dev_ps2disc", "CELL_FS_ISO9660", "CELL_FS_IOS:PATA1_BDVD_DRIVE", 2048, 0x100, 32768, lv2_mp_flag::read_only + lv2_mp_flag::no_uid_gid, &g_mp_sys_dev_usb};
@@ -32,6 +303,315 @@ lv2_fs_mount_point g_mp_sys_app_home{"/app_home", "CELL_FS_DUMMYFS", "CELL_FS_DU
 lv2_fs_mount_point g_mp_sys_dev_root{"/", "CELL_FS_ADMINFS", "CELL_FS_ADMINFS:", 512, 0x100, 512, lv2_mp_flag::read_only + lv2_mp_flag::strict_get_block_size + lv2_mp_flag::no_uid_gid, &g_mp_sys_app_home};
 lv2_fs_mount_point g_mp_sys_no_device{};
 lv2_fs_mount_info  g_mi_sys_not_found{}; // wrapper for &g_mp_sys_no_device
+
+namespace
+{
+	// cellFsChmod (sys_fs_chmod) taking the owner's read permission (CELL_FS_S_IRUSR) from a file on /dev_hdd0: the game's opens that
+	// would read the file are then refused (CELL_EACCES) until a later chmod gives the permission back, and the mode stays with the file
+	// across runs. Games mark a file they are still writing so. Juiced 2: Hot Import Nights (BLES00143, BLUS30084) creates each file of
+	// its HDD cache, chmods it to 0200, copies it from the disc and chmods it to 0600 when the copy is whole, while its loader tries the
+	// HDD's file first and reads the disc's when that open fails. RPCS3 kept no mode: a car the game loaded while its background copy was
+	// being written was read cut short ("Streaming decompression error.", the game's own PPU trap at 0x1ce4c), and a copy cut short by
+	// that crash or a quit stayed on the HDD looking whole, the game stopping the same way whenever it loaded that car again.
+	// Only the files marked are kept (the others' mode stays the one sys_fs_stat makes up), in config/cellfs_modes.txt: a line a change,
+	// "<mode in octal> <host path>" to mark, "- <host path>" to unmark, read when the first game file is opened, so that a file still
+	// marked when the emulator stopped (a crash or a quit during the copy) is refused the next time as well. Only /dev_hdd0 (UFS) keeps a
+	// mode: the console's FAT devices (dev_hdd1, dev_usb, dev_flash) have no permission bits to take.
+	class lv2_fs_marked_modes
+	{
+	public:
+		static lv2_fs_marked_modes& get()
+		{
+			// Never destroyed: a PPU thread may still be in one of its calls when the process exits
+			static lv2_fs_marked_modes& s_modes = *new lv2_fs_marked_modes;
+			return s_modes;
+		}
+
+		// Any file marked: all an open pays when none is (one atomic load)
+		bool any() const
+		{
+			return m_count.load() != 0;
+		}
+
+		// A game's open (sys_fs_open, cellFsSdataOpen) that would read a marked file: refused with CELL_EACCES. Not an open that only
+		// writes (the owner kept that permission), nor O_CREAT|O_EXCL (CELL_EEXIST comes first), nor O_RDWR|O_TRUNC, which the console
+		// would refuse as well (O_RDWR needs the read permission): nothing cut short can be read through it, and Juiced 2's copy
+		// (O_RDWR|O_CREAT|O_TRUNC, chmod 0200, copy, chmod 0600) then copies a file cut short in an earlier run again, the way it copies
+		// any other, instead of meeting an error it never met here. Not checked in lv2_file::open: a descriptor opened before the chmod
+		// stays usable, as on the console (loading a savestate opens the copy's destination, O_RDWR, again through it), and the
+		// emulator's own opens (modules, overlays, SPU images) are not the game's.
+		bool refuses_open(std::string_view vpath, s32 flags)
+		{
+			const s32 access = flags & CELL_FS_O_ACCMODE;
+
+			if (!any() || access == CELL_FS_O_WRONLY || (access == CELL_FS_O_RDWR && flags & CELL_FS_O_TRUNC) ||
+				(flags & (CELL_FS_O_CREAT | CELL_FS_O_EXCL)) == (CELL_FS_O_CREAT | CELL_FS_O_EXCL))
+			{
+				return false;
+			}
+
+			const std::string local_path = vfs::get(vpath);
+			return find(local_path) && fs::is_file(local_path);
+		}
+
+		// The mode of a file the game took the owner's read permission from (none for the others)
+		std::optional<s32> find(const std::string& local_path)
+		{
+			if (!any())
+			{
+				return std::nullopt;
+			}
+
+			std::shared_lock lock(m_mutex);
+
+			if (const auto found = m_modes.find(local_path); found != m_modes.end())
+			{
+				return found->second;
+			}
+
+			return std::nullopt;
+		}
+
+		// A regular file's mode set by the game (on /dev_hdd0)
+		void chmod(const std::string& local_path, s32 mode)
+		{
+			mode &= 07777;
+
+			const bool readable = !!(mode & CELL_FS_S_IRUSR);
+
+			if (readable && !any())
+			{
+				return;
+			}
+
+			// A change and its journal lines under m_change_mutex (taken before m_mutex): the lines are written in the order the
+			// changes are made, and find() does not wait for the writing
+			std::lock_guard change_lock(m_change_mutex);
+
+			{
+				std::lock_guard lock(m_mutex);
+
+				if (readable)
+				{
+					if (!m_modes.erase(local_path))
+					{
+						return;
+					}
+				}
+				else if (const auto [found, added] = m_modes.try_emplace(local_path, mode); !added)
+				{
+					if (found->second == mode)
+					{
+						return;
+					}
+
+					found->second = mode;
+				}
+
+				m_count = m_modes.size();
+			}
+
+			if (readable)
+			{
+				sys_fs.notice("cellFsChmod: %s readable again (mode %#o)", local_path, mode);
+				write_journal(fmt::format("- %s\n", local_path));
+			}
+			else
+			{
+				sys_fs.notice("cellFsChmod: %s not readable (mode %#o): opening it for reading fails (CELL_EACCES) until its mode is set again", local_path, mode);
+				write_journal(fmt::format("%o %s\n", mode, local_path));
+			}
+		}
+
+		// The file deleted: a file made again there gets the mode it is made with
+		void unlink(const std::string& local_path)
+		{
+			if (!any())
+			{
+				return;
+			}
+
+			std::lock_guard change_lock(m_change_mutex);
+
+			{
+				std::lock_guard lock(m_mutex);
+
+				if (!m_modes.erase(local_path))
+				{
+					return;
+				}
+
+				m_count = m_modes.size();
+			}
+
+			write_journal(fmt::format("- %s\n", local_path));
+		}
+
+		// The file moved: its mode goes with it (and the file it replaced loses its own)
+		void rename(const std::string& from, const std::string& to)
+		{
+			if (!any() || from == to)
+			{
+				return;
+			}
+
+			std::lock_guard change_lock(m_change_mutex);
+
+			std::string lines;
+
+			{
+				std::lock_guard lock(m_mutex);
+
+				if (const auto found = m_modes.find(from); found != m_modes.end())
+				{
+					const s32 mode = found->second;
+					m_modes.erase(found);
+					m_modes.insert_or_assign(to, mode);
+					lines = fmt::format("- %s\n%o %s\n", from, mode, to);
+				}
+				else if (m_modes.erase(to))
+				{
+					lines = fmt::format("- %s\n", to);
+				}
+				else
+				{
+					return;
+				}
+
+				m_count = m_modes.size();
+			}
+
+			write_journal(lines);
+		}
+
+	private:
+		lv2_fs_marked_modes()
+			: m_path(fs::get_config_dir(true) + "cellfs_modes.txt")
+		{
+			fs::file file(m_path);
+
+			if (!file)
+			{
+				return;
+			}
+
+			std::string text(file.size(), '\0');
+			text.resize(file.read(text.data(), text.size()));
+			file.close();
+
+			// Written again with only the files still marked, also when a line is not whole: the last one, written while the emulator
+			// stopped, would have the next one written on its end
+			bool rewrite = !text.empty() && text.back() != '\n';
+			usz lines = 0;
+
+			for (usz pos = 0; pos < text.size();)
+			{
+				usz end = text.find('\n', pos);
+
+				if (end == umax)
+				{
+					end = text.size();
+				}
+
+				const std::string_view line(text.data() + pos, end - pos);
+				pos = end + 1;
+
+				const usz space = line.find(' ');
+
+				if (space == umax || space + 1 >= line.size())
+				{
+					rewrite = true;
+					continue;
+				}
+
+				lines++;
+
+				std::string path(line.substr(space + 1));
+				s32 mode = 0;
+
+				if (const auto [ptr, ec] = std::from_chars(line.data(), line.data() + space, mode, 8);
+					ec != std::errc{} || ptr != line.data() + space || mode & CELL_FS_S_IRUSR)
+				{
+					m_modes.erase(path); // "- <path>"
+				}
+				else
+				{
+					m_modes.insert_or_assign(std::move(path), mode);
+				}
+			}
+
+			// A file deleted outside the emulator since is not marked any more
+			std::erase_if(m_modes, [](const auto& entry) { return !fs::is_file(entry.first); });
+
+			m_count = m_modes.size();
+
+			for (const auto& [path, mode] : m_modes)
+			{
+				sys_fs.warning("cellFsChmod: %s still has mode %#o from an earlier run (the game took the read permission away and had not given it back, as for a copy cut short): opening it for reading fails (CELL_EACCES) until the game sets its mode again", path, mode);
+			}
+
+			if (m_modes.empty())
+			{
+				fs::remove_file(m_path);
+			}
+			else if (rewrite || lines != m_modes.size())
+			{
+				std::string compact;
+
+				for (const auto& [path, mode] : m_modes)
+				{
+					fmt::append(compact, "%o %s\n", mode, path);
+				}
+
+				// Replaced whole or not at all (a temporary file renamed over it): the emulator stopping meanwhile leaves the old one
+				fs::pending_file out(m_path);
+
+				if (!out.file || out.file.write(compact.data(), compact.size()) != compact.size() || !out.commit())
+				{
+					sys_fs.error("cellFsChmod: %s could not be written again (%s)", m_path, fs::g_tls_error);
+				}
+			}
+		}
+
+		// A change's lines at the journal's end (m_change_mutex held)
+		void write_journal(const std::string& lines)
+		{
+			if (m_journal_failed)
+			{
+				return;
+			}
+
+			if (!m_journal && !m_journal.open(m_path, fs::write + fs::append + fs::create))
+			{
+				m_journal_failed = true;
+				sys_fs.error("cellFsChmod: %s could not be opened (%s): the modes set from now on are kept for this run only", m_path, fs::g_tls_error);
+				return;
+			}
+
+			if (m_journal.write(lines.data(), lines.size()) != lines.size())
+			{
+				m_journal_failed = true;
+				sys_fs.error("cellFsChmod: %s could not be written (%s): the modes set from now on are kept for this run only", m_path, fs::g_tls_error);
+			}
+		}
+
+		const std::string m_path;
+		std::shared_mutex m_mutex; // m_modes
+		std::unordered_map<std::string, s32> m_modes;
+		std::atomic<usz> m_count{0};
+		std::mutex m_change_mutex; // a change of m_modes and the writing of its lines (m_journal, m_journal_failed)
+		fs::file m_journal;
+		bool m_journal_failed = false;
+	};
+}
+
+#ifdef RPCS3_PLATFORM_PS5
+void lv2_fs_forget_mode(const std::string& local_path)
+{
+	// The process's first call reads the journal, which leaves out the files that are gone (this one too); later ones write "- <path>"
+	lv2_fs_marked_modes::get().unlink(local_path);
+}
+#endif
 
 template<>
 void fmt_class_string<lv2_file_type>::format(std::string& out, u64 arg)
@@ -719,6 +1299,14 @@ void lv2_file::save(utils::serial& ar)
 		file.sync();
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB15: a descriptor the game opened write-only cannot be read: its contents for the state come from the file opened again,
+	// read-only, by its path (The Walking Dead's '/dev_hdd0/game/BLES01779/ICON0.PNG.temp', flags 0x241, written by the PS5SX3 Helper,
+	// whose descriptor has no file id: "Verification failed ... fs::unix_file::read_at (errno=9)" and the savestate, and the game, ended).
+	const bool write_only = (flags & CELL_FS_O_ACCMODE) == CELL_FS_O_WRONLY;
+	fs::file reopened;
+#endif
+
 	// UNIX allows deletion of files while descriptors are still opened
 	// descriptors shall keep the data in memory in this case
 	const bool in_mem = [&]()
@@ -744,7 +1332,17 @@ void lv2_file::save(utils::serial& ar)
 		fs::file_id test_s = test.get_id();
 		fs::file_id file_s = file.get_id();
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (!test_s.is_coherent_with(file_s))
+		{
+			reopened = std::move(test); // (opened for reading: what a write-only descriptor's contents are read from)
+			return true;
+		}
+
+		return false;
+#else
 		return !test_s.is_coherent_with(file_s);
+#endif
 	}();
 
 	ar(in_mem);
@@ -761,7 +1359,25 @@ void lv2_file::save(utils::serial& ar)
 
 		const usz old_end = ar.pad_from_end(stats.size);
 
+#ifdef RPCS3_PLATFORM_PS5
+		fs::file& source = write_only && reopened ? reopened : file;
+
+		if (write_only && !reopened)
+		{
+			// The file is gone (or another one has its name): what this descriptor wrote can no longer be read by anyone, the game
+			// included (it cannot read a write-only descriptor). Its size is kept, with zeros for the contents.
+			sys_fs.warning("PS5: '%s' is write-only and its file is gone: kept in the state as 0x%x zero bytes", name.data(), stats.size);
+			std::memset(&ar.data[old_end], 0, stats.size);
+		}
+		else if (write_only)
+		{
+			sys_fs.warning("PS5: '%s' is write-only: its contents for the state are read from '%s' opened again for reading", name.data(), real_path);
+		}
+
+		if (usz read_size = write_only && !reopened ? stats.size : source.read_at(0, &ar.data[old_end], stats.size); read_size != stats.size)
+#else
 		if (usz read_size = file.read_at(0, &ar.data[old_end], stats.size); read_size != stats.size)
+#endif
 		{
 			ensure(read_size < stats.size);
 			sys_fs.error("Read less than expected! (new-size=0x%x)", read_size);
@@ -1074,6 +1690,9 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 	std::lock_guard lock(mp->mutex);
 
 	fs::file file(local_path, open_mode);
+#ifdef RPCS3_PLATFORM_PS5
+	const int open_errno = file ? 0 : errno; // PS5SX3 TB15.3: EMFILE below
+#endif
 
 	if (!file && open_mode == fs::read && fs::g_tls_error == fs::error::noent && mp.mp != &g_mp_sys_dev_hdd1)
 	{
@@ -1126,6 +1745,24 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 				return {CELL_ENOTDIR};
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB15.3: out of descriptors (EMFILE, or ENFILE for the whole system): how many the title holds and its limit, once.
+			if (const int e = open_errno; e == EMFILE || e == ENFILE)
+			{
+				static atomic_t<bool> s_said{false};
+
+				if (!s_said.exchange(true))
+				{
+					const std::string census = ps5::fdlimit::census_text();
+					const std::string pool = ps5::fdpool::global().stats_text(); // TB16.3
+					ps5::log::error("FD", "out of file descriptors (errno %d) opening %s: %s; the game files' pool: %s", e, local_path.c_str(), census.c_str(), pool.c_str());
+					sys_fs.error("PS5: out of file descriptors (errno %d): %s; the game files' pool: %s", e, census, pool);
+				}
+
+				errno = e; // for the message below
+			}
+#endif
+
 			fmt::throw_exception("unknown error %s (local=%s)", error, local_path);
 		}
 		}
@@ -1135,6 +1772,24 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 	{
 		return {(mp.read_only || mp.mp->flags & lv2_mp_flag::read_only) ? CELL_EPERM : CELL_EACCES};
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// The console's file system takes tens of milliseconds for a write of 32 KB (GTA IV's installer, m3d): the small writes a game
+	// makes to a plain file are collected and written in pieces of a megabyte. A file that is read, sought, measured or closed, and any
+	// path operation that could see it, writes out what waits first (fs::file::buffer_writes, Utilities/File.cpp). PS5SX3 TB8: a file of
+	// the system cache in memory (ps5/filesystem/ps5_memory_cache.h) keeps fs::file_base's buffer_writes(), which does nothing.
+	if (open_mode & fs::write && type == lv2_file_type::regular && !(flags & (CELL_FS_O_APPEND | CELL_FS_O_MSELF)))
+	{
+		file.buffer_writes(ps5_write_buffer_bytes());
+	}
+
+	// PS5SX3 TB16.3: a host file the game reads only keeps its descriptor while the title's pool lets it (ps5_fd_pool.h): one descriptor a
+	// file the game holds open ran the title out of them near 256 (Spyro: Dawn of the Dragon's 229 music streams, open at once).
+	if (open_mode == fs::read)
+	{
+		ps5::fdpool::make_pooled(file, local_path);
+	}
+#endif
 
 	if (flags & CELL_FS_O_MSELF && !verify_mself(file))
 	{
@@ -1267,6 +1922,29 @@ lv2_file::open_result_t lv2_file::open(std::string_view vpath, s32 flags, s32 /*
 
 	auto [error, file] = open_raw(local_path, flags, has_fs_write_rights(vpath), type, mp, ends_with_delim_dot_or_dotdot(vpath));
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB15: a file whose name on the console differs only in case (not when the game creates one: its name stays the game's).
+	if (error == CELL_ENOENT && ps5::casefs::tried(vpath, flags & CELL_FS_O_CREAT))
+	{
+		if (std::string alt = ps5_case_fallback(vpath, local_path); !alt.empty())
+		{
+			auto [alt_error, alt_file] = open_raw(alt, flags, has_fs_write_rights(vpath), type, mp, ends_with_delim_dot_or_dotdot(vpath));
+
+			if (!alt_error)
+			{
+				error = alt_error;
+				file = std::move(alt_file);
+				local_path = std::move(alt);
+			}
+		}
+	}
+
+	if (!error && file && type == lv2_file_type::regular && (flags & CELL_FS_O_ACCMODE) == CELL_FS_O_RDONLY && !(flags & CELL_FS_O_MSELF))
+	{
+		ps5_read_plain_sdata(vpath, local_path, file);
+	}
+#endif
+
 	return {.error = error, .ppath = std::move(path), .real_path = std::move(local_path), .file = std::move(file), .type = type};
 }
 
@@ -1281,6 +1959,12 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 	if (path_error)
 	{
 		return {path_error, vpath};
+	}
+
+	// cellFsChmod: a file the game took the owner's read permission from (lv2_fs_marked_modes)
+	if (lv2_fs_marked_modes::get().refuses_open(vpath, flags))
+	{
+		return {sys_fs.warning, CELL_EACCES, path};
 	}
 
 	auto [error, ppath, real, file, type] = lv2_file::open(vpath, flags, mode, arg.get_ptr(), size);
@@ -1311,6 +1995,15 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 	{
 		ppu.check_state();
 		*fd = id;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): every file the game opens, with the time.
+		if (ps5::gowa_debug::on()) [[unlikely]]
+		{
+			ps5::gowa_debug::on_fs_open(ppu, vpath, id, flags);
+		}
+#endif
+
 		return CELL_OK;
 	}
 
@@ -1318,9 +2011,25 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 	return {CELL_EMFILE, path};
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5 profiler (rpcs3/ps5/platform/ps5_sampler.cpp): where the time of a read or a write goes. ps5_prof_clock() is 0
+// while the profiler is off; the stages are 2 = waiting for the mount point's mutex, 3 = the host's read or write,
+// 4 = waking up (ppu.check_state()).
+extern u64 ps5_prof_clock();
+extern void ps5_prof_stage(ppu_thread& ppu, u32 stage);
+extern void ps5_prof_fs(u32 op, u64 requested, u64 done, u64 t0, u64 t1, u64 t2, u64 t3);
+#endif
+
 error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, vm::ptr<u64> nread)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t0 = ps5_prof_clock();
+#endif
 	lv2_obj::sleep(ppu);
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t1 = ps5_prof_clock();
+	ps5_prof_stage(ppu, 2);
+#endif
 
 	sys_fs.trace("sys_fs_read(fd=%d, buf=*0x%x, nbytes=0x%llx, nread=*0x%x)", fd, buf, nbytes, nread);
 
@@ -1363,6 +2072,10 @@ error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, v
 	}
 
 	std::unique_lock lock(file->mp->mutex);
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t2 = ps5_prof_clock();
+	ps5_prof_stage(ppu, 3);
+#endif
 
 	if (!file->file)
 	{
@@ -1379,9 +2092,16 @@ error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, v
 	const bool failure = !read_bytes && file->file.pos() < file->file.size();
 
 	file->reads_total += read_bytes;
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t3 = ps5_prof_clock();
+	ps5_prof_stage(ppu, 4);
+#endif
 
 	lock.unlock();
 	ppu.check_state();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_prof_fs(0, nbytes, read_bytes, ps5_t0, ps5_t1, ps5_t2, ps5_t3);
+#endif
 
 	*nread = read_bytes;
 
@@ -1396,7 +2116,14 @@ error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, v
 
 error_code sys_fs_write(ppu_thread& ppu, u32 fd, vm::cptr<void> buf, u64 nbytes, vm::ptr<u64> nwrite)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t0 = ps5_prof_clock();
+#endif
 	lv2_obj::sleep(ppu);
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t1 = ps5_prof_clock();
+	ps5_prof_stage(ppu, 2);
+#endif
 
 	sys_fs.trace("sys_fs_write(fd=%d, buf=*0x%x, nbytes=0x%llx, nwrite=*0x%x)", fd, buf, nbytes, nwrite);
 
@@ -1445,6 +2172,10 @@ error_code sys_fs_write(ppu_thread& ppu, u32 fd, vm::cptr<void> buf, u64 nbytes,
 	}
 
 	std::unique_lock lock(file->mp->mutex);
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t2 = ps5_prof_clock();
+	ps5_prof_stage(ppu, 3);
+#endif
 
 	if (!file->file)
 	{
@@ -1470,9 +2201,16 @@ error_code sys_fs_write(ppu_thread& ppu, u32 fd, vm::cptr<void> buf, u64 nbytes,
 
 	const u64 written = file->op_write(buf, nbytes);
 	file->writes_total += written;
+#ifdef RPCS3_PLATFORM_PS5
+	const u64 ps5_t3 = ps5_prof_clock();
+	ps5_prof_stage(ppu, 4);
+#endif
 
 	lock.unlock();
 	ppu.check_state();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_prof_fs(1, nbytes, written, ps5_t0, ps5_t1, ps5_t2, ps5_t3);
+#endif
 
 	*nwrite = written;
 	return CELL_OK;
@@ -1488,6 +2226,14 @@ error_code sys_fs_close(ppu_thread& ppu, u32 fd)
 	{
 		return {CELL_EBADF, fd};
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): when an opened file is closed again.
+	if (ps5::gowa_debug::on()) [[unlikely]]
+	{
+		ps5::gowa_debug::on_fs_close(fd);
+	}
+#endif
 
 	std::string FD_state_log;
 
@@ -1569,7 +2315,7 @@ error_code sys_fs_opendir(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<u32> fd)
 
 	std::string processed_path;
 	std::vector<std::string> ext;
-	const std::string local_path = vfs::get(vpath, &ext, &processed_path);
+	std::string local_path = vfs::get(vpath, &ext, &processed_path);
 
 	processed_path += "/";
 
@@ -1589,7 +2335,24 @@ error_code sys_fs_opendir(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<u32> fd)
 
 	std::unique_lock lock(mp->mutex);
 
+#ifdef RPCS3_PLATFORM_PS5
+	fs::dir dir(local_path);
+
+	// PS5SX3 TB15: a folder whose name on the console differs only in case.
+	if (!dir && fs::g_tls_error == fs::error::noent && ext.empty())
+	{
+		if (std::string alt = ps5_case_fallback(vpath, local_path); !alt.empty() && dir.open(alt))
+		{
+			local_path = std::move(alt);
+		}
+		else
+		{
+			fs::g_tls_error = fs::error::noent;
+		}
+	}
+#else
 	const fs::dir dir(local_path);
+#endif
 
 	if (!dir)
 	{
@@ -1840,6 +2603,10 @@ error_code sys_fs_stat(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<CellFsStat>
 
 	fs::stat_t info{};
 
+#ifdef RPCS3_PLATFORM_PS5
+	std::string stat_path = local_path; // the host file stat'd (another case of its name when the game's is not there)
+#endif
+
 	if (!fs::get_stat(local_path, info))
 	{
 		switch (auto error = fs::g_tls_error)
@@ -1883,6 +2650,15 @@ error_code sys_fs_stat(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<CellFsStat>
 				break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB15: a file whose name on the console differs only in case.
+			if (std::string alt = ps5_case_fallback(vpath, local_path); !alt.empty() && fs::get_stat(alt, info))
+			{
+				stat_path = std::move(alt);
+				break;
+			}
+#endif
+
 			return {mp == &g_mp_sys_dev_hdd1 ? sys_fs.warning : sys_fs.error, CELL_ENOENT, path};
 		}
 		default:
@@ -1904,9 +2680,24 @@ error_code sys_fs_stat(ppu_thread& ppu, vm::cptr<char> path, vm::ptr<CellFsStat>
 	}
 
 	lock.unlock();
+
+#ifdef RPCS3_PLATFORM_PS5
+	// TB17.1: the size a plain open of an SDATA file reads, as sys_fs_fstat gives it (ps5_plain_sdata_size).
+	if (const u64 plain_size = ps5_plain_sdata_size(vpath, stat_path, info))
+	{
+		info.size = plain_size;
+	}
+#endif
+
 	ppu.check_state();
 
 	s32 mode = info.is_directory ? CELL_FS_S_IFDIR | 0777 : CELL_FS_S_IFREG | 0666;
+
+	if (const auto marked = info.is_directory ? std::optional<s32>{} : lv2_fs_marked_modes::get().find(local_path))
+	{
+		// The mode the game set (cellFsChmod)
+		mode = CELL_FS_S_IFREG | *marked;
+	}
 
 	if (mp.read_only || mp.mp->flags & lv2_mp_flag::read_only)
 	{
@@ -1956,6 +2747,12 @@ error_code sys_fs_fstat(ppu_thread& ppu, u32 fd, vm::ptr<CellFsStat> sb)
 	ppu.check_state();
 
 	s32 mode = info.is_directory ? CELL_FS_S_IFDIR | 0777 : CELL_FS_S_IFREG | 0666;
+
+	if (const auto marked = info.is_directory ? std::optional<s32>{} : lv2_fs_marked_modes::get().find(file->real_path))
+	{
+		// The mode the game set (cellFsChmod)
+		mode = CELL_FS_S_IFREG | *marked;
+	}
 
 	if ((file->mp.read_only || file->mp.mp->flags & lv2_mp_flag::read_only))
 	{
@@ -2120,6 +2917,8 @@ error_code sys_fs_rename(ppu_thread& ppu, vm::cptr<char> from, vm::cptr<char> to
 		}
 	}
 
+	lv2_fs_marked_modes::get().rename(local_from, local_to);
+
 	sys_fs.notice("sys_fs_rename(): %s renamed to %s", from, to);
 	return CELL_OK;
 }
@@ -2249,6 +3048,8 @@ error_code sys_fs_unlink(ppu_thread& ppu, vm::cptr<char> path)
 		}
 		}
 	}
+
+	lv2_fs_marked_modes::get().unlink(local_path);
 
 	sys_fs.notice("sys_fs_unlink(): file %s deleted", path);
 	return CELL_OK;
@@ -2425,7 +3226,20 @@ error_code sys_fs_fcntl(ppu_thread& ppu, u32 fd, u32 op, vm::ptr<void> _arg, u32
 			return {CELL_EBADF, "fd=%u", fd};
 		}
 
-		auto sdata_file = std::make_unique<EDATADecrypter>(lv2_file::make_view(file, arg->offset));
+		fs::file source = lv2_file::make_view(file, arg->offset);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// m78: a plain descriptor of a game's own SDATA file reads it decrypted already (ps5_read_plain_sdata): decrypt the file itself.
+		if (u32 magic = 0; arg->offset == 0 && (source.read_at(0, &magic, 4) != 4 || magic != "NPD\0"_u32))
+		{
+			if (fs::file raw{file->real_path}; raw && raw.read_at(0, &magic, 4) == 4 && magic == "NPD\0"_u32)
+			{
+				source = std::move(raw);
+			}
+		}
+#endif
+
+		auto sdata_file = std::make_unique<EDATADecrypter>(std::move(source));
 
 		if (!sdata_file->ReadHeader())
 		{
@@ -2907,6 +3721,12 @@ error_code sys_fs_fcntl(ppu_thread& ppu, u32 fd, u32 op, vm::ptr<void> _arg, u32
 
 		be_t<u64> sdata_identifier = 0x18000000010;
 
+		// cellFsChmod: see sys_fs_open
+		if (lv2_fs_marked_modes::get().refuses_open(vpath, 0))
+		{
+			return CELL_EACCES;
+		}
+
 		lv2_file::open_result_t result = lv2_file::open(vpath, 0, 0, &sdata_identifier, 8);
 
 		if (result.error)
@@ -3162,6 +3982,13 @@ error_code sys_fs_truncate(ppu_thread& ppu, vm::cptr<char> path, u64 size)
 				return { CELL_ENOTDIR, path };
 			}
 
+			if (error == fs::error::nospace)
+			{
+				// RPCS3-PS5 (PS5SX3 TB16): a full device is an error the game gets, as from a PS3, not the emulator's end (Rock Band 3 died
+				// here on the system cache in memory's 2 GiB; ps5_memory_cache.h).
+				return {CELL_ENOSPC, path};
+			}
+
 			fmt::throw_exception("unknown error %s", error);
 		}
 		}
@@ -3209,6 +4036,11 @@ error_code sys_fs_ftruncate(ppu_thread& ppu, u32 fd, u64 size)
 	{
 		switch (auto error = fs::g_tls_error)
 		{
+		case fs::error::nospace:
+		{
+			// RPCS3-PS5 (PS5SX3 TB16): as in sys_fs_truncate.
+			return CELL_ENOSPC;
+		}
 		case fs::error::ok:
 		default:
 		{
@@ -3227,9 +4059,11 @@ error_code sys_fs_symbolic_link(ppu_thread&, vm::cptr<char> target, vm::cptr<cha
 	return CELL_OK;
 }
 
-error_code sys_fs_chmod(ppu_thread&, vm::cptr<char> path, s32 mode)
+error_code sys_fs_chmod(ppu_thread& ppu, vm::cptr<char> path, s32 mode)
 {
-	sys_fs.todo("sys_fs_chmod(path=%s, mode=%#o)", path, mode);
+	lv2_obj::sleep(ppu);
+
+	sys_fs.warning("sys_fs_chmod(path=%s, mode=%#o)", path, mode);
 
 	const auto [path_error, vpath] = translate_to_str(path);
 
@@ -3255,6 +4089,7 @@ error_code sys_fs_chmod(ppu_thread&, vm::cptr<char> path, s32 mode)
 	std::unique_lock lock(mp->mutex);
 
 	fs::stat_t info{};
+	bool split = false;
 
 	if (!fs::get_stat(local_path, info))
 	{
@@ -3270,6 +4105,7 @@ error_code sys_fs_chmod(ppu_thread&, vm::cptr<char> path, s32 mode)
 
 			if (fs::get_stat(local_path + ".66600", info) && !info.is_directory)
 			{
+				split = true;
 				break;
 			}
 
@@ -3285,6 +4121,15 @@ error_code sys_fs_chmod(ppu_thread&, vm::cptr<char> path, s32 mode)
 			fmt::throw_exception("unknown error %s", error);
 		}
 		}
+	}
+
+	lock.unlock();
+
+	// The mode is kept for a regular file on /dev_hdd0 whose owner may not read it (lv2_fs_marked_modes): the others' stays the one made
+	// up (the mount points without uid/gid, the console's FAT devices among them, have no permission bits to take)
+	if (!info.is_directory && !split && !(mp->flags & lv2_mp_flag::no_uid_gid))
+	{
+		lv2_fs_marked_modes::get().chmod(local_path, mode);
 	}
 
 	return CELL_OK;
@@ -3424,6 +4269,17 @@ error_code sys_fs_utime(ppu_thread& ppu, vm::cptr<char> path, vm::cptr<CellFsUti
 		}
 		default:
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB16.3: game data on a drive the PS5SX3 Helper writes (extended storage, a USB drive) holds files the title may not
+			// set the times of: Mortal Kombat Komplete Edition (BLES01508, TB16.2, dev_hdd0 on /mnt/ext0) stopped on EPERM from
+			// utime(PS3TOC.TXT__time). A file's times matter to no game here: the call is taken as done.
+			if (errno == EPERM || errno == EACCES || error == fs::error::acces)
+			{
+				sys_fs.warning("sys_fs_utime(): %s: the times could not be set (%s): taken as set", path, error);
+				return CELL_OK;
+			}
+#endif
+
 			if (has_non_directory_components(local_path, ends_with_delim_dot_or_dotdot(vpath)))
 			{
 				return { CELL_ENOTDIR, path };

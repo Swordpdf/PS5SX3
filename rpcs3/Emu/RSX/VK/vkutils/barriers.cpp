@@ -1,3 +1,6 @@
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#endif
 #include "barriers.h"
 #include "commands.h"
 #include "image.h"
@@ -16,6 +19,9 @@ namespace vk
 		bool preserve_renderpass,
 		VkFlags flags)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		ps5::frameprof::add(ps5::frameprof::event::image_barrier); // m57
+#endif
 		if (!preserve_renderpass && vk::is_renderpass_open(cmd))
 		{
 			vk::end_renderpass(cmd);

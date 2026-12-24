@@ -14,6 +14,9 @@ bool send_packet_from_p2p_port_ipv4(const std::vector<u8>& data, const sockaddr_
 bool send_packet_from_p2p_port_ipv6(const std::vector<u8>& data, const sockaddr_in6& addr);
 std::vector<signaling_message> get_sign_msgs();
 std::vector<std::vector<u8>> get_rpcn_msgs();
+// PS5SX3: true while g_fxo holds a constructed p2p_context (a game is up). The RPCN thread pings only then: a game's boot
+// fills g_fxo with trap bytes and builds p2p_context later (TB24 crash signature C-RPCN-BOOT-P2P).
+bool rpcn_p2p_context_ready();
 
 constexpr s32 VPORT_0_HEADER_SIZE = sizeof(u16) + sizeof(u8);
 

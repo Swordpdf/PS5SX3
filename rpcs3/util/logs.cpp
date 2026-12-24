@@ -27,6 +27,24 @@ using namespace std::literals::chrono_literals;
 
 #include <zlib.h>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log_repeat.h"
+#include "ps5/threading/ps5_thread.h"
+
+// PS5SX3 TB19: the lines of one call site written at most ps5::logrepeat::per_second times a second (ps5/logging/ps5_log_repeat.h; a Force
+// Unleashed RPCS3.log held 2.34 million sys_fs_fstat warnings of one thread in 85 s, and its gameplay part was cut off by the size cap).
+static constinit ps5::logrepeat::limiter s_log_repeat{};
+
+// PS5SX3 TB16.5: this thread is the Log Writer. A TB16.3 tester's console storage filled up during GTA IV: the Log Writer's own write of
+// RPCS3.log ended in "Verification failed (errno=28)" (fs::file's write_direct), and thread_ctrl::emergency_exit's logs::listener::sync_all()
+// on that same thread then waited for the Log Writer, itself, for ever, with the writer's lock held: every thread that logged into the full
+// ring buffer after that, and every sync_all (the next fatal error: "Launcher scan" in that report), waited too. The shelf froze, and a
+// title started on the still-full storage again showed a black screen. Now the log's writes (flush(), on whichever thread) run under
+// fs::cache_writes (a write the full storage refuses returns short: the log file is closed, upstream's way, and logging goes on without
+// it), and sync() on the Log Writer itself does not wait for it.
+static thread_local bool s_on_log_writer = false;
+#endif
+
 static std::string default_string()
 {
 	if (thread_ctrl::is_main())
@@ -400,6 +418,26 @@ void logs::message::broadcast(const char* fmt, const fmt_type_info* sup, ...) co
 	// Get timestamp
 	const u64 stamp = get_stamp();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB19: a line of a call site over its limit this second is dropped before it is formatted (never a fatal or an error line); the
+	// first one kept in a later second is preceded by one line that says how many were dropped. The key is this message's address (its
+	// channel and level) with the format string's.
+	u64 dropped_before = 0;
+
+	if (static_cast<level>(*this) > level::error)
+	{
+		const uptr key = (reinterpret_cast<uptr>(fmt) * 0x9E3779B97F4A7C15ull) ^ reinterpret_cast<uptr>(this);
+		const ps5::logrepeat::verdict verdict = s_log_repeat.admit(key ? key : 1, stamp / 1'000'000);
+
+		if (!verdict.keep)
+		{
+			return;
+		}
+
+		dropped_before = verdict.dropped_before;
+	}
+#endif
+
 	// Notify start operation
 	g_tls_log_control(fmt, 0);
 
@@ -443,6 +481,18 @@ void logs::message::broadcast(const char* fmt, const fmt_type_info* sup, ...) co
 			get_logger()->messages.emplace_back(stored_message{*this, stamp, std::move(prefix), text});
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	if (dropped_before)
+	{
+		const std::string summary = ::fmt::format("%u more of: %s (rate-limited)", dropped_before, fmt);
+
+		for (listener* l = lis; l; l = l->m_next)
+		{
+			l->log(stamp, *this, prefix, summary);
+		}
+	}
+#endif
 
 	// Send message to all listeners
 	while (lis)
@@ -503,8 +553,19 @@ logs::file_writer::file_writer(const std::string& name, u64 max_size)
 	m_writer = std::thread([this]()
 	{
 		thread_base::set_name("Log Writer");
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::thread::scoped_thread in_thread_list("Log Writer"); // not a thread_base thread: it puts itself in the program's thread list
+		s_on_log_writer = true;
 
+		// PS5SX3: the Log Writer keeps the priority it started with. With "Thread Priorities: Console" (the default from TB6 on) -1 is the
+		// console's lowest priority (767) under a strict-priority scheduler, so a compile storm (16 RSX.W shader workers at 700) took all
+		// its CPU time: every thread that logs then waited for the full ring buffer ("the log has been locked" hangs; the Log Writer
+		// "NO ANSWER" in hang.log in 10 TB3-TB5 reports of the console's way, against 4 of POSIX's way, where it had the highest priority,
+		// although the console's way ran only about a third of TB5's games). On Linux, RPCS3's -1 for a SCHED_OTHER thread changes nothing,
+		// so this is what upstream's Log Writer gets there too.
+#else
 		thread_ctrl::scoped_priority low_prio(-1);
+#endif
 
 		while (true)
 		{
@@ -543,6 +604,10 @@ logs::file_writer::~file_writer()
 	m_out = -1;
 	m_writer.join();
 
+#ifdef RPCS3_PLATFORM_PS5
+	const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3 TB16.5, above)
+#endif
+
 	if (m_fout2)
 	{
 		m_zs.avail_in = 0;
@@ -577,6 +642,10 @@ logs::file_writer::~file_writer()
 bool logs::file_writer::flush(u64 bufv)
 {
 	std::lock_guard lock(m_m);
+#ifdef RPCS3_PLATFORM_PS5
+	// (PS5SX3 TB16.5, above: on the Log Writer, or on a thread that logged into a full buffer and writes it out itself)
+	const fs::cache_writes full_storage_is_not_fatal;
+#endif
 
 	const u64 read_pos = m_out;
 	const u64 out_index = read_pos % s_log_size;
@@ -586,7 +655,20 @@ bool logs::file_writer::flush(u64 bufv)
 	if (end > read_pos)
 	{
 		// Avoid writing too big fragments
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB18: up to 1 MiB a write, not 32 KiB. Once the console holds the title's writes back (~1.3 GiB at full speed, then each
+		// write(2) waits for its next release, ~0.96 s, whatever its size: ps5_pad_flow.h), 32 KiB a write, and a write of the .gz for each
+		// (most of them of nothing: below), wrote RPCS3.log out at 17-31 KiB a second. A game that logs faster fills the 32 MiB buffer, and
+		// then every thread that logs waits for these writes (log() below): game threads waited there in TB16-TB17 hangs (Blood Stone,
+		// Ridge Racer 7: ~1.3 MiB of log a second, a few hundred KiB written), and with TTY.log no longer holding them back
+		// (ps5/platform/ps5_tty_log.h) the games that print from a game thread log their sys_tty lines at full speed (Homefront at 240 TTY
+		// lines a second: ~120 KiB of log a second). The helper takes none of these writes, whatever their size: the file is opened in
+		// main(), before fs::set_remote_writer (Utilities/File.cpp). Only a backlog makes pieces this big (the Log Writer writes out what
+		// there is every 10 ms).
+		const u64 size = std::min<u64>(end - read_pos, 1024 * 1024);
+#else
 		const u64 size = std::min<u64>(end - read_pos, sizeof(m_zout) / 2);
+#endif
 
 		// Write uncompressed
 		if (m_fout && m_fout.write(m_fptr.get() + out_index, size) != size)
@@ -605,7 +687,13 @@ bool logs::file_writer::flush(u64 bufv)
 				m_zs.avail_out = sizeof(m_zout);
 				m_zs.next_out  = m_zout;
 
+#ifdef RPCS3_PLATFORM_PS5
+				// (PS5SX3 TB18: no write(2) of nothing: deflate keeps most pieces' output for a later block, and each write may wait ~0.96 s)
+				if (deflate(&m_zs, Z_NO_FLUSH) == Z_STREAM_ERROR ||
+					(m_zs.avail_out != sizeof(m_zout) && m_fout2.write(m_zout, sizeof(m_zout) - m_zs.avail_out) != sizeof(m_zout) - m_zs.avail_out))
+#else
 				if (deflate(&m_zs, Z_NO_FLUSH) == Z_STREAM_ERROR || m_fout2.write(m_zout, sizeof(m_zout) - m_zs.avail_out) != sizeof(m_zout) - m_zs.avail_out)
+#endif
 				{
 					deflateEnd(&m_zs);
 					m_fout2.close();
@@ -697,6 +785,13 @@ void logs::file_writer::sync()
 		return;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (s_on_log_writer)
+	{
+		return; // (PS5SX3 TB16.5: the Log Writer cannot wait for itself)
+	}
+#endif
+
 	// Wait for the writer thread
 	while ((m_out % s_log_size) * s_log_size != m_buf % (s_log_size * s_log_size))
 	{
@@ -712,6 +807,10 @@ void logs::file_writer::sync()
 	{
 		return;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3 TB16.5, above)
+#endif
 
 	// Ensure written to disk
 	if (m_fout)
@@ -736,6 +835,9 @@ void logs::file_writer::close_prematurely()
 	sync();
 
 	std::lock_guard lock(m_m);
+#ifdef RPCS3_PLATFORM_PS5
+	const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3 TB16.5, above)
+#endif
 
 	if (m_fout2)
 	{

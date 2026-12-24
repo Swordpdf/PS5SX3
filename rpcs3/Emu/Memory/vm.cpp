@@ -19,6 +19,10 @@
 
 #include <thread>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h"
+#endif
+
 LOG_CHANNEL(vm_log, "VM");
 
 void ppu_remove_hle_instructions(u32 addr, u32 size);
@@ -40,7 +44,12 @@ namespace vm
 	}
 
 	// Emulated virtual memory
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5: guest memory at the port's fixed address, clear of the GPU driver's 32-bit window (docs/PS5_JIT.md)
+	u8* const g_base_addr = memory_reserve_4GiB(reinterpret_cast<void*>(ps5::mem::guest_base - 0x1'0000'0000), 0x2'0000'0000, true);
+#else
 	u8* const g_base_addr = memory_reserve_4GiB(reinterpret_cast<void*>(0x2'0000'0000), 0x2'0000'0000, true);
+#endif
 
 	// Unprotected virtual memory mirror
 	u8* const g_sudo_addr = g_base_addr + 0x1'0000'0000;
@@ -48,11 +57,20 @@ namespace vm
 	// Auxiliary virtual memory for executable areas
 	u8* const g_exec_addr = memory_reserve_4GiB(g_sudo_addr, 0x300000000);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5: no hook area. Nothing outside this file uses it, and its 32 GiB copy-on-write object cannot be backed by
+	// direct memory (docs/PS5_JIT.md).
+	u8* const g_hook_addr = nullptr;
+
+	// Stats for debugging
+	u8* const g_stat_addr = memory_reserve_4GiB(g_exec_addr);
+#else
 	// Hooks for memory R/W interception (default: zero offset to some function with only ret instructions)
 	u8* const g_hook_addr = memory_reserve_4GiB(g_exec_addr, 0x800000000);
 
 	// Stats for debugging
 	u8* const g_stat_addr = memory_reserve_4GiB(g_hook_addr);
+#endif
 
 	// For SPU
 	u8* const g_free_addr = g_stat_addr + 0x1'0000'0000;
@@ -837,6 +855,11 @@ namespace vm
 		}
 		else if (!shm)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// m49 "Large Pages": the main memory block stays read-write in the host (block_t), so an allocation changes nothing there, and the
+			// kernel's 2 MiB pages under it stay whole. RPCS3's own tables (g_pages) still say what the game may touch.
+			if (!(ps5::mem::large_pages() && prot == utils::protection::rw))
+#endif
 			utils::memory_protect(g_base_addr + addr, size, prot);
 
 			perf_meter<"PAGE_LCK"_u64> perf;
@@ -1022,12 +1045,25 @@ namespace vm
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// m49 "Large Pages": whether a page of the range was made read-only or no-access (vm::page_protect): the host's protection must then
+		// be read-write again when it is freed, since the next allocation there does not set it (see _page_map).
+		bool was_protected = false;
+#endif
+
 		for (u32 i = addr / 4096; i < addr / 4096 + size / 4096; i++)
 		{
 			if (!(g_pages[i] & page_allocated))
 			{
 				fmt::throw_exception("Concurrent access (addr=0x%x, size=0x%x, current_addr=0x%x)", addr, size, i * 4096);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if ((g_pages[i] & (page_readable | page_writable)) != (page_readable | page_writable))
+			{
+				was_protected = true;
+			}
+#endif
 
 			g_pages[i].release(0);
 		}
@@ -1057,13 +1093,25 @@ namespace vm
 		}
 		else if (!shm)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// m49 "Large Pages": freed memory stays read-write in the host (see _page_map); it is cleared as before.
+			if (ps5::mem::large_pages())
+			{
+				if (was_protected)
+				{
+					utils::memory_protect(g_base_addr + addr, size, utils::protection::rw);
+				}
+			}
+			else
+#endif
 			utils::memory_protect(g_base_addr + addr, size, utils::protection::no);
 			std::memset(g_sudo_addr + addr, 0, size);
 		}
 		else
 		{
 			shm->unmap_critical(g_base_addr + addr);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(RPCS3_PLATFORM_PS5)
+			// PS5: a view left behind would keep the object's direct memory mapped after the object is freed
 			shm->unmap_critical(g_sudo_addr + addr);
 #endif
 		}
@@ -1351,7 +1399,14 @@ namespace vm
 			// Special path for whole-allocated areas allowing 4k granularity
 			m_common = std::make_shared<utils::shm>(size, fmt::format("_block_x%08x", addr));
 
-			if (!map_critical(vm::_ptr<u8>(addr), this->flags & block_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no) || !map_critical(vm::get_super_ptr(addr), utils::protection::rw))
+#ifdef RPCS3_PLATFORM_PS5
+			// m49 "Large Pages": the whole block read-write in the host from the start (see _page_map).
+			const bool keep_rw = ps5::mem::large_pages();
+#else
+			constexpr bool keep_rw = false;
+#endif
+
+			if (!map_critical(vm::_ptr<u8>(addr), keep_rw || (this->flags & block_size_4k && utils::get_page_size() > 4096) ? utils::protection::rw : utils::protection::no) || !map_critical(vm::get_super_ptr(addr), utils::protection::rw))
 			{
 				fmt::throw_exception("Memory mapping failed (addr=0x%x, size=0x%x, flags=0x%x): %s", addr, size, flags, map_error);
 			}
@@ -1424,7 +1479,7 @@ namespace vm
 			if (m_common)
 			{
 				m_common->unmap_critical(vm::base(addr));
-#ifdef _WIN32
+#if defined(_WIN32) || defined(RPCS3_PLATFORM_PS5)
 				m_common->unmap_critical(vm::get_super_ptr(addr));
 #endif
 				ensure(m_common.use_count() == 1);
@@ -1690,6 +1745,17 @@ namespace vm
 		return result;
 	}
 
+	u32 block_t::alloc_size(u32 addr) const
+	{
+		auto& m_map = (m.*block_map)();
+
+		vm::writer_lock lock;
+
+		const auto found = m_map.find(addr - (flags & stack_guarded ? 0x1000 : 0));
+
+		return found == m_map.end() ? 0 : found->second.first - (flags & stack_guarded ? 0x2000 : 0);
+	}
+
 	u32 block_t::used()
 	{
 		vm::writer_lock lock;
@@ -1874,7 +1940,12 @@ namespace vm
 		if (flags & preallocated)
 		{
 			m_common = std::make_shared<utils::shm>(size, fmt::format("_block_x%08x", addr));
-			m_common->map_critical(vm::base(addr), this->flags & block_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no);
+#ifdef RPCS3_PLATFORM_PS5
+			const bool keep_rw = ps5::mem::large_pages(); // m49 "Large Pages", as in the other constructor
+#else
+			constexpr bool keep_rw = false;
+#endif
+			m_common->map_critical(vm::base(addr), keep_rw || (this->flags & block_size_4k && utils::get_page_size() > 4096) ? utils::protection::rw : utils::protection::no);
 			m_common->map_critical(vm::get_super_ptr(addr));
 		}
 
@@ -1913,6 +1984,13 @@ namespace vm
 			if ((flags & block_size_64k) == block_size_64k)
 			{
 				pflags |= block_size_64k;
+			}
+			else if (flags & block_size_4k)
+			{
+				// RPCS3-PS5 (m45): a 4K block (the stack area) keeps its page size, as alloc() gives it. Without it try_alloc() marked
+				// the restored pages 1M while their stack guards stay plain, and stopping a game booted from a savestate threw
+				// "_page_unmap(): Memory inconsistency found! (addr=0xd0000000, flags: 0x80 vs 0xc0)" when the stack block was unmapped.
+				pflags |= block_size_4k;
 			}
 			else if (!(flags & (block_size_mask & ~block_size_1m)))
 			{
@@ -2296,7 +2374,9 @@ namespace vm
 
 	inline namespace ps3_
 	{
+#ifndef RPCS3_PLATFORM_PS5
 		static utils::shm s_hook{0x800000000, ""};
+#endif
 
 		void init()
 		{
@@ -2310,7 +2390,11 @@ namespace vm
 			g_base_addr, g_base_addr + 0xffff'ffff,
 			g_sudo_addr, g_sudo_addr + 0xffff'ffff,
 			g_exec_addr, g_exec_addr + 0x200000000 - 1,
+#ifdef RPCS3_PLATFORM_PS5
+			g_hook_addr, g_hook_addr, // no hook area on the PS5
+#else
 			g_hook_addr, g_hook_addr + 0x800000000 - 1,
+#endif
 			g_stat_addr, g_stat_addr + 0xffff'ffff,
 			g_reservations, g_reservations + sizeof(g_reservations) - 1);
 
@@ -2335,7 +2419,9 @@ namespace vm
 #ifdef _WIN32
 			utils::memory_release(g_hook_addr, 0x800000000);
 #endif
+#ifndef RPCS3_PLATFORM_PS5
 			ensure(s_hook.map(g_hook_addr, utils::protection::rw, true));
+#endif
 		}
 	}
 
@@ -2362,7 +2448,7 @@ namespace vm
 #ifdef _WIN32
 		s_hook.unmap(g_hook_addr);
 		ensure(utils::memory_reserve(0x800000000, g_hook_addr));
-#else
+#elif !defined(RPCS3_PLATFORM_PS5)
 		utils::memory_decommit(g_hook_addr, 0x800000000);
 #endif
 

@@ -31,6 +31,34 @@
 #include <shared_mutex>
 #include <span>
 #include "util/vm.hpp"
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (m35): fast returns (ps5.yml "SPU Fast Returns") use the stack mirror in Safe mode too (rpcs3/ps5/platform/ps5_spu_prof.h).
+extern bool ps5_spu_fast_returns();
+
+// PS5SX3 (AI-assisted, 2026-11-04): ps5.yml "SPU Reservation Commit" (Lock or CAS16) and its [RSV] counters, by the SPU thread's range lock
+// slot (ps5/platform/ps5_rsv_commit.h)
+#include "ps5/platform/ps5_rsv_commit.h"
+// PS5SX3 TB22: the head start after a PPU write to an SPU's mailbox or signal register (spu_mmio_head_start_us)
+#include "ps5/platform/ps5_title_quirks.h"
+#define PS5_RSV(rl, ...) ps5::rsv::count(static_cast<u32>((rl) - vm::g_range_lock_set), __VA_ARGS__)
+#else
+#define PS5_RSV(rl, ...) static_cast<void>(0)
+#endif
+
+// Whether the recompiled code uses spu_thread::stack_mirror, which then starts filled with ones: an entry never written must not look
+// like a return address
+static bool spu_stack_mirror_used()
+{
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5_spu_fast_returns())
+	{
+		return true;
+	}
+#endif
+
+	return g_cfg.core.spu_block_size != spu_block_size_type::safe;
+}
 #include "util/asm.hpp"
 #include "util/v128.hpp"
 #include "util/simd.hpp"
@@ -184,6 +212,12 @@ static const bool s_tsx_avx = utils::has_avx();
 // Threshold for when rep mosvb is expected to outperform simd copies
 // The threshold will be 0xFFFFFFFF when the performance of rep movsb is expected to be bad
 static const u32 s_rep_movsb_threshold = utils::get_rep_movsb_threshold();
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (m62): ps5.yml's PS5 "SPU Reservation Waiter" (default true, RPCS3's behaviour): with 12 or more threads RPCS3 lets one SPU thread
+// that spins on a reservation become the waiter that checks everyone's reservations and wakes them; false keeps that from happening.
+std::atomic<bool> g_ps5_spu_reservation_waiter{true};
+#endif
 
 #if defined(_M_X64)
 extern "C" void __movsb(uchar*, const uchar*, size_t);
@@ -1305,7 +1339,9 @@ void spu_thread::cpu_on_stop()
 	{
 		if (stx == 0 && ftx == 0 && last_succ == 0 && last_fail == 0)
 		{
-			perf_log.notice("SPU thread perf stats are not available.");
+			// PS5: trace, not notice. Games whose job managers stop and start SPU threads all the time logged this once per stop:
+			// 2,085,724 lines in one 148 s NFS ProStreet session (TB17), the log writer and the storage busy with nothing.
+			perf_log.trace("SPU thread perf stats are not available.");
 		}
 		else
 		{
@@ -1834,7 +1870,7 @@ spu_thread::spu_thread(lv2_spu_group* group, u32 index, std::string_view name, u
 
 	if (g_cfg.core.spu_decoder == spu_decoder_type::asmjit || g_cfg.core.spu_decoder == spu_decoder_type::llvm)
 	{
-		if (g_cfg.core.spu_block_size != spu_block_size_type::safe)
+		if (spu_stack_mirror_used())
 		{
 			// Initialize stack mirror
 			std::memset(stack_mirror.data(), 0xff, sizeof(stack_mirror));
@@ -1896,7 +1932,7 @@ spu_thread::spu_thread(utils::serial& ar, lv2_spu_group* group)
 
 	if (g_cfg.core.spu_decoder != spu_decoder_type::_static && g_cfg.core.spu_decoder != spu_decoder_type::dynamic)
 	{
-		if (g_cfg.core.spu_block_size != spu_block_size_type::safe)
+		if (spu_stack_mirror_used())
 		{
 			// Initialize stack mirror
 			std::memset(stack_mirror.data(), 0xff, sizeof(stack_mirror));
@@ -2015,11 +2051,34 @@ void spu_thread::push_snr(u32 number, u32 value)
 	});
 
 	// Check corresponding SNR register settings
+#ifdef RPCS3_PLATFORM_PS5
+	const u32 old_spu_pc = this->pc;
+#endif
 	auto push_state = channel->push(value, bitor_bit);
 
 	if (push_state.old_count < push_state.count)
 	{
 		set_events(event_bit);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB23: once a run, that this path runs (it never did before 227e8c1079's fix: SPUThread.h spu_channel::push)
+		if (static atomic_t<bool> s_said{}; !s_said.exchange(true))
+		{
+			spu_log.notice("PS5SX3 TB23: a signal write to an empty SNR channel: the SPU event set%s", mmio_head_start_us() ? ", the writer waits for the SPU to run" : "");
+		}
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3 TB22): upstream RPCS3 #19826 (3cf77c6ac), for a Raw SPU and for the games ps5_title_quirks.h lists
+		// (spu_mmio_head_start_us): the PPU's write returns once the SPU it woke runs (an SPU wakes at once on the PS3), as push_in_mbox below.
+		if (mmio_head_start_us() && push_state.notify)
+		{
+			for (u64 time = get_system_time(), current = time; state & cpu_flag::wait && old_spu_pc == atomic_storage<u32>::load(this->pc) && current - time < 500; current = get_system_time())
+			{
+				std::this_thread::yield();
+			}
+		}
+#endif
 	}
 	else if (!push_state.op_done)
 	{
@@ -2035,7 +2094,97 @@ void spu_thread::push_snr(u32 number, u32 value)
 	{
 		ev.locks--;
 	});
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB22): upstream f3ef0e609: the SPU's head start (3 us for a Raw SPU, upstream's default without "SPU MMIO Delay";
+	// 100 us, "SPU MMIO Delay" on, for the games ps5_title_quirks.h lists).
+	if (const u32 head_start = mmio_head_start_us())
+	{
+		thread_ctrl::wait_for_accurate(head_start);
+	}
+#endif
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (PS5SX3 TB22): upstream RPCS3 #19851 (33bd3fa55, with d1607fde6's SPU_EVENT_MB condition), for the PPU's write to an SPU's
+// SPU_In_MBox: a Raw SPU's register (RawSPUThread.cpp, write_reg), and for the games ps5_title_quirks.h lists (Blitz: The League II) the SPU
+// threads of a group too (sys_spu.cpp, sys_spu_thread_write_spu_mb): the SPU's MB event, the PPU's write returning once the SPU it woke runs,
+// and the SPU's head start after it. Upstream: it fixed Blitz: The League II (#11529, "a desync between PPU and SPU because RPCS3 is too
+// fast"), with "SPU MMIO Delay" on. Here first for Rio (BLES01139, BLUS30614): in every build since TB7, 2.5-20 minutes after a minigame
+// loads (it makes its five Raw SPUs and their interrupt threads again), a Raw SPU asks for a DMA from address 0, halts, or the PPU's
+// interrupt thread reads a pointer that is not one: the PPU and the SPUs hand each other values out of step. The SPU threads of every
+// other game keep RPCS3's timing until a game shows that it needs it. Returns false when the value could not be pushed (the PPU's
+// instruction or system call is done again: cpu_flag::again).
+u32 spu_thread::mmio_head_start_us() const
+{
+	return ps5::quirks::spu_mmio_head_start_us(Emu.GetTitleID(), get_type() >= spu_type::raw);
+}
+
+bool spu_thread::push_in_mbox(u32 value)
+{
+	shared_mutex dummy_m{};
+
+	// Lock event channel in case it needs event notification
+	ch_events.atomic_op([](ch_events_t& ev)
+	{
+		ev.locks++;
+	});
+
+	std::unique_lock lock(group ? group->mutex : dummy_m, std::defer_lock);
+
+	if (group)
+	{
+		lock.lock();
+	}
+
+	const u32 old_spu_pc = this->pc;
+	const auto push_state = ch_in_mbox.push(value, true);
+
+	if (lock)
+	{
+		lock.unlock();
+	}
+
+	if (push_state.notify)
+	{
+		ch_in_mbox.notify();
+	}
+
+	if (push_state.old_count == 0)
+	{
+		set_events(SPU_EVENT_MB);
+
+		// Wait until the thread wakes up (SPU wakes up immediately on realhw)
+		if (push_state.notify)
+		{
+			for (u64 time = get_system_time(), current = time; state & cpu_flag::wait && old_spu_pc == atomic_storage<u32>::load(this->pc) && current - time < 500; current = get_system_time())
+			{
+				std::this_thread::yield();
+			}
+		}
+	}
+	else if (!push_state.op_done)
+	{
+		if (auto cpu = cpu_thread::get_current())
+		{
+			cpu->state += cpu_flag::again;
+		}
+	}
+
+	ch_events.atomic_op([](ch_events_t& ev)
+	{
+		ev.locks--;
+	});
+
+	// SPU head start (compensation): an SPU wakes up at once on the PS3 and is faster than the PPU
+	if (const u32 head_start = mmio_head_start_us())
+	{
+		thread_ctrl::wait_for_accurate(head_start);
+	}
+
+	return push_state.op_done;
+}
+#endif
 
 void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8* ls)
 {
@@ -2503,6 +2652,17 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 		}
 
 		perf_meter<"DMA_PUT"_u64> perf2 = perf_;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-11-04, v3.4 diagnostic): "SPU Reservation PUT Watch": a plain PUT within one demoted line is counted by line
+		// and SPU pc ([RSV] at the end of the program): is it what makes the plain stores?
+		if (_this && ps5::rsv::g_switches.put_watch.load(std::memory_order_relaxed) && ((eal & 127) + args.size) <= 128 && eal < rsx::constants::local_mem_base &&
+			ps5::rsv::demoted(eal & -128))
+		{
+			PS5_RSV(_this->range_lock, ps5::rsv::put_rsv_line);
+			ps5::rsv::note_put(eal & -128, _this->pc, eal & 127, args.size, true);
+		}
+#endif
 
 		switch (u32 size = args.size)
 		{
@@ -3383,6 +3543,31 @@ bool spu_thread::do_list_transfer(spu_mfc_cmd& args)
 	return true;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-11-04): with "SPU Reservation Commit: CAS16", a plain store showed on the line at addr: its one-block commits
+// take vm::writer_lock for the rest of the program; the first 32 demotions are logged with why, the SPU's pc, the blocks that differed
+// from GETLLAR's copy and (v3.3) the block being committed (8: none known) and the first changed block's bytes before and after
+// (ps5/platform/ps5_rsv_commit.h)
+static void ps5_rsv_demote(spu_thread& spu, u32 addr, u32 why, u32 mask, u32 commit, const void* was_line, const void* now_line)
+{
+	if (ps5::rsv::demote(addr))
+	{
+		const bool spurs_line = addr - spu.spurs_addr <= 0x80;
+		PS5_RSV(spu.range_lock, spurs_line ? ps5::rsv::spurs_lines_demoted : ps5::rsv::lines_demoted);
+		ps5::rsv::note_demotion(addr, spu.pc, spurs_line ? why | ps5::rsv::why_spurs_line : why, mask, commit, was_line, now_line);
+	}
+}
+
+// PS5SX3 (AI-assisted, 2026-11-04, v3.8): the range lock of a CAS16 commit (ps5/platform/ps5_rsv_commit.h cas16_range_lock, the code
+// the host test runs): published, then a global vm::writer_lock that came after the caller's gate, or a page that is not readable, sends
+// the commit to the lock path (which waits for the lock and yields) instead of range_lock_internal, which spins without yielding while
+// this thread holds the line's reservation. True: held; the caller releases it.
+static bool ps5_cas16_range_lock(atomic_t<u64, 128>* range_lock, u32 addr)
+{
+	return ps5::rsv::cas16_range_lock(*range_lock, vm::g_range_lock_bits[1], addr, [](u32 a) { return vm::check_addr(a, vm::page_readable, 128); }, [] {});
+}
+#endif
+
 bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 {
 	perf_meter<"PUTLLC-"_u64> perf0;
@@ -3414,6 +3599,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 				return true;
 			}
 
+			PS5_RSV(range_lock, ps5::rsv::putllc_fail_time);
 			return false;
 		}
 
@@ -3430,9 +3616,11 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 			if (cmp_rdata(rdata, vm::_ref<spu_rdata_t>(addr)) && res == rtime && cmp_rdata(rdata, vm::_ref<spu_rdata_t>(addr)) && res.compare_and_swap_test(rtime, rtime + 128))
 			{
 				raddr = 0; // Disable notification
+				PS5_RSV(range_lock, ps5::rsv::putllc_same);
 				return true;
 			}
 
+			PS5_RSV(range_lock, ps5::rsv::putllc_fail_time);
 			return false;
 		}
 
@@ -3440,6 +3628,18 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 		static const auto cast_as_const = [](const void* ptr, usz pos){ return reinterpret_cast<const u128*>(ptr) + pos; };
 
 		const usz diff16_pos = scan16_rdata(to_write, rdata);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-11-04): the commit mode, read once for this PUTLLC (a switch between two reads could skip the pre-demotion).
+		// v3.5 "SPU Reservation Lock Lines": the program's first PUTLLC in CAS16 mode demotes the lines the game's list names, before the
+		// reservation lock (ps5/platform/ps5_rsv_commit.h)
+		const bool ps5_cas16_mode = g_cfg.core.spu_accurate_reservations && ps5::rsv::g_switches.mode.load(std::memory_order_relaxed) == ps5::rsv::mode_cas16;
+
+		if (ps5_cas16_mode && ps5::rsv::g_predemote_state.load(std::memory_order_acquire) != 2) [[unlikely]]
+		{
+			ps5::rsv::predemote_once(Emu.GetTitleID());
+		}
+#endif
 
 		auto [_oldd, _ok] = res.fetch_op([&](u64& r)
 		{
@@ -3455,8 +3655,44 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 		if (!_ok)
 		{
 			// Already locked or updated: give up
+			PS5_RSV(range_lock, ps5::rsv::putllc_fail_busy);
 			return false;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-11-04): ps5.yml "SPU Reservation Commit: CAS16": with Accurate SPU Reservations on, a PUTLLC whose change is
+		// confined to one block of a line that has shown no plain store commits by CMPXCHG16B instead of under vm::writer_lock
+		// (ps5/platform/ps5_rsv_commit.h). A PUTLLUC tried as a PUTLLC (do_putlluc), "PPU Reservation Priority Over SPUs" (applied inside
+		// writer_lock) and a global writer_lock (seen here, or after this gate by ps5_cas16_range_lock; the lock path waits for it and yields)
+		// keep the lock.
+		const bool ps5_cas16_kind = args.cmd == MFC_PUTLLC_CMD && !g_cfg.core.ppu_reservation_priority_over_spu; // a PUTLLC CAS16 may take
+		bool ps5_cas16 = false;
+
+		if (ps5_cas16_mode && diff16_pos != umax && ps5_cas16_kind)
+		{
+			if (ps5::rsv::demoted(addr))
+			{
+				PS5_RSV(range_lock, ps5::rsv::putllc_demoted);
+			}
+			else if (vm::g_range_lock_bits[1] == umax)
+			{
+				PS5_RSV(range_lock, ps5::rsv::putllc_global);
+			}
+			else
+			{
+				ps5_cas16 = true;
+			}
+		}
+
+		// "SPU Reservation Inaccurate One-Block Lock" (diagnostic): inaccurate mode's one-block commits take vm::writer_lock, as upstream's
+		// do_putllc did before its 2026-09-24 lock-free commit
+		const bool ps5_inaccurate_lock = !g_cfg.core.spu_accurate_reservations && ps5::rsv::g_switches.inaccurate_one_block_lock.load(std::memory_order_relaxed);
+
+		// The writer_lock wait, timed while "SPU Reservation Stats Seconds" is set and counted once the lock is released
+		u64 ps5_wlock_t0 = 0, ps5_wlock_t1 = 0;
+#else
+		constexpr bool ps5_inaccurate_lock = false;
+#endif
 
 		if (!g_cfg.core.spu_accurate_reservations)
 		{
@@ -3475,7 +3711,48 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 		auto& super_data = *vm::get_super_ptr<spu_rdata_t>(addr);
 		const bool success = [&]()
 		{
-			if (!g_cfg.core.spu_accurate_reservations && diff16_pos != umax)
+#ifdef RPCS3_PLATFORM_PS5
+			if (ps5_cas16 && !ps5_cas16_range_lock(range_lock, addr))
+			{
+				// v3.8: a global writer_lock came after the gate (or the page is not readable): the lock path below waits for it; the write
+				// fault again first, as the PUTLLUC's lock path does it (v3.7's range_lock_internal raised it for an unreadable page)
+				PS5_RSV(range_lock, ps5::rsv::putllc_global);
+				ps5_cas16 = false;
+				utils::trigger_write_page_fault(vm::base(addr));
+			}
+
+			if (ps5_cas16)
+			{
+				// The check, the CMPXCHG16B and the check of the other blocks; a plain store seen anywhere demotes the line
+				u32 moved = 0;
+				const auto result = ps5::rsv::putllc_one_block(&super_data, &rdata, &to_write, static_cast<u32>(diff16_pos), moved);
+
+				switch (result)
+				{
+				case ps5::rsv::putllc_result::done:
+					PS5_RSV(range_lock, ps5::rsv::putllc_cas);
+					break;
+				case ps5::rsv::putllc_result::check_failed:
+					PS5_RSV(range_lock, ps5::rsv::putllc_cas_check);
+					ps5_rsv_demote(*this, addr, ps5::rsv::why_check, ps5::rsv::diff_mask(&super_data, &rdata), static_cast<u32>(diff16_pos), &rdata, &super_data);
+					break;
+				case ps5::rsv::putllc_result::block_failed:
+					PS5_RSV(range_lock, ps5::rsv::putllc_cas_block);
+					ps5_rsv_demote(*this, addr, ps5::rsv::why_block, ps5::rsv::diff_mask(&super_data, &rdata), static_cast<u32>(diff16_pos), &rdata, &super_data);
+					break;
+				case ps5::rsv::putllc_result::moved:
+					PS5_RSV(range_lock, ps5::rsv::putllc_cas_moved);
+					ps5::rsv::note_window(addr, pc, static_cast<u32>(diff16_pos), moved, &rdata, &super_data);
+					ps5_rsv_demote(*this, addr, ps5::rsv::why_moved, moved, static_cast<u32>(diff16_pos), &rdata, &super_data);
+					break;
+				}
+
+				range_lock->release(0);
+				return result == ps5::rsv::putllc_result::done || result == ps5::rsv::putllc_result::moved;
+			}
+#endif
+
+			if (!g_cfg.core.spu_accurate_reservations && diff16_pos != umax && !ps5_inaccurate_lock)
 			{
 				vm::range_lock<128>(range_lock, addr, 128);
 				const bool ok = cmp_rdata(rdata, super_data) && atomic_storage<u128>::compare_exchange(*cast_as(super_data, diff16_pos), *cast_as(rdata, diff16_pos), *cast_as_const(to_write, diff16_pos));
@@ -3485,7 +3762,21 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 
 			// Full lock (heavyweight)
 			// TODO: vm::check_addr
+#ifdef RPCS3_PLATFORM_PS5
+			PS5_RSV(range_lock, diff16_pos == umax ? ps5::rsv::putllc_lockn : ps5_cas16_kind ? ps5::rsv::putllc_lock1 : ps5::rsv::putllc_lock1_other);
+
+			if (ps5::rsv::g_switches.report_seconds.load(std::memory_order_relaxed))
+			{
+				ps5_wlock_t0 = utils::get_tsc();
+			}
+#endif
 			vm::writer_lock lock(addr, range_lock);
+#ifdef RPCS3_PLATFORM_PS5
+			if (ps5_wlock_t0)
+			{
+				ps5_wlock_t1 = utils::get_tsc(); // counted after the lock is released
+			}
+#endif
 
 			if (cmp_rdata(rdata, super_data))
 			{
@@ -3504,10 +3795,34 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 				}
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			PS5_RSV(range_lock, ps5::rsv::putllc_lock_fail);
+
+			// v3.4 PUT Watch: a failed check under the lock on a demoted line is a plain store between GETLLAR and the lock: counted, the first
+			// 32 with what changed
+			if (ps5::rsv::g_switches.put_watch.load(std::memory_order_relaxed) && ps5::rsv::demoted(addr))
+			{
+				PS5_RSV(range_lock, ps5::rsv::put_demoted_line);
+				ps5::rsv::note_lockfail(addr, pc, ps5::rsv::diff_mask(&super_data, &rdata), diff16_pos == umax ? 8u : static_cast<u32>(diff16_pos), &rdata, &super_data);
+			}
+
+			if (ps5_cas16_mode)
+			{
+				// The line changed while the time had not: a plain store
+				ps5_rsv_demote(*this, addr, ps5::rsv::why_lock, ps5::rsv::diff_mask(&super_data, &rdata), diff16_pos == umax ? 8u : static_cast<u32>(diff16_pos), &rdata,
+					&super_data);
+			}
+#endif
 			return false;
 		}();
 
 		res += success ? 64 : 0 - 64;
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_wlock_t1)
+		{
+			ps5::rsv::count_wlock(static_cast<u32>(range_lock - vm::g_range_lock_set), ps5_wlock_t1 - ps5_wlock_t0, ps5::rsv::g_switches.tsc_hz.load(std::memory_order_relaxed));
+		}
+#endif
 		return success;
 	}())
 	{
@@ -3564,6 +3879,100 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 		return false;
 	}
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-11-04, v3.7): ps5.yml "SPU Reservation PUTLLUC CAS16" (acts with "SPU Reservation Commit: CAS16" and Core
+// "Accurate SPU Reservations" on): an SPU PUTLLUC whose data differs from the line in one 16-byte block commits that block by CMPXCHG16B
+// under the line's reservation (the caller holds its unique lock) and the SPU's range lock, instead of under vm::writer_lock
+// (ps5/platform/ps5_rsv_commit.h). With Accurate DMA and Accurate Cache Line Stores on, every aligned 128-byte line of an SPU DMA PUT comes
+// here too and is taken and counted like a PUTLLUC. False: not taken (a PPU's dcbz, no block or several, a demoted line, a global
+// writer_lock, a page not readable at the range lock, "PPU Reservation Priority Over SPUs", the block changed before the CMPXCHG16B); the
+// caller's lock path writes the line.
+static bool ps5_putlluc_cas16(cpu_thread* cpu, u32 addr, spu_rdata_t& sdata, const void* to_write)
+{
+	if (!g_cfg.core.spu_accurate_reservations || !ps5::rsv::g_switches.putlluc_cas16.load(std::memory_order_relaxed) ||
+		ps5::rsv::g_switches.mode.load(std::memory_order_relaxed) != ps5::rsv::mode_cas16)
+	{
+		return false;
+	}
+
+	spu_thread* const spu = cpu ? cpu->try_get<spu_thread>() : nullptr;
+
+	if (!spu || g_cfg.core.ppu_reservation_priority_over_spu)
+	{
+		return false;
+	}
+
+	if (ps5::rsv::g_predemote_state.load(std::memory_order_acquire) != 2) [[unlikely]]
+	{
+		ps5::rsv::predemote_once(Emu.GetTitleID()); // the game's "SPU Reservation Lock Lines" first, as before a CAS16 PUTLLC
+	}
+
+	if (ps5::rsv::demoted(addr))
+	{
+		PS5_RSV(spu->range_lock, ps5::rsv::putlluc_demoted);
+		return false;
+	}
+
+	if (vm::g_range_lock_bits[1] == umax)
+	{
+		PS5_RSV(spu->range_lock, ps5::rsv::putlluc_global);
+		return false;
+	}
+
+	// Provoke page fault (as the lock path does); then the check, the CMPXCHG16B, the check of the other blocks and the reports under the
+	// range lock (v3.8: published by hand; a global writer_lock that came after the check above sends the PUTLLUC to the lock path)
+	utils::trigger_write_page_fault(vm::base(addr));
+
+	if (!ps5_cas16_range_lock(spu->range_lock, addr))
+	{
+		PS5_RSV(spu->range_lock, ps5::rsv::putlluc_global);
+		return false;
+	}
+
+	u64 seen[2]{};
+	u32 mask = 0;
+	const u32 pos = ps5::rsv::putlluc_check(&sdata, to_write, seen, mask);
+
+	if (pos >= 8)
+	{
+		spu->range_lock->release(0);
+		return false; // several blocks differ (or none any more)
+	}
+
+	u32 moved = 0;
+	const auto result = ps5::rsv::putlluc_one_block(&sdata, to_write, pos, seen, moved);
+
+	if (result == ps5::rsv::putlluc_result::done)
+	{
+		spu->range_lock->release(0);
+		PS5_RSV(spu->range_lock, ps5::rsv::putlluc_cas);
+		return true;
+	}
+
+	if (result == ps5::rsv::putlluc_result::moved)
+	{
+		// Committed; a plain store changed another block after the check (a one-block store lands after this PUTLLUC; a store of several
+		// blocks may have rewritten the committed block before the CMPXCHG16B: a mixed line, see the header): the line is demoted
+		PS5_RSV(spu->range_lock, ps5::rsv::putlluc_cas_moved);
+		ps5::rsv::note_window(addr, spu->pc, pos | 0x10, moved, to_write, &sdata);
+		ps5_rsv_demote(*spu, addr, ps5::rsv::why_putlluc_moved, moved, pos, to_write, &sdata);
+		spu->range_lock->release(0);
+		return true;
+	}
+
+	// The block changed between the check and the CMPXCHG16B (a plain store): nothing was written; the lock path writes the line
+	PS5_RSV(spu->range_lock, ps5::rsv::putlluc_cas_block);
+	alignas(16) u8 was[128], now[128];
+	std::memcpy(was, to_write, 128);
+	std::memcpy(was + pos * 16, seen, 16);
+	std::memcpy(now, to_write, 128);
+	std::memcpy(now + pos * 16, &sdata[pos * 16], 16);
+	ps5_rsv_demote(*spu, addr, ps5::rsv::why_putlluc_block, 1u << pos, pos, was, now);
+	spu->range_lock->release(0);
+	return false;
+}
+#endif
 
 void do_cell_atomic_128_store(u32 addr, const void* to_write)
 {
@@ -3671,6 +4080,13 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
 		{
 			result = 0;
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		else if (ps5_putlluc_cas16(cpu, addr, sdata, to_write))
+		{
+			// PS5SX3 (AI-assisted, 2026-11-04, v3.7): committed by CMPXCHG16B without vm::writer_lock ("SPU Reservation PUTLLUC CAS16")
+			vm::reservation_acquire(addr) += 32;
+		}
+#endif
 		else
 		{
 			// Provoke page fault
@@ -3685,7 +4101,50 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
 				cpu->state += cpu_flag::wait;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-11-04): the [RSV] counters (the PUTLLUCs "SPU Reservation PUTLLUC CAS16" did not take,
+			// ps5/platform/ps5_rsv_commit.h); the wait is timed only while "SPU Reservation Stats Seconds" is set. v3.7 "SPU Reservation PUTLLUC
+			// Watch" (diagnostic): the line before the wait, to count what the PUTLLUC changes and whether a plain store came meanwhile
+			const u64 ps5_t0 = spu && ps5::rsv::g_switches.report_seconds.load(std::memory_order_relaxed) ? utils::get_tsc() : 0;
+			const bool ps5_watch = spu && ps5::rsv::g_switches.putlluc_watch.load(std::memory_order_relaxed);
+			alignas(64) u8 ps5_before[128];
+
+			if (ps5_watch)
+			{
+				std::memcpy(ps5_before, &sdata, 128);
+			}
+#endif
 			vm::writer_lock lock(addr, spu ? spu->range_lock : nullptr);
+#ifdef RPCS3_PLATFORM_PS5
+			if (spu)
+			{
+				PS5_RSV(spu->range_lock, ps5::rsv::putlluc_lock);
+
+				if (ps5_watch)
+				{
+					const u32 mask = ps5::rsv::diff_mask(&sdata, to_write);
+					const bool waited = ps5::rsv::diff_mask(ps5_before, &sdata) != 0;
+
+					if (mask && !(mask & (mask - 1)))
+					{
+						PS5_RSV(spu->range_lock, ps5::rsv::putlluc_one);
+					}
+
+					if (waited)
+					{
+						PS5_RSV(spu->range_lock, ps5::rsv::putlluc_waited);
+					}
+
+					ps5::rsv::note_putlluc(static_cast<u32>(spu->range_lock - vm::g_range_lock_set), addr, spu->pc, mask, waited,
+						(addr - spu->spurs_addr <= 0x80 ? 1u : 0u) | (ps5::rsv::demoted(addr) ? 2u : 0u));
+				}
+
+				if (ps5_t0)
+				{
+					ps5::rsv::count_wlock(static_cast<u32>(spu->range_lock - vm::g_range_lock_set), utils::get_tsc() - ps5_t0, ps5::rsv::g_switches.tsc_hz.load(std::memory_order_relaxed));
+				}
+			}
+#endif
 			mov_rdata(sdata, *static_cast<const spu_rdata_t*>(to_write));
 			vm::reservation_acquire(addr) += 32;
 		}
@@ -5659,7 +6118,12 @@ s64 spu_thread::get_ch_value(u32 ch)
 				val = static_cast<u8>(std::min<u32>(val + 1, u8{umax}));
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (m62): ps5.yml's PS5 "SPU Reservation Waiter: false" keeps every SPU thread from becoming the spinning waiter.
+			if (!s_is_reservation_data_checking_thread && utils::get_thread_count() >= 12 && g_ps5_spu_reservation_waiter.load(std::memory_order_relaxed))
+#else
 			if (!s_is_reservation_data_checking_thread && utils::get_thread_count() >= 12)// && std::find(raddr_busy_wait_addr.begin(), raddr_busy_wait_addr.end(), raddr) != raddr_busy_wait_addr.end())
+#endif
 			{
 				if (s_is_reservation_data_checking_thread.compare_and_swap_test(0, 1))
 				{
@@ -5736,6 +6200,15 @@ s64 spu_thread::get_ch_value(u32 ch)
 						}
 
 						vm::reservation_update(raddr);
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 (AI-assisted, 2026-11-04): the data changed while the time did not: a plain store. The time bump above makes
+						// the other SPUs' PUTLLCs on this line fail on the time instead of the data, so "SPU Reservation Commit: CAS16"
+						// demotes the line here (ps5/platform/ps5_rsv_commit.h)
+						if (g_cfg.core.spu_accurate_reservations && ps5::rsv::g_switches.mode.load(std::memory_order_relaxed) == ps5::rsv::mode_cas16)
+						{
+							ps5_rsv_demote(*this, raddr, ps5::rsv::why_waiter, ps5::rsv::diff_mask(&rdata, resrv_mem), 8, &rdata, resrv_mem);
+						}
+#endif
 					}
 
 					// Notify threads manually, memory data has likely changed and broke the reservation for others

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Games">
+    <g id="Favourites" data-vc-layer="sublayer">
+      <path d="M817.149 424.982 C882.63 368.444 953.78 445.234 959.615 451.754 C959.82 451.983 960.18 451.983 960.385 451.754 C966.22 445.234 1037.37 368.444 1102.851 424.982 C1140.339 457.351 1138.471 491.981 1130.495 519.239 C1124.755 538.857 1106.699 562.303 1078.482 586.779 L984.65 668.169 C970.507 680.438 949.493 680.438 935.35 668.169 L841.518 586.779 C813.301 562.303 795.245 538.857 789.505 519.239 C781.529 491.981 779.661 457.351 817.149 424.982 Z" class="cls-1"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

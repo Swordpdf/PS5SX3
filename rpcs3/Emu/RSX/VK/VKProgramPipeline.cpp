@@ -1,4 +1,8 @@
 #include "stdafx.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_rsx_memory.h" // TB6: the pipelines, counted
+#endif
 #include "VKProgramPipeline.h"
 #include "VKResourceManager.h"
 #include "vkutils/descriptors.h"
@@ -8,11 +12,38 @@
 
 #include "../Program/SPIRVCommon.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include <mutex>
+#include <unordered_set>
+#endif
+
 namespace vk
 {
 	namespace glsl
 	{
 		using namespace ::glsl;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// TB19.4: the descriptor pools that can be trimmed (ps5_trim_descriptor_pools, at the end of this file).
+		//
+		// Every program has a vertex and a fragment descriptor table, and a table makes its own descriptor pool at its first commit
+		// (create_descriptor_pool, at least one RADV pool with its own memory) and keeps it, with the staging arrays of its descriptor set
+		// (17.5 KiB, vkutils/descriptors.h), until the program is destroyed: in practice when the game ends. In the TB19 reports the
+		// session CSVs' desc_subpools grew in 710 of 994 games by more than 1,000 an hour (the median game 2,900 an hour): every pipeline a
+		// game had drawn with kept its pool. Spider-Man: Edge of Time (BLUS30760, a tester's TB19.1 and TB19.3 sessions) reached 20,000 to
+		// 32,000 pools after 40 to 90 minutes with 45,000 pipelines cached, the driver's memory (radv_mib) grew from 0.7 to 5.7 GB, the
+		// descriptor staging to 500 MB, and the largest free block of direct memory fell from 9.9 GB to 0.4 GB: "the longer you play, the
+		// worse it gets". Upstream RPCS3 has the same design (one pool a pipeline, #18094 is this game crashing after 15 to 18 minutes).
+		//
+		// A table that has not committed for s_ps5_trim_idle trim clock ticks (flips) gives its pool to the garbage collector (destroyed
+		// once the GPU work of the current event has completed; nothing of a table idle for that long is still in flight) and frees its
+		// staging arrays; its next commit makes a new pool and writes every slot again, the path of a table's first commit.
+		static std::mutex s_ps5_tables_lock;
+		static std::unordered_set<descriptor_table_t*> s_ps5_tables;  // tables that own a pool
+		static atomic_t<u64> s_ps5_trim_clock = 1;                    // flips seen
+		static constexpr u64 s_ps5_trim_idle = 900;                   // 15 s at 60 flips a second, 30 s at 30
+		static constexpr u64 s_ps5_trim_every = 120;                  // one pass every 120 flips
+#endif
 
 		bool operator == (const descriptor_slot_t& a, const VkDescriptorImageInfoEx& b)
 		{
@@ -122,6 +153,14 @@ namespace vk
 
 			vkCreateShaderModule(*g_render_device, &vs_info, nullptr, &m_handle);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// TB6 (the memory fix): the module keeps the driver's own copy of the SPIR-V, and nothing reads this shader's GLSL or SPIR-V again
+			// (get_source() serves the shader log before compile(); get_compiled() has no caller): both go now rather than when the program cache
+			// is destroyed at the game's end (tens of KiB a vertex or fragment program, in the title heap).
+			std::string().swap(m_source);
+			std::vector<u32>().swap(m_compiled);
+#endif
+
 			return m_handle;
 		}
 
@@ -155,6 +194,11 @@ namespace vk
 		void program::init()
 		{
 			m_linked = false;
+#ifdef RPCS3_PLATFORM_PS5
+			// TB6 (ps5/video/ps5_rsx_memory.h): both constructors come here once; the destructor takes it off.
+			ps5::rsxmem::g_counters.pipelines.fetch_add(1, std::memory_order_relaxed);
+			ps5::rsxmem::g_counters.pipelines_made.fetch_add(1, std::memory_order_relaxed);
+#endif
 		}
 
 		program::program(VkDevice dev, const VkGraphicsPipelineCreateInfo& create_info, const std::vector<program_input> &vertex_inputs, const std::vector<program_input>& fragment_inputs)
@@ -176,6 +220,9 @@ namespace vk
 
 		program::~program()
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			ps5::rsxmem::g_counters.pipelines.fetch_sub(1, std::memory_order_relaxed); // TB6
+#endif
 			vkDestroyPipeline(m_device, m_pipeline, nullptr);
 
 			if (m_pipeline_layout)
@@ -267,6 +314,9 @@ namespace vk
 			create_pipeline_layout();
 			ensure(m_pipeline_layout);
 
+#ifdef RPCS3_PLATFORM_PS5
+			const u64 fp_start = ps5::frameprof::now(); // m57: a pipeline build is a shader compile (or a disk-cache hit)
+#endif
 			if (is_graphics_pipe)
 			{
 				VkGraphicsPipelineCreateInfo create_info = *p_graphics_info;
@@ -279,6 +329,9 @@ namespace vk
 				create_info.layout = m_pipeline_layout;
 				CHECK_RESULT(vkCreateComputePipelines(m_device, pipeline_cache, 1, &create_info, nullptr, &m_pipeline));
 			}
+#ifdef RPCS3_PLATFORM_PS5
+			ps5::frameprof::add_timed(ps5::frameprof::event::pipeline_build, fp_start);
+#endif
 
 			m_linked = true;
 			return *this;
@@ -418,6 +471,32 @@ namespace vk
 			return *this;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		program& program::ps5_bind_draw(const vk::command_buffer& cmd)
+		{
+			// ps5sx3-tod-desc "dcache": bind() with the sets through ps5_commit_reusing (only the game's draws come here: VKDraw.cpp, whose
+			// command buffers all go through VKGSRender::close_and_submit_command_buffer, which counts the submits).
+			VkDescriptorSet bind_sets[binding_set_index_max_enum];
+			unsigned count = 0;
+
+			for (u32 index = 0; index < m_sets.size(); ++index)
+			{
+				auto& set = m_sets[index];
+
+				if (!set.m_device)
+				{
+					continue;
+				}
+
+				bind_sets[count++] = set.ps5_commit_reusing(index == binding_set_index_fragment ? 1 : 0);
+			}
+
+			cmd.bind_pipeline(m_pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS);
+			cmd.bind_descriptor_sets({ bind_sets, count }, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline_layout);
+			return *this;
+		}
+#endif
+
 		void descriptor_table_t::destroy()
 		{
 			if (!m_device)
@@ -429,6 +508,16 @@ namespace vk
 			{
 				vkDestroyDescriptorSetLayout(m_device, m_descriptor_set_layout, nullptr);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			{
+				// TB19.4: out of the trim list before the pool goes (a trim pass on the RSX thread holds the lock while it touches a table)
+				std::lock_guard lock(s_ps5_tables_lock);
+				s_ps5_tables.erase(this);
+			}
+
+			m_ps5_sets.release(); // ps5sx3-tod-desc: its sets go with the pool
+#endif
 
 			if (m_descriptor_pool)
 			{
@@ -591,6 +680,9 @@ namespace vk
 
 		VkDescriptorSet descriptor_table_t::commit()
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			m_ps5_last_commit = s_ps5_trim_clock.load(); // TB19.4
+#endif
 			if (!m_descriptor_set)
 			{
 				m_any_descriptors_dirty = true;
@@ -604,6 +696,11 @@ namespace vk
 			}
 
 			m_descriptor_set = allocate_descriptor_set();
+
+#ifdef RPCS3_PLATFORM_PS5
+			// TB6: the set's staging arrays are small now (vkutils/descriptors.h): room for this commit before it stores anything.
+			m_descriptor_set.ps5_make_room(m_ps5_commit_entries);
+#endif
 
 			if (!m_descriptor_template.empty()) [[ likely ]]
 			{
@@ -681,6 +778,16 @@ namespace vk
 				}
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// TB6: a commit stores at most one entry per descriptor of the layout (an array binding, its count), in whichever staging array.
+			m_ps5_commit_entries = 0;
+
+			for (const auto& pool_size : m_descriptor_pool_sizes)
+			{
+				m_ps5_commit_entries += pool_size.descriptorCount;
+			}
+#endif
+
 			m_descriptor_types.resize(::size32(m_descriptors_dirty));
 
 			for (u32 i = 0; i < ::size32(m_descriptors_dirty); ++i)
@@ -699,6 +806,11 @@ namespace vk
 		{
 			m_descriptor_pool = std::make_unique<descriptor_pool>();
 			m_descriptor_pool->create(*vk::g_render_device, m_descriptor_pool_sizes, 16u, 4096u);
+
+#ifdef RPCS3_PLATFORM_PS5
+			std::lock_guard lock(s_ps5_tables_lock); // TB19.4
+			s_ps5_tables.insert(this);
+#endif
 		}
 
 		void descriptor_table_t::validate() const
@@ -721,5 +833,284 @@ namespace vk
 				}
 			}
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// ps5sx3-tod-desc "dcache": a handle's bits for the slot hash (handles are pointers on 64-bit builds, integers elsewhere).
+		template <typename T>
+		static inline u64 ps5_handle_bits(T handle)
+		{
+			if constexpr (std::is_pointer_v<T>)
+			{
+				return reinterpret_cast<uptr>(handle);
+			}
+			else
+			{
+				return static_cast<u64>(handle);
+			}
+		}
+
+		// A hash of every slot's fields that RPCS3's slot comparison (operator == above) looks at; `reusable` false for an image array
+		// slot (the shader interpreter's), whose sets dcache leaves alone.
+		static u64 ps5_slots_hash(const std::vector<descriptor_slot_t>& slots, bool& reusable)
+		{
+			u64 h = ps5::rsxfast::mix(0x2545f4914f6cdd1dull, slots.size());
+
+			for (const auto& slot : slots)
+			{
+				if (const auto image = std::get_if<VkDescriptorImageInfoEx>(&slot))
+				{
+					h = ps5::rsxfast::mix(h, image->resourceId);
+					h = ps5::rsxfast::mix(h, ps5_handle_bits(image->imageView));
+					h = ps5::rsxfast::mix(h, ps5_handle_bits(image->sampler) ^ (static_cast<u64>(image->imageLayout) << 56));
+				}
+				else if (const auto buffer = std::get_if<VkDescriptorBufferInfoEx>(&slot))
+				{
+					h = ps5::rsxfast::mix(h, buffer->resourceId ^ ps5_handle_bits(buffer->buffer));
+					h = ps5::rsxfast::mix(h, buffer->offset);
+					h = ps5::rsxfast::mix(h, buffer->range);
+				}
+				else if (const auto view = std::get_if<VkDescriptorBufferViewEx>(&slot))
+				{
+					h = ps5::rsxfast::mix(h, view->resourceId);
+				}
+				else
+				{
+					reusable = false;
+					return 0;
+				}
+			}
+
+			return h;
+		}
+
+		// The slots of a remembered set against the table's: equal by RPCS3's own slot comparison, slot by slot.
+		static bool ps5_same_slots(const std::vector<descriptor_slot_t>& kept, const std::vector<descriptor_slot_t>& now)
+		{
+			if (kept.size() != now.size())
+			{
+				return false;
+			}
+
+			for (usz i = 0; i < now.size(); ++i)
+			{
+				const bool same = std::visit([&](const auto& value) -> bool
+				{
+					using T = std::decay_t<decltype(value)>;
+
+					if constexpr (std::is_same_v<T, descriptor_image_array_t>)
+					{
+						return false;
+					}
+					else
+					{
+						return kept[i] == value;
+					}
+				}, now[i]);
+
+				if (!same)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		// Why a dcache lookup missed, against the set the table wrote last (`last`): counted in the fast paths' dc_miss for `kind`.
+		static void ps5_count_miss(const std::vector<descriptor_slot_t>& last, const std::vector<descriptor_slot_t>& now, u32 kind)
+		{
+			if (last.size() != now.size())
+			{
+				return;
+			}
+
+			bool image = false, window = false, buffer = false, view = false;
+
+			for (usz i = 0; i < now.size(); ++i)
+			{
+				const auto& was = last[i];
+				const auto& is = now[i];
+
+				if (was.index() != is.index())
+				{
+					buffer = true; // a slot of another kind: not expected, counted with "another buffer"
+					continue;
+				}
+
+				if (const auto b = std::get_if<VkDescriptorBufferInfoEx>(&is))
+				{
+					const auto a = std::get_if<VkDescriptorBufferInfoEx>(&was);
+
+					if (a->resourceId != b->resourceId || a->buffer != b->buffer)
+					{
+						buffer = true;
+					}
+					else if (a->offset != b->offset || a->range != b->range)
+					{
+						window = true;
+					}
+				}
+				else if (const auto im = std::get_if<VkDescriptorImageInfoEx>(&is))
+				{
+					image = image || !(was == *im);
+				}
+				else if (const auto v = std::get_if<VkDescriptorBufferViewEx>(&is))
+				{
+					view = view || !(was == *v);
+				}
+			}
+
+			auto& m = ps5::rsxfast::stats().dc_miss[kind & 1];
+
+			if (!image && !window && !buffer && !view)
+			{
+				m.after_submit++;
+				return;
+			}
+
+			m.image += image;
+			m.window += window;
+			m.window_only += window && !image && !buffer && !view;
+			m.buffer += buffer;
+			m.view += view;
+		}
+
+		VkDescriptorSet descriptor_table_t::ps5_commit_reusing(u32 kind)
+		{
+			// Nothing changed since the last commit: as commit() does it (the set bound stays).
+			if (m_descriptor_set && !m_any_descriptors_dirty)
+			{
+				return commit();
+			}
+
+			bool reusable = true;
+			const u64 hash = ps5_slots_hash(m_descriptor_slots, reusable);
+
+			if (!reusable) [[unlikely]]
+			{
+				return commit();
+			}
+
+			auto& counters = ps5::rsxfast::stats();
+			const u64 epoch = ps5::rsxfast::submits();
+
+			// The first commit (no set or no template yet) writes as commit() does, and is remembered like any other.
+			const bool first = !m_descriptor_set || m_descriptor_template.empty();
+			counters.dc_lookups++;
+
+			if (const VkDescriptorSet* found = first ? nullptr : m_ps5_sets.find(hash, epoch, [this](const std::vector<descriptor_slot_t>& kept)
+				{
+					return ps5_same_slots(kept, m_descriptor_slots);
+				}))
+			{
+				counters.dc_hits++;
+				m_ps5_last_commit = s_ps5_trim_clock.load();
+
+				// descriptor_set::init: queued writes that cannot wait are flushed, as when commit() allocates a set; those of the set found
+				// were queued when it was written, in this command buffer, and reach the driver before its submit as they would have.
+				m_descriptor_set = *found;
+
+				// The slots' dirty marks stay as they are: they tell update_descriptor_template which slots differ from what the template
+				// stored last, and the next set written gets every slot from the template.
+				m_any_descriptors_dirty = false;
+				return *found;
+			}
+
+			if (const auto newest = m_ps5_sets.newest(); newest && !first)
+			{
+				ps5_count_miss(newest->key, m_descriptor_slots, kind);
+			}
+
+			const VkDescriptorSet written = commit();
+			m_ps5_sets.store(hash, epoch, m_descriptor_slots, written);
+			counters.dc_stored++;
+			return written;
+		}
+
+		void descriptor_table_t::ps5_trim()
+		{
+			// The caller holds s_ps5_tables_lock and has taken the table out of the list.
+			m_ps5_sets.release(); // ps5sx3-tod-desc: its sets go with the pool
+			m_descriptor_set.ps5_release();
+
+			if (auto pool = m_descriptor_pool.release())
+			{
+				auto release = std::make_unique<vk::gc_callback_t>([pool]()
+				{
+					pool->destroy();
+					delete pool;
+				});
+				vk::get_gc()->dispose(release);
+			}
+		}
+
+		// The tables idle for `idle` ticks or more give their pools back; returns how many did (and how many are left in `left`).
+		static usz ps5_trim_tables_idle_for(u64 now, u64 idle, usz& left)
+		{
+			usz trimmed = 0;
+			std::lock_guard lock(s_ps5_tables_lock);
+
+			for (auto it = s_ps5_tables.begin(); it != s_ps5_tables.end();)
+			{
+				descriptor_table_t* table = *it;
+
+				if (now - table->m_ps5_last_commit < idle)
+				{
+					++it;
+					continue;
+				}
+
+				it = s_ps5_tables.erase(it);
+				table->ps5_trim();
+				trimmed++;
+			}
+
+			left = s_ps5_tables.size();
+			return trimmed;
+		}
+
+		usz ps5_trim_descriptor_pools_now(u64 idle_flips)
+		{
+			// TB19.6: under memory pressure (VKGSRender::on_vram_exhausted): the pools of tables that have not committed for `idle_flips` flips go
+			// to the garbage collector now (destroyed after the current event's GPU work, as in the pass below; a table that committed in this
+			// frame has m_ps5_last_commit == the clock and stays).
+			usz left = 0;
+			const usz trimmed = ps5_trim_tables_idle_for(s_ps5_trim_clock.load(), std::max<u64>(idle_flips, 2), left);
+
+			if (trimmed)
+			{
+				rsx_log.warning("[PS5SX3] Descriptor pools: %u idle pipeline pool(s) given back for memory, %u in use",
+					static_cast<u32>(trimmed), static_cast<u32>(left));
+			}
+
+			return trimmed;
+		}
+
+		void ps5_trim_descriptor_pools()
+		{
+			const u64 now = ++s_ps5_trim_clock;
+
+			if (now % s_ps5_trim_every)
+			{
+				return;
+			}
+
+			usz left = 0;
+			const usz trimmed = ps5_trim_tables_idle_for(now, s_ps5_trim_idle, left);
+
+			static u64 s_logged_at = 0;
+			static usz s_trimmed_since = 0;
+			s_trimmed_since += trimmed;
+
+			// At most a line a minute (3600 flips at 60), and only when something went.
+			if (s_trimmed_since && now - s_logged_at >= 3600)
+			{
+				rsx_log.notice("[PS5SX3] Descriptor pools: %u idle pipeline pool(s) given back since the last line, %u in use",
+					static_cast<u32>(s_trimmed_since), static_cast<u32>(left));
+				s_logged_at = now;
+				s_trimmed_since = 0;
+			}
+		}
+#endif
 	}
 }

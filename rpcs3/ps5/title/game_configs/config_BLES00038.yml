@@ -1,0 +1,12 @@
+# Street Homecourt (BLES00038). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# Both TB5 runs (one console, 2026-10-17) stopped with "SPU Interrupts not implemented (mask=0x20)" on its SPU_KERNEL threads, 4 s and
+# 157 s in: the game enables SPU interrupts, which only RPCS3's SPU interpreters handle (the same engine and error as FIFA Street 3,
+# BLES00188/BLUS30099). RPCS3's config database sets "SPU Decoder: Interpreter (static)" for this serial.
+# PS5SX3 TB16.5: the dynamic interpreter instead (the one RPCS3's error names; built with LLVM, which the title has): a TB16.3 tester
+# had it under 10 fps on the static one. And libvdec from the firmware: with RPCS3's own (HLE) one the game stayed on EA's HD intro
+# video for 30 minutes; with the firmware's it started (the same tester; RPCS3's database sets libvdec LLE for other EA games too).
+Core:
+  SPU Decoder: "Interpreter (dynamic)"
+  Libraries Control:
+    - libvdec.sprx:lle

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:30;stroke-miterlimit:10}
+      .cls-2{fill:none;stroke:#ffffff;stroke-width:24;stroke-miterlimit:10}
+      .cls-3{fill:none;stroke:#ffffff;stroke-width:24;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Settings">
+    <g id="System" data-vc-layer="sublayer">
+      <path d="M885.511 399.826 L1034.922 399.826 C1071.134 399.826 1100.489 429.182 1100.489 465.394 L1100.489 614.804 C1100.489 651.016 1071.134 680.372 1034.922 680.372 L885.511 680.372 C849.299 680.372 819.944 651.016 819.944 614.804 L819.944 465.394 C819.944 429.182 849.299 399.826 885.511 399.826 Z" class="cls-1"/>
+      <path d="M888.216 456.478 L1031.76 456.478 C1038.304 456.478 1043.609 461.783 1043.609 468.327 L1043.609 611.871 C1043.609 618.415 1038.304 623.72 1031.76 623.72 L888.216 623.72 C881.672 623.72 876.367 618.415 876.367 611.871 L876.367 468.327 C876.367 461.783 881.672 456.478 888.216 456.478 Z" class="cls-2"/>
+      <path d="M959.988 680.372 L959.988 719.927" class="cls-3"/>
+      <path d="M1009.278 680.372 L1009.278 719.927" class="cls-3"/>
+      <path d="M910.564 680.372 L910.564 719.927" class="cls-3"/>
+      <path d="M959.988 360.271 L959.988 399.826" class="cls-3"/>
+      <path d="M1009.278 360.271 L1009.278 399.826" class="cls-3"/>
+      <path d="M910.564 360.271 L910.564 399.826" class="cls-3"/>
+      <path d="M819.556 540.39 L780 540.39" class="cls-3"/>
+      <path d="M1140.045 540.39 L1100.489 540.39" class="cls-3"/>
+      <path d="M819.556 589.681 L780 589.681" class="cls-3"/>
+      <path d="M1140.045 589.681 L1100.489 589.681" class="cls-3"/>
+      <path d="M819.556 490.966 L780 490.966" class="cls-3"/>
+      <path d="M1140.045 490.966 L1100.489 490.966" class="cls-3"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

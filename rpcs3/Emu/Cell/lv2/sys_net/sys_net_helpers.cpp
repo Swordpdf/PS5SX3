@@ -58,6 +58,16 @@ sys_net_error convert_error(bool is_blocking, int native_error, [[maybe_unused]]
 		// ERROR_CASE(EFAULT);
 		// ERROR_CASE(EINTR);
 
+#ifndef _WIN32
+	// RPCS3-PS5 (m73g): a signal interrupted the call (the hang watch's SIGUSR2, rpcs3/ps5/platform/ps5_hangwatch.h; the console returns
+	// EINTR even with SA_RESTART): nothing was done, so as for a socket with nothing yet, try again. The exception below ended RPCS3's
+	// P2P thread with a fatal error, and the game was stopped for it (inFamous, 2026-10-07).
+	case EINTR:
+		result = SYS_NET_EWOULDBLOCK;
+		name = "EINTR";
+		break;
+#endif
+
 		ERROR_CASE(EBADF);
 		ERROR_CASE(EACCES);
 		ERROR_CASE(EINVAL);
@@ -95,8 +105,24 @@ sys_net_error convert_error(bool is_blocking, int native_error, [[maybe_unused]]
 		name = "WSAENETRESET";
 		break;
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB25: the console's network stack has error numbers of its own above FreeBSD's. 163 is what getpeername() answers for a socket
+	// that is not connected, where FreeBSD answers ENOTCONN: Fight Night Champion's FGGameSim thread asks it of its listening socket after
+	// about half an hour of play, and the exception below ended the game (20 reports in TB24.1).
+	case 163:
+		result = SYS_NET_ENOTCONN;
+		name = "ENOTCONN (PS5 163)";
+		break;
+	default:
+		// Any other number the PS5 adds: an error for that socket call, never the end of the game.
+		sys_net.error("sys_net get_last_error(is_blocking=%d, native_error=%d): unknown socket error, reported to the game as ECONNRESET", is_blocking, native_error);
+		result = SYS_NET_ECONNRESET;
+		name = "unknown";
+		break;
+#else
 	default:
 		fmt::throw_exception("sys_net get_last_error(is_blocking=%d, native_error=%d): Unknown/illegal socket error", is_blocking, native_error);
+#endif
 	}
 
 #ifdef _WIN32

@@ -22,5 +22,15 @@ namespace np
 	void onlinedata_to_presencedetails(const rpcn::friend_online_data& data, bool same_context, T& details);
 
 	bool is_valid_npid(const SceNpId& npid);
+
+	// RPCS3-PS5 (PS5SX3 2026-11-22, AI-assisted): other players as they go into the log.
+	// PS5SX3's logs are shared in public channels, so on PS5 an ID or name becomes a short tag
+	// (the same player keeps the same tag for the whole run; a new random salt every run, so a tag
+	// can't be looked up), an address only says what kind it is and a message only its length.
+	// Other builds print the real values, as before.
+	std::string log_npid(const SceNpId& npid);
+	std::string log_name(std::string_view name);
+	std::string log_ip(u32 addr);
+	std::string log_text(std::string_view text);
 	bool is_same_npid(const SceNpId& npid_1, const SceNpId& npid_2);
 }

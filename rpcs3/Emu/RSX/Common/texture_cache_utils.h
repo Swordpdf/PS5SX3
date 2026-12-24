@@ -472,6 +472,7 @@ namespace rsx
 		block_type blocks[num_blocks];
 		texture_cache_type *m_tex_cache;
 		std::unordered_set<block_type*> m_in_use;
+		bool m_tearing_down = false; // PS5SX3 TB9: clear() is running (the renderer's teardown): see there
 
 	public:
 		atomic_t<u32> m_unreleased_texture_objects = { 0 }; //Number of invalidated objects not yet freed from memory
@@ -540,15 +541,31 @@ namespace rsx
 
 		void clear()
 		{
+			// PS5SX3 TB9: only the renderer's teardown clears the whole storage (texture_cache::clear() from the backend's destroy()). The
+			// surface of a framebuffer section belongs to the surface cache, which the renderer destroys first (VKGSRender::~VKGSRender).
+			// When the RSX thread stops normally its last task unlocks every section while the surfaces live (rsx::thread::do_local_task:
+			// the whole of memory is invalidated as unmapped); when it died on a fatal error, that never ran, framebuffer sections are still
+			// locked here, and unlocking one told its surface, which was freed: the title crashed in the dynamic_cast of vk::as_rtt
+			// (__dynamic_cast < rsx::mm_protect < ranged_storage::clear < vk::texture_cache::clear < ~VKGSRender, in the stop after an RSX
+			// "Verification failed" or "Dead FIFO", 27 times in TB5 to TB8) instead of going back to the menu. A section that goes now
+			// unprotects its memory and drops its surface without touching it: the surface cache frees every surface anyway.
+			m_tearing_down = true;
+
 			for (auto &block : *this)
 			{
 				block.clear();
 			}
 
 			m_in_use.clear();
+			m_tearing_down = false;
 
 			AUDIT(m_unreleased_texture_objects == 0);
 			AUDIT(m_texture_memory_in_use == 0);
+		}
+
+		bool tearing_down() const
+		{
+			return m_tearing_down;
 		}
 
 		void purge_unreleased_sections()
@@ -890,6 +907,10 @@ namespace rsx
 		u64 mem_hash = 0;
 
 		bool locked = false;
+#ifdef RPCS3_PLATFORM_PS5
+		bool ps5_hash4 = false; // ps5sx3-tod-rsx "RSX Fast Paths: thash": mem_hash was made by ps5_hash4_internal (ps5/video/ps5_rsx_fast.h)
+		u64  ps5_hash4_internal() const;
+#endif
 		void init_lockable_range(const address_range32& range);
 		u64  fast_hash_internal() const;
 
@@ -1371,7 +1392,8 @@ namespace rsx
 				set_dirty(false);
 			}
 
-			if (context == rsx::texture_upload_context::framebuffer_storage)
+			// PS5SX3 TB9: not at the renderer's teardown, where the surface may be gone already (ranged_storage::clear()).
+			if (context == rsx::texture_upload_context::framebuffer_storage && !m_storage->tearing_down())
 			{
 				// Lock, unlock
 				auto surface = derived()->get_render_target();

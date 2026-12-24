@@ -8,6 +8,10 @@
 #include "Emu/Cell/ErrorCodes.h"
 #include "Emu/Cell/PPUModule.h"
 #include "Emu/Cell/timers.hpp"
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/Cell/Modules/sceNp.h"
+#include "ps5/platform/ps5_friends.h"
+#endif
 #include "Emu/Cell/lv2/sys_fs.h"
 #include "Emu/Cell/lv2/sys_sync.h"
 
@@ -797,6 +801,15 @@ error_code cellGameBootCheck(vm::ptr<u32> type, vm::ptr<u32> attributes, vm::ptr
 		sfo = psf::load_object(vfs::get(Emu.GetDir() + "PARAM.SFO"));
 		dir = fmt::trim(Emu.GetDir().substr(fs::get_parent_dir_view(Emu.GetDir()).size() + 1), fs::delim);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// (2026-11-22, PS5SX3 "Join and invite") started from a friend's invite in PS5SX3's Game Invites (ps5_friends.h): said as a PS3 says it.
+	if (const auto invite = ps5::friends::boot_invite(Emu.GetTitleID()))
+	{
+		*attributes |= invite->main_type == SCE_NP_BASIC_MESSAGE_MAIN_TYPE_INVITE ? CELL_GAME_ATTRIBUTE_INVITE_MESSAGE : CELL_GAME_ATTRIBUTE_CUSTOM_DATA_MESSAGE;
+		cellGame.notice("cellGameBootCheck: the game was started from a friend's invite");
+	}
+#endif
 
 	*type = _type;
 

@@ -4,10 +4,13 @@
 #include "RB3MidiGuitar.h"
 #include "Emu/Cell/lv2/sys_usbd.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/input/ps5_usb_proguitar.h"
+#endif
+
 LOG_CHANNEL(rb3_midi_guitar_log);
 
-usb_device_rb3_midi_guitar::usb_device_rb3_midi_guitar(const std::array<u8, 7>& location, std::string_view device_name, bool twentytwo_fret)
-	: usb_device_emulated(location)
+void usb_device_rb3_midi_guitar::add_descriptors(bool twentytwo_fret)
 {
 	// For the 22-fret guitar (Fender Squier), the only thing that's different
 	// is the device ID reported by the MIDI Pro Adapter.
@@ -30,6 +33,12 @@ usb_device_rb3_midi_guitar::usb_device_rb3_midi_guitar(const std::array<u8, 7>& 
 
 	usb_device_emulated::add_string("Licensed by Sony Computer Entertainment America");
 	usb_device_emulated::add_string("Harmonix RB3 MIDI Guitar Interface for PlayStation®3");
+}
+
+usb_device_rb3_midi_guitar::usb_device_rb3_midi_guitar(const std::array<u8, 7>& location, std::string_view device_name, bool twentytwo_fret)
+	: usb_device_emulated(location)
+{
+	add_descriptors(twentytwo_fret);
 
 	// connect to midi device
 	midi_in = rtmidi_in_create_default();
@@ -97,6 +106,18 @@ usb_device_rb3_midi_guitar::usb_device_rb3_midi_guitar(const std::array<u8, 7>& 
 
 	rb3_midi_guitar_log.error("Could not find device with name: %s", device_name);
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB23 (AI-assisted): a Wii Fender Mustang's receiver, read by the USB pad reader, feeds this adapter (ps5/input/ps5_usb_proguitar.h):
+// the descriptors and control requests are the 17-fret adapter's as above, its interrupt IN reports are the receiver's own, and there is
+// no MIDI port (midi_in stays null).
+usb_device_rb3_midi_guitar::usb_device_rb3_midi_guitar(const std::array<u8, 7>& location, ps5_receiver receiver)
+	: usb_device_emulated(location), ps5_raw(true), ps5_input(receiver)
+{
+	add_descriptors(false);
+	rb3_midi_guitar_log.success("PS5: MIDI Pro Adapter (17-fret) for the Wii Pro Guitar receiver in USB slot %u: its own reports, no MIDI port", receiver.channel + 1);
+}
+#endif
 
 usb_device_rb3_midi_guitar::~usb_device_rb3_midi_guitar()
 {
@@ -182,8 +203,70 @@ void usb_device_rb3_midi_guitar::control_transfer(u8 bmRequestType, u8 bRequest,
 	}
 }
 
-void usb_device_rb3_midi_guitar::interrupt_transfer(u32 buf_size, u8* buf, u32 /*endpoint*/, UsbTransfer* transfer)
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 TB23: interrupt IN 0x81 gets exactly 27 bytes, the receiver's (the next queued report, the latest again, or the idle one when
+// there was none for 250 ms: ps5_usb_proguitar.h); interrupt OUT 0x02 is taken here (nothing goes to the receiver); anything else, or a
+// buffer too small for a report, fails without a byte written. Done 1 ms later, as RPCS3's adapter does.
+void usb_device_rb3_midi_guitar::ps5_interrupt_transfer(u32 buf_size, u8* buf, u32 endpoint, UsbTransfer* transfer)
 {
+	namespace pg = ps5::input::proguitar;
+
+	transfer->fake = true;
+	transfer->expected_result = HC_CC_NOERR;
+	transfer->expected_time = get_timestamp() + 1'000;
+
+	if (endpoint == pg::ep_out)
+	{
+		transfer->expected_count = buf_size;
+		return;
+	}
+
+	if (endpoint != pg::ep_in || !buf || buf_size < pg::report_size)
+	{
+		transfer->expected_count = 0;
+		transfer->expected_result = EHCI_CC_HALTED;
+
+		if (ps5_refused++ < 8)
+		{
+			rb3_midi_guitar_log.warning("PS5 Pro Guitar (USB slot %u): interrupt transfer on endpoint 0x%x with %u bytes refused (IN 0x81 takes %u bytes or more)",
+				ps5_input.channel + 1, endpoint, buf_size, pg::report_size);
+		}
+
+		return;
+	}
+
+	const u64 now = pg::now_us();
+	const pg::served what = pg::get().pop(static_cast<int>(ps5_input.channel), ps5_input.owner, buf, now);
+	transfer->expected_count = static_cast<u32>(pg::report_size);
+
+	// The first read, then the counts every 10 s in the first minute and every 60 s after.
+	if (!ps5_first_read)
+	{
+		ps5_first_read = now;
+		ps5_last_log = now;
+		rb3_midi_guitar_log.notice("PS5 Pro Guitar (USB slot %u): the game reads the adapter (first report: %s)", ps5_input.channel + 1,
+			what == pg::served::neutral ? "idle, nothing from the receiver yet" : "the receiver's");
+	}
+	else if (pg::log_due(now - ps5_first_read, now - ps5_last_log))
+	{
+		ps5_last_log = now;
+		rb3_midi_guitar_log.notice("PS5 Pro Guitar (USB slot %u): %s", ps5_input.channel + 1, pg::stats_text(pg::get().stats(static_cast<int>(ps5_input.channel))));
+	}
+}
+#endif
+
+void usb_device_rb3_midi_guitar::interrupt_transfer(u32 buf_size, u8* buf, u32 endpoint, UsbTransfer* transfer)
+{
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5_raw)
+	{
+		ps5_interrupt_transfer(buf_size, buf, endpoint, transfer);
+		return;
+	}
+#else
+	static_cast<void>(endpoint);
+#endif
+
 	transfer->fake = true;
 	transfer->expected_count = buf_size;
 	transfer->expected_result = HC_CC_NOERR;

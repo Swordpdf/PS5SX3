@@ -1,0 +1,620 @@
+Version: 1.2
+
+# PS5SX3's own patches: the ones RPCS3's patch database (patch.yml next to this file, shipped byte for byte) does not have. The title loads
+# this file after the database (ps5/platform/ps5_patch_defaults.cpp, ps5_append_shipped_patches), and the patches that are on by default
+# are in ps5sx3_patch_defaults.tsv, under the person's own config/patch_config.yml as the database's are. A patch of the same name in
+# one of the person's own patch files wins over this one, as over the database's (RPCS3 keeps the higher patch version, the person's
+# when they are equal).
+#
+# PS5SX3 TB19.7: one entry here corrects a patch of the database instead (inFamous BCUS98119's "Disable Shadows", at the end): the same
+# hash and name at a higher Patch Version, so RPCS3's loader keeps this one, the database's is never applied, and a person's switch for
+# it in patch_config.yml (the same keys) turns this one on.
+# PS5SX3 TB25: a second one, after it: Uncharted 2 BCUS98123's "Disable Motion Blur", on by default as the database's is (its row of
+# patch_defaults.tsv has the same keys).
+
+# Grand Theft Auto IV (BLUS30127, BLUS30682, NPUB30702): lets the game run on SPU XFloat Accuracy "Approximate" (its shipped settings,
+# game_configs) without falling through the world. ARMSX3's "Approximate collision fix" by jpolo1224 (github.com/ARMSX2/ARMSX3,
+# canary_patches.yml, GPL-2.0), as Lucidic15's GTA IV fix ships it (github.com/Lucidic15/ps5sx3-gta4-fix, 2026-10-14), unchanged.
+#
+# The collision job SpuCollide_psn_final.task.elf starts its searches with 0x7FFFFFFF, the SPU's largest float. On Approximate that
+# value is a NaN, so the search stops before it finds the ground. These 14 lines load 0x7F7FFFFF (FLT_MAX) instead, a number on both
+# settings, so the patch is harmless on Accurate. Offsets are SPU local storage addresses.
+#
+# Made for the executable of BLUS30682 v01.02 and BLUS30127 / NPUB30702 v01.08. The hash names that one collision program, so on any
+# other version nothing is patched: RPCS3.log then shows SpuCollide's "SPU executable hash" without "(<- 14)".
+#
+# PS5SX3 TB15: Grand Theft Auto: Episodes from Liberty City too (NPUB30704, BLUS30524, BLES00887, NPEB00907), with GTA IV's shipped settings
+# (game_configs). At 01.02 the episodes run GTA IV's executable and load this same collision program (the reports' RPCS3.log: SPU-d0a15082...
+# for NPUB30704, BLUS30524 and BLES00887); on the RPCS3 wiki's Accurate a tester's NPUB30704 froze when explosions went off.
+SPU-d0a1508208613e2184fbd64906d34d5f07890033:
+  "ARMSX3 Approximate collision fix":
+    Games:
+      "Grand Theft Auto IV":
+        BLUS30127: [ All ]
+        BLUS30682: [ All ]
+        NPUB30702: [ All ]
+      "Grand Theft Auto: Episodes from Liberty City":
+        NPUB30704: [ All ]
+        BLUS30524: [ All ]
+        BLES00887: [ All ]
+        NPEB00907: [ All ]
+    Author: "jpolo1224 (ARMSX3)"
+    Notes: "Lets the game run with SPU XFloat Accuracy on Approximate without falling through the world."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0c4f4, 0x413fbfd4 ] # ilhu r84,0x7f7f (was 0x413fffd4): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x0e3b0, 0x413fbf90 ] # ilhu r16,0x7f7f (was 0x413fff90): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x0eca0, 0x413fbfa3 ] # ilhu r35,0x7f7f (was 0x413fffa3): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x0f630, 0x413fbf82 ] # ilhu r2,0x7f7f (was 0x413fff82): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x0fa38, 0x413fbf91 ] # ilhu r17,0x7f7f (was 0x413fff91): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x10e30, 0x413fbf9b ] # ilhu r27,0x7f7f (was 0x413fff9b): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x11470, 0x413fbfde ] # ilhu r94,0x7f7f (was 0x413fffde): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x11508, 0x413fbfc4 ] # ilhu r68,0x7f7f (was 0x413fffc4): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x154b0, 0x413fbfbc ] # ilhu r60,0x7f7f (was 0x413fffbc): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x15528, 0x413fbfb2 ] # ilhu r50,0x7f7f (was 0x413fffb2): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x157a0, 0x413fbfcb ] # ilhu r75,0x7f7f (was 0x413fffcb): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x158d8, 0x413fbfa0 ] # ilhu r32,0x7f7f (was 0x413fffa0): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x17098, 0x413fbfbd ] # ilhu r61,0x7f7f (was 0x413fffbd): FLT_MAX instead of the SPU's largest float
+      - [ be32, 0x175f8, 0x413fbfcf ] # ilhu r79,0x7f7f (was 0x413fffcf): FLT_MAX instead of the SPU's largest float
+
+# God of War: Ascension, the Japanese release (BCJS37008) with its update 01.12: RPCS3's own four patches of GOWA.SELF 1.12 (patch.yml next to
+# this file, under the same hash, "# GOWA.SELF 1.12"), byte for byte, with their authors; only the names and the serial's version are this file's.
+#
+# The update makes the game's EBOOT.BIN start GOWA.SELF, and that executable is the same for every release at 01.12: RPCS3.log names it
+# "PPU executable hash: PPU-3a0b43e4..." for BCES01741, BCUS98232, BCAS25016 and BCJS37008 alike, and a hash names exactly one set of bytes.
+# RPCS3's database lists it for the other releases at 01.12 but for BCJS37008 at 01.22, while the Japanese update the testers have says
+# 01.12; RPCS3's engine matches the serial's app version too, so it never applied them there (PS5SX3 TB6 to TB8: no report of BCJS37008 at
+# 01.22). Without Disable MLAA the game waits on its MLAA labels and hangs (upstream RPCS3 issue #17179; the SPU MLAA patch alone does not
+# stop it): in the TB6 to TB8 reports, 17 of the 19 runs of BCJS37008 01.12 with the recommended patches on hung (only "Disable SPU MLAA -
+# God of War: Ascension (01)" applied), against 6 of the 26 of the Asian BCAS25016 01.12, which has these four.
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c:
+  "Disable MLAA (JP 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCJS37008: [ 01.12 ]
+    Author: "illusion, ZEROx"
+    Notes: "RPCS3's Disable MLAA of GOWA.SELF 1.12, for the Japanese release at 01.12 (RPCS3's database names BCJS37008 01.22).\nAllows for the use of Resolution Scaling in this title.\nSet Resolution Scale Threshold to 1x1 for proper scaling of effects."
+    Patch Version: 1.0
+    Patch:
+      - [ byte, 0x0083d007, 0x00 ]
+      - [ be32, 0x00397754, 0x60000000 ]
+      - [ be32, 0x00397784, 0x60000000 ]
+  "Disable Depth of Field (JP 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCJS37008: [ 01.12 ]
+    Author: "ZEROx"
+    Notes: "RPCS3's Disable Depth of Field of GOWA.SELF 1.12, for the Japanese release at 01.12 (RPCS3's database names BCJS37008 01.22)."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0043bcbc, 0x38a00000 ]
+  "Disable Motion Blur (JP 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCJS37008: [ 01.12 ]
+    Author: "ZEROx"
+    Notes: "RPCS3's Disable Motion Blur of GOWA.SELF 1.12, for the Japanese release at 01.12 (RPCS3's database names BCJS37008 01.22)."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0043f210, 0x38a00000 ]
+  "Disable Mesh Trimming (JP 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCJS37008: [ 01.12 ]
+    Author: "Piaomiaojianhen, Ginnntoki, Thor"
+    Notes: "RPCS3's Disable Mesh Trimming of GOWA.SELF 1.12, for the Japanese release at 01.12 (RPCS3's database names BCJS37008 01.22).\nAllows the game to render correctly at higher resolutions than what the PS3 supports."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x00726A24, 0x40800004 ]
+      - [ be32, 0x00741074, 0x40800004 ]
+  # PS5SX3 TB20 (AI-assisted, 2026-11-04 bench, the owner: "make those the defaults"): the game's own PPU traps "MoveLocalMemory dst offset
+  # error" (0x3a2bc0) and "invalid size" (0x3a27d0) seconds after the HECA275 outdoor area streams in: TB19.8's 32 + 12 crash reports at
+  # 01.12 (C-GOWA-MLM, C-PPU-TRAP). Cause: the per-frame SPU job UpdateTexStreaming (kicked at 0x39483c) can still run when the frame end
+  # (0x41dbbc -> ... -> 0x39ec14 -> 0x39ea58) evicts top mips and clears flags 0x2000/0x4000 in the texture request table; its late write
+  # sets 0x2000 again on a record that no longer holds its top mip, the next eviction underflows record+0xc and the heap counter. The guard
+  # is GoWA-pc's (snuri00, 339d83a4): at 0x39ea58, when *(*(r4+0x44)+0xc) < *(r4+0x1c) (unsigned) nothing is evicted; in a consistent state
+  # that never happens, so only the evictions that would underflow are skipped. PS5SX3's addition: the skip clears 0x2000|0x4000 in the
+  # record's table entry (as 0x39ea58 itself does), so the texture streams its top mip in again later. The four callers pass r5 = 0x9B2298
+  # and read none of r0/r3-r12 or CR after the call; the cave uses r0, r11, r12 and cr0. On the owner's PS5 Pro (2026-11-04, savestate
+  # 1_1 at the door, where 7 of 7 runs had trapped): the outdoor area and its cinematic played; RPCS3.log shows "(<- 17)".
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.12 ]
+        BCES01742: [ 01.12 ]
+        BCUS98232: [ 01.12 ]
+        BCAS25016: [ 01.12 ]
+        BCJS37008: [ 01.12, 01.22 ]
+        NPEA00445: [ 01.12 ]
+        NPUA80918: [ 01.12 ]
+        NPHA80258: [ 01.12 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's (snuri00, 339d83a4)"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash after the outdoor area loads: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late, and the stale 'resident' flag is cleared so the texture can stream its top mip in again."
+    Patch Version: 1.1
+    Patch:
+      - [ calloc, 0x0039ea58, 16 ]             # cave of 16 words; calloc adds the branch back to 0x0039ea5c after them
+      - [ be32, 0x00000000, 0x81640044 ]       # +0x00 lwz    r11, 0x44(r4)    record = *(u32*)(slot + 0x44)
+      - [ be32, 0x00000000, 0x8184001C ]       # +0x04 lwz    r12, 0x1c(r4)    eviction size = *(u32*)(slot + 0x1c)
+      - [ be32, 0x00000000, 0x800B000C ]       # +0x08 lwz    r0, 0x0c(r11)    remaining size = *(u32*)(record + 0xc)
+      - [ be32, 0x00000000, 0x7C006040 ]       # +0x0c cmplw  cr0, r0, r12     unsigned, as the game compares sizes
+      - [ be32, 0x00000000, 0x4080002C ]       # +0x10 bge    cr0, +0x2c       not below: the original function (+0x3c)
+      - [ be32, 0x00000000, 0x81850004 ]       # +0x14 lwz    r12, 4(r5)       record base
+      - [ be32, 0x00000000, 0x80050000 ]       # +0x18 lwz    r0, 0(r5)        table base
+      - [ be32, 0x00000000, 0x7D8C5850 ]       # +0x1c subf   r12, r12, r11    record - record base
+      - [ be32, 0x00000000, 0x558CC9FE ]       # +0x20 srwi   r12, r12, 7      / 128
+      - [ be32, 0x00000000, 0x558C2036 ]       # +0x24 slwi   r12, r12, 4      * 16
+      - [ be32, 0x00000000, 0x7D8C0214 ]       # +0x28 add    r12, r12, r0     the record's table entry
+      - [ be32, 0x00000000, 0xA00C0002 ]       # +0x2c lhz    r0, 2(r12)       its flags
+      - [ be32, 0x00000000, 0x70009FFF ]       # +0x30 andi.  r0, r0, 0x9fff   clear 0x4000|0x2000, as 0x39eab0/0x39eab4 do
+      - [ be32, 0x00000000, 0xB00C0002 ]       # +0x34 sth    r0, 2(r12)
+      - [ be32, 0x00000000, 0x4E800020 ]       # +0x38 blr                     back to the caller, nothing evicted
+      - [ be32, 0x00000000, 0xF821FF61 ]       # +0x3c stdu   r1, -160(r1)     0x39ea58's own first instruction
+  # PS5SX3 TB20 (AI-assisted, the owner: "Unlock FPS, cap 60"): RPCS3's "Unlock FPS" of GOWA.SELF 1.12 from its canary list (not in the
+  # database: "Moved FPS 1.12 to canary. TODO: re-add when fixed"; the bytes and notes as published there), for every release at 01.12.
+  # ps5sx3_patch_defaults.tsv pairs it with Vblank Rate 120 and Frame limit 60: those come only where the patch applies, so the other versions
+  # keep the game's shipped 30 cap. Owner's PS5 Pro bench (2026-11-03/04): 44-48 fps native in the heaviest spot, through the outdoor
+  # cinematics; frame generation's Auto stays off with a frame-rate patch (ps5_launcher_framegen.h).
+  # PS5SX3 TB21 (AI-assisted, the owner: "All three"): no longer on by default (its rows left ps5sx3_patch_defaults.tsv). TB20's reports:
+  # 9 crashes on 9 consoles at 1.12, every one with this patch applied (main_thread reads 0x8 at 0x0020afbc, 6 to 82 minutes in), none in
+  # TB19.8's. It stays here, so the Patches page can still turn it on (then without the 120/60 pairing: set Vblank and Frame limit by hand).
+  "Unlock FPS":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.12 ]
+        BCES01742: [ 01.12 ]
+        BCUS98232: [ 01.12 ]
+        BCAS25016: [ 01.12 ]
+        BCJS37008: [ 01.12, 01.22 ]
+        NPEA00445: [ 01.12 ]
+        NPUA80918: [ 01.12 ]
+        NPHA80258: [ 01.12 ]
+    Author: "ZEROx, illusion"
+    Notes: "Unlocks internal timestep calculation. Increase vblank to match your desired framerate."
+    Patch Version: 1.0
+    Patch:
+      - [ bef32, 0x003a52b4, 1000 ]
+      - [ bef32, 0x002d024c, 6667 ]
+
+# God of War: Ascension's updates 01.05, 01.07 and 01.09 (PS5SX3 TB13): their GOWA.SELF carries the game's MLAA SPU program built on other
+# machines, so its hash is none of the three RPCS3's database patches ("Disable SPU MLAA - God of War: Ascension (01)" to "(03)"), and their
+# GOWA.SELF has no PPU Disable MLAA either: nothing stops the MLAA label wait (upstream RPCS3 #17179). TB3-TB12 reports: 49 of 61 sessions
+# at these three versions hung (RSX waiting on 0x50300510/0x50300520), against 1 of 21 at 01.06, 01.08, 01.10 and 01.11, whose GOWA.SELF
+# carries the program the (01) patch matches and gets only that patch.
+#
+# RPCS3.log's "SPU executable hash" dump of the three programs: SPUNAME 'c:/output/src_int6/SPUMLAATask/P' (01.05), 'z:/output/WB/
+# SPUMLAATask/PS3 Pla' (01.07), 'c:/output/src6_int6/SPUMLAATask/' (01.09); the same segments as the (01) program (code 0x3000, 0x9900
+# bytes; data 0xc900, 0x20; bss 0xcc00, 0x32160; NOTE 0x34) and the same 101 function entry points RPCS3's SPU analyser finds (its
+# "Found SPU function(s) at:" list, identical line for line). The hash takes the NOTE (the build path) in, so the three differ from (01)
+# by that path, as (01), (02) and (03) differ among themselves while RPCS3 patches them alike. The patch is RPCS3's SPU_MLAA_05 by
+# Whatcookie (patch.yml next to this file), the one the database applies to those three, unchanged. (The demo NPEA90115's 'PS3 Platinum/
+# SPUMLAATask.spu.elf' has the same segments but other functions: it is another program and is left alone.)
+SPU-115dfd11b13deb0168096669d9a2bb7762ceee6e:
+  "Disable SPU MLAA - God of War: Ascension (01.05)":
+    Games:
+      All:
+        All: [ All ]
+    Author: "Whatcookie"
+    Notes: "RPCS3's Disable SPU MLAA of God of War: Ascension (SPU_MLAA_05), for the MLAA program of the game's update 01.05."
+    Patch Version: 1.5
+    Patch:
+      - [ be32, 0x00004440, 0x40800002 ] # il r2 0
+      - [ be32, 0x000056c4, 0x4080008a ] # il r10 0
+SPU-9111bbc3f0d81ee127c44aaef5d849bfcc19758d:
+  "Disable SPU MLAA - God of War: Ascension (01.07)":
+    Games:
+      All:
+        All: [ All ]
+    Author: "Whatcookie"
+    Notes: "RPCS3's Disable SPU MLAA of God of War: Ascension (SPU_MLAA_05), for the MLAA program of the game's update 01.07."
+    Patch Version: 1.5
+    Patch:
+      - [ be32, 0x00004440, 0x40800002 ] # il r2 0
+      - [ be32, 0x000056c4, 0x4080008a ] # il r10 0
+SPU-f10cebe62a92c78764118b9020cf98a2f87166e8:
+  "Disable SPU MLAA - God of War: Ascension (01.09)":
+    Games:
+      All:
+        All: [ All ]
+    Author: "Whatcookie"
+    Notes: "RPCS3's Disable SPU MLAA of God of War: Ascension (SPU_MLAA_05), for the MLAA program of the game's update 01.09."
+    Patch Version: 1.5
+    Patch:
+      - [ be32, 0x00004440, 0x40800002 ] # il r2 0
+      - [ be32, 0x000056c4, 0x4080008a ] # il r10 0
+
+# Ratchet & Clank Future: Tools of Destruction (BCES00052, BCUS98127 at both of its executables, NPEA00452, NPUA80965): the "Freeze Fix" of the
+# RPCS3 wiki's canary patch page (Help:Game_Patches/Canary) by Juhn (with Alexis and Epicalman for the US executables), word for word, as
+# ARMSX3 ships it (github.com/ARMSX2/ARMSX3, android/armsx3-ui/app/src/main/assets/canary_patches.yml, GPL-2.0). RPCS3's database (patch.yml
+# next to this file) does not carry it: its canary patches are added by hand on the desktop.
+#
+# The game ends every frame by writing a label as the last command before PUT, waits for it on the PPU, reads GET once and then spins until
+# PUT equals that value (upstream RPCS3 issue #19600, by the patch's author). When the read lands before GET has reached PUT the loop never
+# ends: the PPU main thread uses a whole core in the game's own code, the RSX sits on an empty FIFO and no frame comes. The patch moves the
+# loop's branch back so that GET is read again on every pass: the loop ends as soon as GET reaches PUT, and where the original loop would end
+# it does the same, so it cannot change a run that works. PS5SX3 TB13 (commit 037244ac0) also stores GET past a label's command before the
+# label can be seen; this patch is the game-side half, for the case a GET read still comes too early.
+#
+# PS5SX3 reports TB5 to TB12: 9 of the 51 reports of the game (8 consoles; TB7, TB10, TB11.1; BCES00052, BCUS98127, NPUA80965) stopped
+# with exactly that picture in hang.log ("no frame flipped for 8 s": PPU main_thread, rsx::thread and one SPURS kernel or RawSPU each about
+# 1,000 ms of CPU a second), and a tester's BCES00052 three times in one evening on TB10 and TB11, in the first cutscene and in the first
+# level; with SPU Block Size Mega, RSX FIFO Fetch Accuracy Atomic (the default) and Fast, Resolution Scale 100 and 300 alike, so no setting
+# avoids it. A hash names exactly one executable: on any other version nothing is patched.
+PPU-c4e26433d1eed9166eb0c67b6f66b2268f3704e2:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Tools of Destruction":
+        BCES00052: [ All ]
+    Author: "Juhn"
+    Notes: "Fixes the game's random freezes (it reads the RSX's FIFO GET once and waits for PUT to equal it; the patch reads GET again on every pass)."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x005056f0, 0x409efff0 ]
+
+PPU-ec77eaf73a4f55d1c4ece532c3be6db0011e49ca:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Tools of Destruction":
+        NPEA00452: [ All ]
+    Author: "Juhn"
+    Notes: "Fixes the game's random freezes (it reads the RSX's FIFO GET once and waits for PUT to equal it; the patch reads GET again on every pass)."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x00539ee8, 0x409efff4 ]
+
+PPU-f67f3e99077ba256728ffa16800c75e006661158: # 1.00 game version
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Tools of Destruction (1.0 Original)":
+        BCUS98127: [ 01.00 ]
+    Author: "Juhn, Alexis"
+    Notes: "Fixes the game's random freezes (it reads the RSX's FIFO GET once and waits for PUT to equal it; the patch reads GET again on every pass)."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x005056d0, 0x409efff0 ]
+
+PPU-c14042df6304d3e420a9917e6f8e5fc05cc38b4c: # 2.00 game version
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Tools of Destruction (2.0 Greatest Hits)":
+        BCUS98127: [ 01.00 ]
+    Author: "Juhn, Epicalman"
+    Notes: "Fixes the game's random freezes (it reads the RSX's FIFO GET once and waits for PUT to equal it; the patch reads GET again on every pass)."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x00505948, 0x409efff0 ]
+
+PPU-16506d9d5bf692d615645accd24bca1ee1f8f9a6:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Tools of Destruction":
+        NPUA80965: [ All ]
+    Author: "Juhn, Epicalman"
+    Notes: "Fixes the game's random freezes (it reads the RSX's FIFO GET once and waits for PUT to equal it; the patch reads GET again on every pass)."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x0053a208, 0x409efff4 ]
+
+# The other Ratchet & Clank games' "Freeze Fix" of the same page (Help:Game_Patches/Canary), word for word as ARMSX3 ships them (same file,
+# GPL-2.0): names, titles, serials, versions, authors, notes, patch versions and words unchanged. Each one does what Tools of Destruction's
+# does in that game's own end-of-frame loop (the branch that waits for PUT == GET goes back to the GET read, so GET is read on every pass):
+# a no-op where the original loop would end. Every hash is one of RPCS3's database (its Unlock FPS of the same executable, same titles), the
+# database has no freeze fix of them.
+#   A Crack in Time: BCUS98124 01.00 only (Juhn, Jonathan44062). The page has no fix for BCES00511, BCES00748, NPEA00453, NPUA80966, or
+#     BCUS98124 01.20: on those executables nothing is patched.
+#   Quest for Booty: the disc/PSN executable of BCAS20052, BCES00301, NPEA00088, NPEA00106 (as published: not NPJA00033, which RPCS3's
+#     database lists for the same executable) and NPUA80145's own (Juhn).
+#   Nexus / Into the Nexus: BCES01908 and BCES01949 at 01.00 (Juhn, Joenn), and the one 01.01 executable of BCUS99245, NPUA80908,
+#     BCES01908, BCES01949, NPEA00457 (Juhn). Both are named "Freeze fix", as published. (A person who imports the Artemis collection's
+#     "Freeze fix" of that 01.01 executable, the same word at Patch Version 1.2 for NPUA80908 alone, replaces this one: RPCS3 keeps the
+#     higher version of one name.)
+#   All 4 One: 01.03 of BCAS20200, BCES01141, BCES01142, BCUS98175 (Juhn, Hasster); two words. NPEA00356 has no fix on the page.
+#
+# PS5SX3 reports TB5 to TB13 with the same picture in hang.log ("no frame flipped for 8 s": PPU main_thread and rsx::thread each about
+# 1,000 ms of CPU a second, the RSX in run_FIFO, one SPURS kernel polling): A Crack in Time 19 of 66 reports (13 consoles; 4 of them on
+# BCUS98124 01.00, the rest on executables without a published fix), Quest for Booty 6 of 32 (6 consoles; 5 on the executables patched
+# here), All 4 One 1 of 15 (01.03). Into the Nexus' 4 stalls of 13 reports are not this picture (start-up waits).
+PPU-0997e35d2b6738f5cecfda1d76380acca0828365:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: A Crack in Time":
+        BCUS98124: [ 01.00 ]
+    Author: "Juhn, Jonathan44062"
+    Notes: "Fixes game crashes/freezes."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x005cb1c4, 0x409efff4 ]
+
+PPU-f07f7086588a4ea86a28bd768f0cbe710f5b813b:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Quest for Booty":
+        BCAS20052: [ All ]
+        BCES00301: [ All ]
+        NPEA00088: [ All ]
+        NPEA00106: [ All ]
+    Author: "Juhn"
+    Notes: "Fixes game crashes/freezes."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x003eb8b0, 0x409efff0 ]
+
+PPU-1d9e99e1f091cfbdf1714d04e690d9cd816e2971:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank Future: Quest for Booty":
+        NPUA80145: [ All ]
+    Author: "Juhn"
+    Notes: "Fixes game crashes/freezes."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x003eb730, 0x409efff0 ]
+
+PPU-ed460e668a491f5e39f6547f3a24c2f20e2cb39b:
+  "Freeze fix":
+    Games:
+      "Ratchet & Clank: Nexus":
+        BCES01908: [ 01.00 ]
+        BCES01949: [ 01.00 ]
+    Author: "Juhn, Joenn"
+    Notes: "Fixes game crashes/freezes."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x005f7128, 0x4082fff4 ]
+
+PPU-fadb0af6fb7bd0113e88fb9af3eb78fe3be05d08:
+  "Freeze fix":
+    Games:
+      "Ratchet & Clank: Into the Nexus":
+        BCUS99245: [ 01.01 ]
+        NPUA80908: [ 01.01 ]
+      "Ratchet & Clank: Nexus":
+        BCES01908: [ 01.01 ]
+        BCES01949: [ 01.01 ]
+        NPEA00457: [ 01.01 ]
+    Author: "Juhn"
+    Notes: "Fixes game crashes/freezes."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x005f8ca8, 0x4082fff4 ]
+
+PPU-4c819c69904784a56685c31df12f5d492bc0ed64:
+  "Freeze Fix":
+    Games:
+      "Ratchet & Clank: All 4 One":
+        BCAS20200: [ 01.03 ]
+        BCES01141: [ 01.03 ]
+        BCES01142: [ 01.03 ]
+        BCUS98175: [ 01.03 ]
+    Author: "Juhn, Hasster"
+    Notes: "Fixes game crashes/freezes"
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x006910f8, 0x4082fff4 ]
+      - [ be32, 0x006910fc, 0x42800018 ]
+
+# SONIC THE HEDGEHOG (2006; BLUS30008, BLES00028, BLJM60006): the "Graphics Fix" of the RPCS3 wiki's page of the game (Canary Patches) by
+# elad335 (with FlexBy for the European and Japanese executables), word for word. RPCS3's database (patch.yml next to this file) does not
+# carry it. Upstream RPCS3 issue #4122: the 3D objects flicker in and out or are missing (a skybox and the 2D UI) because the PPU pushes a
+# value to an SPU's signal notification register (SNR) while the SPU has not yet read the one before, and the second one is lost; on the
+# PS3 the SPU reads it at once. The patch moves the game's sys_spu_thread_write_snr call to a small block that first calls RPCS3's own
+# HLE function WaitForSPUsToEmptySNRs (rpcs3/Emu/Cell/Modules/HLE_PATCHES.cpp, module RPCS3_HLE_LIBRARY; r3 is the SPU thread, r4 = 3:
+# SNR 1 and 2), which yields until that SPU's SNRs are empty, then does the system call. The owner's own config/patch_config.yml turned it
+# on with the database's Disable Bloom and Disable Radical Blur (2026-10-26); those two are in patch_defaults.tsv for BLUS30008 01.01.
+# (Upstream RPCS3 #19826 and #19851, October 2026, fix the same in the emulator behind a new "SPU MMIO Delay Enabled" setting that RPCS3's
+# configuration database now recommends for the game; this fork does not have that setting.) A hash names exactly one executable.
+PPU-4b46d0161ca657ab16b0a779d9062810ea5ea2dd:
+  "Graphics Fix":
+    Games:
+      "SONIC THE HEDGEHOG":
+        BLUS30008: [ 01.01 ]
+    Author: "elad335"
+    Notes: "Fixes missing graphics."
+    Patch Version: 1.0
+    Patch:
+      - [ calloc, 0x00f07714, 0x04 ]
+      - [ be32, 0x00000000, 0x38800003 ] # li r4, 3
+      - [ jumpf, 0x00000000, "RPCS3_HLE_LIBRARY:WaitForSPUsToEmptySNRs" ] # Args: (SPU ID, 3)
+      - [ be32, 0x00000000, 0x38800000 ] # li r4, 0
+      - [ be32, 0x00000000, 0x44000002 ] # sc
+
+PPU-c1be5dc25994c9b4006295882516c829f8c63707:
+  "Graphics Fix":
+    Games:
+      "SONIC THE HEDGEHOG":
+        BLJM60006: [ 01.01 ]
+    Author: "elad335, FlexBy"
+    Notes: "Fixes missing graphics."
+    Patch Version: 1.0
+    Patch:
+      - [ calloc, 0x00f06c64, 0x04 ]
+      - [ be32, 0x00000000, 0x38800003 ] # li r4, 3
+      - [ jumpf, 0x00000000, "RPCS3_HLE_LIBRARY:WaitForSPUsToEmptySNRs" ] # Args: (SPU ID, 3)
+      - [ be32, 0x00000000, 0x38800000 ] # li r4, 0
+      - [ be32, 0x00000000, 0x44000002 ] # sc
+
+PPU-5fa63817d4349e8b47e6ddd2425fadfd2914a1fa:
+  "Graphics Fix":
+    Games:
+      "SONIC THE HEDGEHOG":
+        BLES00028: [ 02.01 ]
+    Author: "elad335, FlexBy"
+    Notes: "Fixes missing graphics."
+    Patch Version: 1.0
+    Patch:
+      - [ calloc, 0x00f06c68, 0x04 ]
+      - [ be32, 0x00000000, 0x38800003 ] # li r4, 3
+      - [ jumpf, 0x00000000, "RPCS3_HLE_LIBRARY:WaitForSPUsToEmptySNRs" ] # Args: (SPU ID, 3)
+      - [ be32, 0x00000000, 0x38800000 ] # li r4, 0
+      - [ be32, 0x00000000, 0x44000002 ] # sc
+
+PPU-10847518eb618b57777bc2df9d5e9a26eb58f9e3:
+  "Graphics Fix":
+    Games:
+      "SONIC THE HEDGEHOG":
+        BLES00028: [ 01.01 ]
+    Author: "elad335, FlexBy"
+    Notes: "Fixes missing graphics."
+    Patch Version: 1.0
+    Patch:
+      - [ calloc, 0x00f06c64, 0x04 ]
+      - [ be32, 0x00000000, 0x38800003 ] # li r4, 3
+      - [ jumpf, 0x00000000, "RPCS3_HLE_LIBRARY:WaitForSPUsToEmptySNRs" ] # Args: (SPU ID, 3)
+      - [ be32, 0x00000000, 0x38800000 ] # li r4, 0
+      - [ be32, 0x00000000, 0x44000002 ] # sc
+
+# Test Drive Unlimited 2, the European release (BLES00884) with its update 01.04 (PS5SX3 TB18): RPCS3's Disable MLAA by Alexis (patch.yml next
+# to this file), byte for byte. RPCS3.log names BLES00884 01.04's executable "PPU-5a5b581e...", the one BLUS30527 01.06 runs (every report of
+# either from TB13.1 to TB17.4). RPCS3's database lists the patch for BLUS30527 01.06 only, and patch_defaults.tsv has it on there; the engine
+# matches the serial and the app version too, so BLES00884 01.04 never got it ("recommended patches: 0 row(s) for BLES00884") and the game's
+# Patches page did not offer it. A name of this file's, for the reason God of War: Ascension's above have one.
+#
+# This gives the two releases of that executable the same patches; it is not known to stop the game's freezes. The same freeze (the FIFO
+# empty, its last command a label 0x50300830, every render thread in an lwcond wait) hit BLUS30527 01.06 with this patch applied (TB16.3 and
+# TB17, at the loading screen after the network start). The one at the loading screen after the "Install thread" (the profile saved, then a
+# second "Service Wait Loop") froze 5 of 5 runs of BLES00884 01.04 and 6 of 7 runs of the 01.00 executables, which have no Disable MLAA;
+# no run with the patch has gone that way yet.
+PPU-5a5b581eaa8dbfe7dbb9ad7220e815cc98a9700a:
+  "Disable MLAA (EU 01.04)":
+    Games:
+      "Test Drive Unlimited 2":
+        BLES00884: [ 01.04 ]
+    Author: "Alexis"
+    Notes: "RPCS3's Disable MLAA of this executable, for the European release at 01.04 (RPCS3's database names BLUS30527 01.06).\nDisables MLAA. Assisted with AI."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x011D6C28, 0x000000FF ]
+
+# Fallout: New Vegas Ultimate Edition, the European discs RPCS3's database leaves out (PS5SX3 TB18 proposal): BLES01476, BLES01477 and
+# BLES01478 run the same EBOOT.BIN as BLES01475 and BLUS30888 (the reports' RPCS3.log: "PPU executable hash: PPU-43f93d88..." at app version
+# 01.00 for all five), but the database names only BLUS30888 for its "Unlock FPS", BLES01475 for its "60 FPS" and BLUS30888, BLES01475,
+# BLES01478 for its "ActorCause Save Bloat Fix". RPCS3's engine matches the serial too, so on BLES01476 and BLES01477 none of them was ever
+# applied ("[PATCHES] applied: []" in every BLES01476 session, TB5 to TB17) and BLES01478 never got a frame-rate patch.
+# These are the database's "60 FPS" (FlexBy, the BLES01475 one) and "ActorCause Save Bloat Fix" (lStewieAl), byte for byte with their
+# authors; only the names and the serials are this file's.
+#
+# The testers' reports TB8 to TB16 (base PS5s, Resolution Scale 100, frame generation off): with the frame-rate patch BLUS30888 and BLES01475
+# ran at a median of 53.0, 57.2 and 59.8 real frames a second on three consoles (23 to 26 minutes each; a fourth console 29.8 in a 5-minute
+# session); without it the game is held at 30.
+PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e:
+  "60 FPS (EU discs)":
+    Games:
+      "Fallout New Vegas: Ultimate Edition":
+        BLES01476: [ 01.00 ]
+        BLES01477: [ 01.00 ]
+        BLES01478: [ 01.00 ]
+    Author: "FlexBy"
+    Notes: "RPCS3's 60 FPS of this executable (its database names BLES01475), for the other European discs that run it.\nSet the framelimiter to 60, as things will break over 60 FPS."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x00975070, 0x60000000 ]
+  "ActorCause Save Bloat Fix (EU discs)":
+    Games:
+      "Fallout New Vegas: Ultimate Edition":
+        BLES01476: [ 01.00 ]
+        BLES01477: [ 01.00 ]
+    Author: "lStewieAl"
+    Notes: "RPCS3's ActorCause Save Bloat Fix of this executable (its database names BLUS30888, BLES01475 and BLES01478), for BLES01476 and BLES01477.\nFixes an engine bug that saves an unused detecting actors list on all ActorCauses"
+    Patch Version: 1.0
+    Patch:
+      - [ be16, 0x00439D08, 0x4800 ] # b 0x439D40
+      - [ be16, 0x00439718, 0x4800 ] # b 0x43974C
+
+# Blur 1.02 (BLUS30295 and BLES00759 run the same executable at 01.02: 45 TB19 reports, PPU-e3d7f9da...). Two patches from a PS5SX3
+# tester's debugging session (2026-10-31), checked live on a console:
+# - "Light Prepass on GPU": the game's light prepass runs on the GPU instead of the SPUs (its tuning variable
+#   Graphics.Game.LightPrepass.SPU, registered at 0x1d14dc with li r5,1, gets 0). Under RPCS3 the SPU path's tiled light buffer is read
+#   wrong: white blocks around the car and the lobby washed out white after a race (game_configs/config_BLUS30295.yml). With the prepass
+#   on the GPU nothing has to come back from the SPUs, so it needs neither Read Color Buffers nor Handle RSX Memory Tiling, which stay off
+#   for the flashing they caused (TB19.2). On by default (ps5sx3_patch_defaults.tsv).
+# - "Tile bank fix": a workaround for RPCS3's tile bank (sys_rsx package 0x300: tile.bank = base, upstream PR #19785's first fix, open)
+#   for the uncompressed tiles only: a few instructions in the padding after a blr copy the tile's bank into the base's low bits before
+#   cellGcmSetTileInfo. It only matters with Handle RSX Memory Tiling on, which Blur's shipped settings leave off: OFF by default, for
+#   people who try the tester's settings (tiling and Read Color Buffers on, 100 % resolution: above 100 % RPCS3 corrupts the float
+#   read-back, the PR's third fix). v1.0 (all tiles) fixed the blocks but flashed the whole screen for a frame; v1.2 leaves compressed
+#   tiles alone.
+PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67:
+  "Light Prepass on GPU (fixes white blocks)":
+    Games:
+      "Blur":
+        BLUS30295: [ 01.02 ]
+        BLES00759: [ 01.02 ]
+    Author: "a PS5SX3 tester"
+    Notes: "The game's light prepass runs on the GPU instead of the SPUs: no white blocks around the car, no white lobby after a race."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x001d14dc, 0x38a00000 ] # li r5,0 (was li r5,1: Graphics.Game.LightPrepass.SPU's default)
+  "Tile bank fix (with Handle RSX Memory Tiling)":
+    Games:
+      "Blur":
+        BLUS30295: [ 01.02 ]
+        BLES00759: [ 01.02 ]
+    Author: "a PS5SX3 tester"
+    Notes: "Only with Handle RSX Memory Tiling on (off in Blur's shipped settings): the uncompressed tiles get the bank RPCS3 expects (upstream PR #19785, fix 1)."
+    Patch Version: 1.2
+    Patch:
+      - [ be32, 0x003e7194, 0x2c080000 ] # cave: cmpwi r8,0 (uncompressed tile?) (was nop padding after blr)
+      - [ be32, 0x003e7198, 0x40820008 ] # cave: bne +8
+      - [ be32, 0x003e719c, 0x514907be ] # cave: rlwimi r9,r10,0,30,31 (the base's low bits = the bank)
+      - [ be32, 0x003e71a0, 0x4895d054 ] # cave: b 0xd441f4 (cellGcmSetTileInfo's import stub; LR and TOC kept)
+      - [ be32, 0x0036d474, 0x48079d21 ] # bl cave (was bl 0xd441f4)
+      - [ be32, 0x0036d500, 0x48079c95 ] # bl cave (was bl 0xd441f4)
+      - [ be32, 0x00371d34, 0x48075461 ] # bl cave (was bl 0xd441f4)
+      - [ be32, 0x003720dc, 0x480750b9 ] # bl cave (was bl 0xd441f4)
+
+# inFamous, the US disc (BCUS98119; RPCS3.log: "PPU executable hash: PPU-412a9bf3..." at 01.00): RPCS3's "Disable Shadows" by FlexBy with its
+# one word corrected (PS5SX3 TB19.7). It is held out of the recommended patches since TB6 (tools/ps5/patch-policy.yml, `reported`); a person
+# who turned it on by hand crashed. Same hash and name as the database's, Patch Version 1.1: RPCS3's loader keeps this one (patch.yml's 1.0
+# is never applied) and the person's switch for it in patch_config.yml switches this one. Still off by default.
+#
+# The function at 0x00257a48, as the reports' disassembly shows it (the patched word in place):
+#   00257a3c  clrldi r3,r24,32       r3: what the mode-2 path below hands on
+#   00257a40  lwz    r4,0xc4(r9)     the shadow mode
+#   00257a44  cmpwi  cr7,r4,0
+#   00257a48  <a branch on cr7>      mode 0: the patch's word. The database writes li r3,0x3e8 (0x386003e8)
+#   00257a4c  cmpwi  cr7,r4,2
+#   00257a50  beq    cr7,0x257b38    mode 2
+#   00257a54  li r0,0x90 ...         any other mode: the epilogue
+#   00257b38  mr     r4,r3
+#   00257b3c  clrldi r5,r27,32
+#   00257b40  mr     r3,r31
+#   00257b44  bl     0x2559a8        reads 0xa8(r4)
+# The word only has to take the mode-0 branch out (mode 0 then leaves the way the other modes do); li r3,0x3e8 does that but also puts 1000
+# in r3, and the first time the game uses shadow mode 2, 0x2559a8 gets 1000 in r4 and reads 0x3e8 + 0xa8 = 0x490: "Access violation reading
+# location 0x490" in main_thread at 0x00257a34 (the return after bl 0x336bc8; RPCS3's PPU LLVM code keeps the last indirect branch target as
+# the CIA) or 0x00257b38, with LR 0x257b48, r4 = 0x3e8 and r8 = r10 = 0x498 (0x3e8 + 0xb0) in every dump. PS5SX3 reports TB5 to TB19.6 at
+# hand: 18 of the 33 runs of this executable with the patch applied ended there, 2 to 91 minutes in; none of the 205 runs without it (154
+# hours) did. A nop takes the branch out and leaves r3 alone: mode 0 skips its own path as with the database's word, and mode 2 runs as in
+# the unpatched game. (The PSN and EU executables' "Disable Shadows" write 0x419e00f0 at the same place, beq cr7,+0xf0:
+# mode 0 to the mode-2 path, which in this executable is 0x257b38 too; r3 is left alone there as well.)
+PPU-412a9bf323b4743de21658a286f71dbe82cad807:
+  "Disable Shadows":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "FlexBy (corrected by PS5SX3)"
+    Notes: "Turns the shadows off for speed. PS5SX3's correction of the database's patch for this disc: its word (li r3,1000) also broke a pointer the game uses for one shadow mode, and the game crashed minutes in; this one only removes the branch."
+    Patch Version: 1.1
+    Patch:
+      - [ be32, 0x00257a48, 0x60000000 ] # nop (the database's word: 0x386003e8, li r3,0x3e8)
+
+# Uncharted 2: Among Thieves, the US disc 01.00 (BCUS98123; RPCS3.log: "PPU executable hash: PPU-9fe364d4..."): RPCS3's "Disable Motion Blur"
+# by ZEROx and illusion with its two addresses corrected (PS5SX3 TB25). The database gives this executable the addresses of the other 01.00
+# executable (PPU-7b8a70c2..., the uc2_Disc_100_mb anchor), but in this one the code from about 0x72e000 to 0x77f000 sits 0x18 bytes higher:
+# the database's own "Disable Mesh Trimming" of this hash already writes 0x72ec54, the anchor's 0x72ec3c + 0x18. At 0x75a7e4 the database's
+# byte turns the epilogue's addi r1,r1,0x2b0 into a branch, so the function returns with its 0x2b0-byte frame still on the stack (RPCS3 issue
+# #17961, 2026-10-15, from the disassembly). The patch is one of the recommended ones, so every 01.00 run had it: in the TB24.1 reports all 8
+# runs of this executable on 4 consoles ended 13-29 s after the game's second first frame, main_thread executing 0xf7bd6c (unmapped) after
+# the return to 0x67fc4 with r1 = 0xd0040140, its caller's frame 0xd00403f0 less 0x2b0, in every dump. The 01.09 executable, with its own
+# addresses, ran 4 and 6 minutes on one of those consoles without this crash. Same hash, name, game, serial and version as the database's,
+# Patch Version 1.3: RPCS3's loader keeps this one, the database's is never applied, and the recommended list's row turns this one on.
+PPU-9fe364d48b610e4b0a1c41d526bec9b1b2039c07:
+  "Disable Motion Blur":
+    Games:
+      "Uncharted 2: Among Thieves":
+        BCUS98123: [ 01.00 ]
+    Author: "ZEROx, illusion (corrected by PS5SX3)"
+    Notes: "Turns the motion blur off. PS5SX3's correction of the database's patch for this disc: its two addresses were the other 01.00 executable's, 0x18 bytes short, and the first one broke a function's return; the game crashed seconds into play."
+    Patch Version: 1.3
+    Patch:
+      - [ byte, 0x0075a7fc, 0x41 ] # bne -> beq on the motion blur flag (mem address: 0x0e9b64f); the database's 0x0075a7e4 is addi r1,r1,0x2b0
+      - [ byte, 0x0075b46c, 0x40 ] # beq -> bne on the motion blur flag (the database's: 0x0075b454)

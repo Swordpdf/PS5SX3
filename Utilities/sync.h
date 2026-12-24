@@ -19,6 +19,11 @@
 #include <fcntl.h>
 #elif __APPLE__
 #include <os/os_sync_wait_on_address.h>
+#elif defined(RPCS3_PLATFORM_PS5)
+#include <sys/types.h>
+#include <sys/umtx.h>
+#include <cerrno>
+#include <ctime>
 #endif
 
 #ifdef _WIN32
@@ -116,6 +121,44 @@ inline int futex(volatile void* uaddr, int futex_op, uint val, const timespec* t
 		}
 	}
 	}
+	errno = EINVAL;
+	return -1;
+#elif defined(RPCS3_PLATFORM_PS5)
+	// RPCS3-PS5 (TB15.3): the console's kernel is FreeBSD's, whose _umtx_op waits on and wakes a private 32-bit word as Linux's
+	// private futex does (libkernel exports it to titles). Up to TB15.2 the atomic wait engine (rpcs3/util/atomic.cpp) used its
+	// USE_STD branch on the console instead: a std::mutex and std::condition_variable per waiter, so every wake-up was a mutex lock
+	// and unlock plus pthread_cond_broadcast, which is _umtx_op(UMTX_OP_CV_BROADCAST) on the kernel's condition variable. Midnight
+	// Club LA's SPU threads were inside that call for 8-25 % of their time on a CPU (ripwatch, TB15.2), and in system calls for
+	// 56-66 % in a busy minute. UMTX_OP_WAKE_PRIVATE takes the wait queue's lock only; CV_BROADCAST also marks the queue busy, as the
+	// waiter's UMTX_OP_CV_WAIT does, which the SPU threads' timed reservation waits enter and leave every 100 us.
+	switch (futex_op)
+	{
+	case FUTEX_WAIT_PRIVATE:
+	{
+		// Returns at once when the word no longer holds val, as futex() does (FreeBSD returns 0 there, Linux EAGAIN: the callers
+		// look at the word again either way). The timeout is relative, on the monotonic clock.
+		::_umtx_time ut{};
+		void* size = nullptr;
+		void* ptime = nullptr;
+
+		if (timeout)
+		{
+			ut._timeout = *timeout;
+			ut._flags = 0;
+			ut._clockid = CLOCK_MONOTONIC;
+			size = reinterpret_cast<void*>(sizeof(ut));
+			ptime = &ut;
+		}
+
+		return ::_umtx_op(const_cast<void*>(uaddr), UMTX_OP_WAIT_UINT_PRIVATE, val, size, ptime);
+	}
+	case FUTEX_WAKE_PRIVATE:
+	{
+		return ::_umtx_op(const_cast<void*>(uaddr), UMTX_OP_WAKE_PRIVATE, val, nullptr, nullptr);
+	}
+	}
+
+	// The bitset operations have no FreeBSD counterpart; nothing here uses them (atomic.cpp waits on and wakes whole words).
 	errno = EINVAL;
 	return -1;
 #else

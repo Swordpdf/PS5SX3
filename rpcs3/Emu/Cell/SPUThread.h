@@ -274,8 +274,10 @@ public:
 				}
 			}
 
-			// Return true if count has changed from 0 to 1, this condition is considered satisfied even if we pushed a value directly to the special storage for waiting SPUs
-			return { (old & bit_count) == 0, 1, (old & bit_wait) != 0, true };
+			// The count before the push (0 or 1): a push to an empty channel goes 0 -> 1 (also a value pushed directly to the special storage for waiting SPUs).
+			// PS5SX3 TB23: upstream RPCS3 227e8c1079 (2026-10-14): this was `== 0`, the opposite, so push_snr's `old_count < count` was false whenever
+			// the channel was empty: no SPU_EVENT_S1/S2 and (TB22) no wake-up wait for a Raw SPU's signal write (Rio)
+			return { static_cast<u8>((old & bit_count) != 0 ? 1 : 0), 1, (old & bit_wait) != 0, true };
 		}
 	}
 
@@ -858,6 +860,12 @@ public:
 	std::array<std::array<u8, 16>, SPU_LS_SIZE / 128> eventstat_wait_time{};
  
 	void push_snr(u32 number, u32 value);
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB22): upstream RPCS3 #19851's PPU write to an SPU's SPU_In_MBox (SPUThread.cpp), and the head start this SPU gets
+	// after a PPU's mailbox or signal write (ps5/platform/ps5_title_quirks.h spu_mmio_head_start_us; 0: RPCS3's timing).
+	bool push_in_mbox(u32 value);
+	u32 mmio_head_start_us() const;
+#endif
 	static void do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8* ls);
 	bool do_dma_check(const spu_mfc_cmd& args);
 	bool do_list_transfer(spu_mfc_cmd& args);

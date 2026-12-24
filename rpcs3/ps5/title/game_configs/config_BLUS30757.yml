@@ -1,0 +1,47 @@
+# Need for Speed: The Run (BLUS30757). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them.
+# TB5-TB13.1: 157 sessions on 25 consoles at RPCS3's 60 Hz vblank, and none got past the intro: the game flips 150-350 frames
+# (5-12 s at 30 fps; on a first boot 1-3 frames after the caches are built), then no frame again. The game's JobManager PPU thread
+# stops flipping, every PPU thread sits in a system call (the main thread polls with sys_timer_usleep), the job manager's SPUs spin,
+# and RSX either waits on an empty FIFO, times out on an NV406E semaphore acquire (0x60300030), or ends in "Dead FIFO commands queue
+# state" after a "possible desync event". Upstream RPCS3 lists the game among those that need a raised VBlank Frequency to get
+# past the intro (#15116: "at least 1800Hz"; #8387: above 300 Hz goes in-game, and the higher the steadier; #14444 is the RSX fatal
+# error). The wiki's settings (game_configs_wiki) stay as they are.
+# The vblank rate is required ("# required"): it goes over a configuration file of the person's own too (RPCS3's saved file holds 60).
+# 2026-10-27 review of the testers' logs (TB18 proposal): frame limit 60 (was 30) and frame generation off (ps5-defaults.yml).
+# TB14.1-TB17.4 (vblank 1800; 72 sessions on 25 consoles): the game stops at its first load (its "ClientLoad" thread starts after the EA
+# logos and the intro, 329-801 frames in, median 546) when its flips are held at 30: 47 of the 47 sessions that got there with frame
+# generation on (18 consoles, every one turned on by Auto; on a 60 Hz display it holds the game at about 30 whatever the limit: it stopped at
+# limit 60, Auto and PS3 Native too, on 4 consoles) and 2 of 2 with it off at frame limit 30 (1 console, both first boots; one flipped
+# again 36 s later). The RSX's FIFO stays empty (GET = PUT, the last label 0x60300400 = 2), the main thread calls sys_timer_usleep in a
+# loop, the JobManager PPU thread and the six JM_SPU threads spin (three other "frames again" were a home-menu restart or the quit itself).
+# With frame generation off at frame limit 60, 3 of 3 sessions that reached the load (3 consoles: US 01.03, US 01.00, EU 01.00; one passed
+# it again after a restart) went straight through at 29.6-30.9 frames a second (the game keeps its own 30: 24.8-27.6 a minute in play).
+# Two more so set (TB14.1, 1 console) ended before the load on an access violation at 0x0 that no later non-Pro session repeated; the
+# same set-up (01.03, 300%) went through on TB16.3. RPCS3's config database names Frame limit Infinite (no limit) for the game. Frame
+# limit 60 here (30 before; a number, as Auto would follow the vblank rate to 1800); frame generation is off for the game in
+# ps5-defaults.yml (Frame Generation Off Required). The options sheet's Frame rate limit still wins over it.
+# Still open: all 3 then ended in "Dead FIFO commands queue state" (76 and 82 s after the first frame; the third froze 86 s in, was
+# restarted from the home menu and ended so 102 s after its frames came back), each after "Sink request spans multiple allocated blocks"
+# from the JM_SPU program at 0x0337c (a DMA flush of GPU-written memory, likely Write Color Buffers' readback: on in all 3) and a "possible
+# desync event": upstream RPCS3 #14444 (open; #8387: "RSX crashes commonly occurs when WCB is enabled").
+# PS5SX3 TB19 (2026-10-30): TB18 and TB19 (vblank 1800, frame limit 60, frame generation off; the config database's Write and Read Color
+# Buffers on) get in-game, and then 8 of 8 crash reports of the game end in "Dead FIFO commands queue state" (TB18: 4 reports, TB19: 4,
+# the 4 of TB19 on 4 consoles; EU and US; 100 to 470 s after the game started; triage C-RSX-DEADFIFO). Each comes a few seconds after "Sink request spans multiple
+# allocated blocks" from the JM_SPU program at 0x0337c (an SPU's access makes the RSX flush a GPU-written colour buffer back to memory:
+# Write Color Buffers' path) and then "possible desync event" or "RET found without corresponding CALL": the commands the RSX reads were
+# overwritten. Not TB6's fix (de22879ef, a failed FIFO read while waiting for PUT): the game simply never got this far before TB14.
+# Upstream #14444's recipe for the crash starts with "Enable Write Color Buffers"; #8387: "RSX crashes commonly occurs when WCB is
+# enabled"; #19606 (FIFO GET, held on ps5sx3-tb181-fifoget) gave "Freeze without fatal error" there. So Write Color Buffers is off for
+# the game (required: over a file of the person's own, which holds the database's true; the options sheet still wins). The cost, from
+# #8387 on a PC: darker lighting and some ground missing without it. Untested on a console: a TB19.2 check.
+# PS5SX3 TB19.4 (2026-10-31): a TB19.2 tester's run had these settings applied (vblank 1800, Write Color Buffers off) and still ended in
+# "Dead FIFO commands queue state" 106 s in, after the same "Sink request spans multiple allocated blocks" from JM_SPU at 0x0337c and 21
+# "RET found without corresponding CALL". So Write Color Buffers was not the whole cause. Read Color Buffers (still the database's true)
+# sends data through the same DMA flush path: it is off now as the next A/B step (required, like Write Color Buffers; the options sheet
+# still wins). If the crash stays, Handle RSX Memory Tiling off is the next one to try. Untested on a console.
+Video:
+  Vblank Rate: 1800  # required
+  Frame limit: "60"
+  Write Color Buffers: false  # required
+  Read Color Buffers: false  # required

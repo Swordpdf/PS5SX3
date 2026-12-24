@@ -27,9 +27,22 @@ namespace rsx
 			{
 				released++;
 			}
+
+			void reset()
+			{
+				acquired = 0;
+				released = 0;
+			}
 		};
 
 		static ticket_semaphore_t s_trophy_semaphore;
+
+#ifdef RPCS3_PLATFORM_PS5
+		void trophy_notification::reset_queue()
+		{
+			s_trophy_semaphore.reset();
+		}
+#endif
 
 		trophy_notification::trophy_notification()
 		{

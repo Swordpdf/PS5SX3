@@ -1,0 +1,120 @@
+# PS5SX3's own patches that are on by default (ps5sx3_patches.yml next to this file), in the form of patch_defaults.tsv: hash, patch, game
+# title, serial, app version (the keys of RPCS3's patch_config.yml), the kind, and the settings a frame-rate patch needs ('-': none). Written
+# by hand: patch_defaults.tsv is generated from RPCS3's database, this file is not (tools/ps5/tests/patch_defaults_test.py checks it).
+#
+# PS5SX3 TB9: an eighth column, "required", says that the game needs the patch to run: it is put in even when the game's recommended patches
+# are off (its Recommended settings switch, config/no-game-defaults.txt, config/no-default-patches.txt, a boot.txt run), and only the person's
+# own switch for that patch in patch_config.yml (the Patches pages write it) turns it off. Never a frame-rate patch (its settings would not be
+# set). A required row may name one of RPCS3's patches that patch_defaults.tsv already lists: it is then that row, marked (the title reads
+# the two lists as one, ps5_patch_rows.cpp merge_own).
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto IV	BLUS30127	All	fix	-
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto IV	BLUS30682	All	fix	-
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto IV	NPUB30702	All	fix	-
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto: Episodes from Liberty City	NPUB30704	All	fix	-
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto: Episodes from Liberty City	BLUS30524	All	fix	-
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto: Episodes from Liberty City	BLES00887	All	fix	-
+SPU-d0a1508208613e2184fbd64906d34d5f07890033	ARMSX3 Approximate collision fix	Grand Theft Auto: Episodes from Liberty City	NPEB00907	All	fix	-
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA (JP 01.12)	God of War: Ascension	BCJS37008	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable Depth of Field (JP 01.12)	God of War: Ascension	BCJS37008	01.12	visual	-
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable Motion Blur (JP 01.12)	God of War: Ascension	BCJS37008	01.12	visual	-
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable Mesh Trimming (JP 01.12)	God of War: Ascension	BCJS37008	01.12	res	-
+#
+# God of War: Ascension waits on its MLAA labels and does not get in without RPCS3's Disable MLAA (upstream RPCS3 issue #17179). TB8: the five
+# runs of one console with the game's Recommended settings off had no patch applied and hung at the same frame (about 1,820 for BCES01741,
+# 1,348 for BCUS98232, both at 01.00, whose executables have only the SPU MLAA patch); a run of BCES01741 01.00 with that patch applied played
+# 14,041 frames. Marked here: RPCS3's own Disable MLAA of GOWA.SELF 1.04 and 1.12 for every release (BCJS37008 at 01.22, as RPCS3's database
+# has it; its 01.12 is the row above), and the database's three SPU MLAA patches of the game (an SPU program's, for every game: the programs
+# are this game's). The discs without the update (01.00) have no PPU Disable MLAA in the database; the log says so when such a version runs.
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	BCES01741	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	BCES01742	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	BCUS98232	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	BCAS25016	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	BCJS37008	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	NPEA00445	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	NPUA80918	01.04	visual	-	required
+PPU-3a63ecc6e9b81a984d2fe0a481febc3e26b57810	Disable MLAA	God of War: Ascension	NPHA80258	01.04	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	BCES01741	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	BCES01742	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	BCUS98232	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	BCAS25016	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	BCJS37008	01.22	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	NPEA00445	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	NPUA80918	01.12	visual	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	Disable MLAA	God of War: Ascension	NPHA80258	01.12	visual	-	required
+SPU-7cd211ff1cbd33163eb0711440dccbb3c1dbcf6c	Disable SPU MLAA - God of War: Ascension (01)	All	All	All	visual	-	required
+SPU-1549476fe258150ff9f902229ffaed69a932a9c1	Disable SPU MLAA - God of War: Ascension (02)	All	All	All	visual	-	required
+SPU-77ce25dab2a5ca1d96038cc3dc57c50c705ce38c	Disable SPU MLAA - God of War: Ascension (03)	All	All	All	visual	-	required
+# PS5SX3 TB13: the same SPU MLAA patch for the MLAA program of the updates 01.05, 01.07 and 01.09 (ps5sx3_patches.yml says how they were found).
+SPU-115dfd11b13deb0168096669d9a2bb7762ceee6e	Disable SPU MLAA - God of War: Ascension (01.05)	All	All	All	visual	-	required
+SPU-9111bbc3f0d81ee127c44aaef5d849bfcc19758d	Disable SPU MLAA - God of War: Ascension (01.07)	All	All	All	visual	-	required
+SPU-f10cebe62a92c78764118b9020cf98a2f87166e8	Disable SPU MLAA - God of War: Ascension (01.09)	All	All	All	visual	-	required
+# PS5SX3 TB20: the eviction guard of GOWA.SELF 1.12 (ps5sx3_patches.yml says what it does): the 'MoveLocalMemory dst offset error'
+# and 'invalid size' traps after the outdoor area loads were 44 of TB19.8's crash reports at 01.12 (C-GOWA-MLM, C-PPU-TRAP). Required,
+# as the MLAA patches: on with the game's Recommended settings off too; the person's own switch for it in patch_config.yml still wins.
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	BCES01741	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	BCES01742	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	BCUS98232	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	BCAS25016	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	BCJS37008	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	BCJS37008	01.22	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	NPEA00445	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	NPUA80918	01.12	fix	-	required
+PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c	PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap)	God of War: Ascension	NPHA80258	01.12	fix	-	required
+# PS5SX3 TB20 put RPCS3's canary Unlock FPS of GOWA.SELF 1.12 (ps5sx3_patches.yml) here as a frame-rate row paired with Vblank Rate 120 and
+# Frame limit 60. PS5SX3 TB21 (AI-assisted, the owner: "All three"): taken out, so it is off by default again. TB20's reports: 9 crashes on
+# 9 consoles at 1.12, every one with it applied (main_thread reads 0x8 at 0x0020afbc, 6 to 82 minutes in; none in TB19.8's), and RPCS3
+# moved it out of its database ("TODO: re-add when fixed"). The patch stays in ps5sx3_patches.yml: the Patches page can still turn it on.
+# 1.12 runs at the shipped 30 with frame generation's Auto on (ps5-defaults.yml, Frame Generation Auto On); a game at 1.04 is still updated
+# to 1.12, where the eviction guard is (shelf_versions.h, decide_update_hold's `needed`).
+#
+# PS5SX3 TB13.1: Ratchet & Clank Future: Tools of Destruction's "Freeze Fix" (ps5sx3_patches.yml says where it is from and what it does), on with
+# the game's recommended patches, as the GTA IV fix above.
+PPU-c4e26433d1eed9166eb0c67b6f66b2268f3704e2	Freeze Fix	Ratchet & Clank Future: Tools of Destruction	BCES00052	All	fix	-
+PPU-ec77eaf73a4f55d1c4ece532c3be6db0011e49ca	Freeze Fix	Ratchet & Clank Future: Tools of Destruction	NPEA00452	All	fix	-
+PPU-f67f3e99077ba256728ffa16800c75e006661158	Freeze Fix	Ratchet & Clank Future: Tools of Destruction (1.0 Original)	BCUS98127	01.00	fix	-
+PPU-c14042df6304d3e420a9917e6f8e5fc05cc38b4c	Freeze Fix	Ratchet & Clank Future: Tools of Destruction (2.0 Greatest Hits)	BCUS98127	01.00	fix	-
+PPU-16506d9d5bf692d615645accd24bca1ee1f8f9a6	Freeze Fix	Ratchet & Clank Future: Tools of Destruction	NPUA80965	All	fix	-
+#
+# PS5SX3 TB14.1: the other Ratchet & Clank games' "Freeze Fix" (ps5sx3_patches.yml says where they are from), on with the game's recommended
+# patches, as Tools of Destruction's above. One row for each serial and version a patch names (Nexus' are named "Freeze fix", as published).
+PPU-0997e35d2b6738f5cecfda1d76380acca0828365	Freeze Fix	Ratchet & Clank Future: A Crack in Time	BCUS98124	01.00	fix	-
+PPU-f07f7086588a4ea86a28bd768f0cbe710f5b813b	Freeze Fix	Ratchet & Clank Future: Quest for Booty	BCAS20052	All	fix	-
+PPU-f07f7086588a4ea86a28bd768f0cbe710f5b813b	Freeze Fix	Ratchet & Clank Future: Quest for Booty	BCES00301	All	fix	-
+PPU-f07f7086588a4ea86a28bd768f0cbe710f5b813b	Freeze Fix	Ratchet & Clank Future: Quest for Booty	NPEA00088	All	fix	-
+PPU-f07f7086588a4ea86a28bd768f0cbe710f5b813b	Freeze Fix	Ratchet & Clank Future: Quest for Booty	NPEA00106	All	fix	-
+PPU-1d9e99e1f091cfbdf1714d04e690d9cd816e2971	Freeze Fix	Ratchet & Clank Future: Quest for Booty	NPUA80145	All	fix	-
+PPU-ed460e668a491f5e39f6547f3a24c2f20e2cb39b	Freeze fix	Ratchet & Clank: Nexus	BCES01908	01.00	fix	-
+PPU-ed460e668a491f5e39f6547f3a24c2f20e2cb39b	Freeze fix	Ratchet & Clank: Nexus	BCES01949	01.00	fix	-
+PPU-fadb0af6fb7bd0113e88fb9af3eb78fe3be05d08	Freeze fix	Ratchet & Clank: Into the Nexus	BCUS99245	01.01	fix	-
+PPU-fadb0af6fb7bd0113e88fb9af3eb78fe3be05d08	Freeze fix	Ratchet & Clank: Into the Nexus	NPUA80908	01.01	fix	-
+PPU-fadb0af6fb7bd0113e88fb9af3eb78fe3be05d08	Freeze fix	Ratchet & Clank: Nexus	BCES01908	01.01	fix	-
+PPU-fadb0af6fb7bd0113e88fb9af3eb78fe3be05d08	Freeze fix	Ratchet & Clank: Nexus	BCES01949	01.01	fix	-
+PPU-fadb0af6fb7bd0113e88fb9af3eb78fe3be05d08	Freeze fix	Ratchet & Clank: Nexus	NPEA00457	01.01	fix	-
+PPU-4c819c69904784a56685c31df12f5d492bc0ed64	Freeze Fix	Ratchet & Clank: All 4 One	BCAS20200	01.03	fix	-
+PPU-4c819c69904784a56685c31df12f5d492bc0ed64	Freeze Fix	Ratchet & Clank: All 4 One	BCES01141	01.03	fix	-
+PPU-4c819c69904784a56685c31df12f5d492bc0ed64	Freeze Fix	Ratchet & Clank: All 4 One	BCES01142	01.03	fix	-
+PPU-4c819c69904784a56685c31df12f5d492bc0ed64	Freeze Fix	Ratchet & Clank: All 4 One	BCUS98175	01.03	fix	-
+#
+# PS5SX3 TB17.3: SONIC THE HEDGEHOG (2006)'s "Graphics Fix" (ps5sx3_patches.yml says where it is from and what it does), on with the game's
+# recommended patches, for each of the four executables it names. The database's Disable Bloom and Disable Radical Blur (BLUS30008 01.01,
+# the only executable it has them for) are on in patch_defaults.tsv already.
+PPU-4b46d0161ca657ab16b0a779d9062810ea5ea2dd	Graphics Fix	SONIC THE HEDGEHOG	BLUS30008	01.01	fix	-
+PPU-c1be5dc25994c9b4006295882516c829f8c63707	Graphics Fix	SONIC THE HEDGEHOG	BLJM60006	01.01	fix	-
+PPU-5fa63817d4349e8b47e6ddd2425fadfd2914a1fa	Graphics Fix	SONIC THE HEDGEHOG	BLES00028	02.01	fix	-
+PPU-10847518eb618b57777bc2df9d5e9a26eb58f9e3	Graphics Fix	SONIC THE HEDGEHOG	BLES00028	01.01	fix	-
+#
+# PS5SX3 TB18: Test Drive Unlimited 2, BLES00884 01.04: RPCS3's Disable MLAA of its executable (ps5sx3_patches.yml), on with the game's
+# recommended patches as the database's same patch is for BLUS30527 01.06 (patch_defaults.tsv: visual), the other release of that executable.
+# Not required: no run shows the game needs it.
+PPU-5a5b581eaa8dbfe7dbb9ad7220e815cc98a9700a	Disable MLAA (EU 01.04)	Test Drive Unlimited 2	BLES00884	01.04	visual	-
+#
+# PS5SX3 TB18 (proposal): Fallout: New Vegas Ultimate Edition's European discs that RPCS3's database leaves out (ps5sx3_patches.yml says why):
+# the database's 60 FPS (a frame-rate row, with the setting the database's own row of it gives BLES01475) and ActorCause Save Bloat Fix, under
+# names of this file's. A frame-rate row here only copies one of the database's, bytes and setting alike (patch_defaults_test.py checks it).
+PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	60 FPS (EU discs)	Fallout New Vegas: Ultimate Edition	BLES01476	01.00	fps	Video/Frame limit=60
+PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	60 FPS (EU discs)	Fallout New Vegas: Ultimate Edition	BLES01477	01.00	fps	Video/Frame limit=60
+PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	60 FPS (EU discs)	Fallout New Vegas: Ultimate Edition	BLES01478	01.00	fps	Video/Frame limit=60
+PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	ActorCause Save Bloat Fix (EU discs)	Fallout New Vegas: Ultimate Edition	BLES01476	01.00	fix	-
+PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	ActorCause Save Bloat Fix (EU discs)	Fallout New Vegas: Ultimate Edition	BLES01477	01.00	fix	-
+PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67	Light Prepass on GPU (fixes white blocks)	Blur	BLUS30295	01.02	fix	-
+PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67	Light Prepass on GPU (fixes white blocks)	Blur	BLES00759	01.02	fix	-

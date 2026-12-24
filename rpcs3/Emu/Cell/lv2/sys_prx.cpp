@@ -26,6 +26,10 @@ extern bool ppu_initialize(const ppu_module<lv2_obj>&, bool check_only = false, 
 extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release = false);
 extern void ppu_manual_load_imports_exports(u32 imports_start, u32 imports_size, u32 exports_start, u32 exports_size, std::basic_string<char>& loaded_flags);
 
+#ifdef RPCS3_PLATFORM_PS5
+extern bool sysutil_exit_game_requested();
+#endif
+
 LOG_CHANNEL(sys_prx);
 
 // <string: firmware sprx, int: should hle if 1>
@@ -781,6 +785,20 @@ error_code _sys_prx_unload_module(ppu_thread& ppu, u32 id, u64 flags, vm::ptr<sy
 	sys_prx.success("_sys_prx_unload_module(id=0x%x, flags=0x%x, pOpt=*0x%x): name='%s'", id, flags, pOpt, prx->name);
 
 	prx->mutex.lock_unlock();
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB18.2: once the game was sent the exit request it is leaving, and another of its threads can still be in the module: the
+	// module is unloaded (its ID is gone), but its memory and the PPU code compiled for it stay until the emulation stops and frees them.
+	// Twisted Metal's Quit Game unloads libspurs_jq and libfiber while its SpuPostFX thread still polls cellSpursJobQueuePortTrySync: the
+	// call landed in the freed module (1.06: executing 0x1c03c58, reading 0x1c11064), the exit froze until the 6 s timeout, and in a third
+	// of the runs the stop's recovery of that thread failed (ppu_register_range, then vm::close) and closed PS5SX3: 31 reports on 13
+	// consoles, TB3 to TB18.1.
+	if (sysutil_exit_game_requested())
+	{
+		sys_prx.warning("_sys_prx_unload_module(): '%s' keeps its memory until the emulation stops (the game is leaving after the exit request)", prx->name);
+		return CELL_OK;
+	}
+#endif
 
 	if (prx->hle_data)
 	{

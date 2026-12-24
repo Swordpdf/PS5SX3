@@ -152,7 +152,14 @@ namespace rsx
 		home_menu_settings_video::home_menu_settings_video(s16 x, s16 y, u16 width, u16 height, bool use_separators, home_menu_page* parent)
 			: home_menu_settings_page(x, y, width, height, use_separators, parent, get_localized_string(localized_string_id::HOME_MENU_SETTINGS_VIDEO))
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: at most 300% from the in-game menu (720p x 3 = the console's 4K output). The slider is applied live, and TB5 testers who
+			// swept it to 375-800% ran the RSX thread out of memory or past the GPU's image size limit within a second (God of War: Ascension
+			// surface cache 4.7 GB then VK_ERROR_OUT_OF_DEVICE_MEMORY / ensure; Final Fantasy XIII-2 "image larger than the limit" at 800%).
+			add_unsigned_slider(&g_cfg.video.resolution_scale_percent, localized_string_id::HOME_MENU_SETTINGS_VIDEO_RESOLUTION_SCALE_PERCENT, "%", 25, {}, {}, 25, 300);
+#else
 			add_unsigned_slider(&g_cfg.video.resolution_scale_percent, localized_string_id::HOME_MENU_SETTINGS_VIDEO_RESOLUTION_SCALE_PERCENT, "%", 25);
+#endif
 			add_unsigned_slider(&g_cfg.video.min_scalable_dimension, localized_string_id::HOME_MENU_SETTINGS_VIDEO_RESOLUTION_SCALE_THRESHOLD, "px", 1);
 
 			add_dropdown(&g_cfg.video.vsync, localized_string_id::HOME_MENU_SETTINGS_VIDEO_VSYNC);

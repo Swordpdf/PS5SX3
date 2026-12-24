@@ -19,6 +19,16 @@
 
 LOG_CHANNEL(patch_log, "PAT");
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (ps5/platform/ps5_patch_defaults.cpp): the patch database the title ships, the patches that are on by default, and the settings a frame-rate patch brings.
+void ps5_patch_defaults_fill(patch_engine::patch_map& config_map);
+void ps5_append_shipped_patches(patch_engine::patch_map& map);
+bool ps5_shipped_patch_quiet(const std::string& path, bool replaced);
+void ps5_patch_applied(const std::string& hash, const std::string& description, const std::string& patch_version);
+bool ps5_patch_borrow(const std::string& hash, const std::string& description);
+bool ps5_patch_load_skips(const std::string& hash, const std::string& description); // PS5SX3 TB22: a savestate's executable: the required rows only
+#endif
+
 template <>
 void fmt_class_string<YAML::NodeType::value>::format(std::string& out, u64 arg)
 {
@@ -186,6 +196,17 @@ bool patch_engine::load(patch_map& patches_map, const std::string& path, std::st
 		patch_log.fatal("Failed to load patch file %s:\n%s", path, error);
 		return false;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (TB8.1): a patch file whose top level is not a map (one word, an error page saved as a .yml) made root[patch_key::version]
+	// below throw YAML::BadSubscript; nothing caught it on the shelf's Patches page, and the title ended a few seconds after every start.
+	if (!root.IsMap())
+	{
+		append_log_message(log_messages, "Fatal Error: The file is not a patch file (its top level is not a map)!");
+		patch_log.error("Failed to load patch file %s: its top level is not a map (YAML node type %d), so it is left out", path, static_cast<int>(root.Type()));
+		return false;
+	}
+#endif
 
 	// Load patch config to determine which patches are enabled
 	patch_map patch_config;
@@ -639,13 +660,25 @@ bool patch_engine::load(patch_map& patches_map, const std::string& path, std::st
 
 				if (!ok || !version_is_bigger)
 				{
-					append_log_message(log_messages, fmt::format("A higher or equal patch version already exists ('%s' vs '%s') for %s: %s (in file %s)", info.patch_version, existing_version, main_key, description, path), &patch_log.warning);
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5: the shipped database repeats most of what a person's own copy of RPCS3's file holds: counted, not logged one by one.
+					if (!ps5_shipped_patch_quiet(path, false))
+#endif
+					{
+						append_log_message(log_messages, fmt::format("A higher or equal patch version already exists ('%s' vs '%s') for %s: %s (in file %s)", info.patch_version, existing_version, main_key, description, path), &patch_log.warning);
+					}
+
 					continue;
 				}
 
 				if (!importing)
 				{
-					patch_log.warning("A lower patch version was found ('%s' vs '%s') for %s: %s (in file %s)", existing_version, info.patch_version, main_key, description,  container.patch_info_map[description].source_path);
+#ifdef RPCS3_PLATFORM_PS5
+					if (!ps5_shipped_patch_quiet(path, true))
+#endif
+					{
+						patch_log.warning("A lower patch version was found ('%s' vs '%s') for %s: %s (in file %s)", existing_version, info.patch_version, main_key, description,  container.patch_info_map[description].source_path);
+					}
 				}
 			}
 
@@ -906,6 +939,12 @@ void patch_engine::append_title_patches(std::string_view title_id)
 
 	// Regular patch.yml
 	load(m_map, fmt::format("%s%s_patch.yml", get_patches_path(), title_id));
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the patch database the title ships, after the person's own files (the same patch in two files: RPCS3 keeps the higher version,
+	// the earlier one when equal).
+	ps5_append_shipped_patches(m_map);
+#endif
 }
 
 void unmap_vm_area(std::shared_ptr<vm::block_t>& ptr)
@@ -1479,6 +1518,17 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 	// Sort patches into different vectors based on their serial and version
 	for (const auto& [description, patch] : container.patch_info_map)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB22: an executable that loads from a savestate gets only the patches the game needs to run (Emu/Cell/PPUModule.cpp,
+		// ps5_patch_load_from_savestate; without ps5.yml "Savestate Patches").
+		if (ps5_patch_load_skips(name, description))
+		{
+			continue;
+		}
+
+		bool serial_listed = false; // PS5SX3 TB19.4: whether a title of the entry names this game (or every game)
+#endif
+
 		// Find out if this patch is enabled
 		for (const auto& [title, serials] : patch.titles)
 		{
@@ -1501,6 +1551,10 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 			{
 				continue;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			serial_listed = true;
+#endif
 
 			const patch_app_versions& app_versions = ::at32(serials, found_serial);
 			std::string found_app_version;
@@ -1565,6 +1619,17 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 				break;
 			}
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB19.4: an entry that does not name this game, for this very executable (the hash), whose frame-rate patch the title's list
+		// turns on for another disc of it: run it with its own defaults (ps5/platform/ps5_patch_defaults.cpp, ps5_patch_borrow).
+		if (!serial_listed && ps5_patch_borrow(name, description))
+		{
+			std::shared_ptr<patch_info> p_ptr = std::make_shared<patch_info>(patch);
+			p_ptr->actual_config_values = p_ptr->default_config_values;
+			patches_for_this_serial_and_this_version.emplace_back(p_ptr);
+		}
+#endif
 	}
 
 	// Sort specific patches after global patches
@@ -1605,6 +1670,12 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 				{
 					patch_log.success("Applied patch (hash='%s', description='%s', author='%s', patch_version='%s', file_version='%s') (<- %u)",
 						patch->hash, patch->description, patch->author, patch->patch_version, patch->version, applied_total.size() - old_size);
+
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5: a frame-rate patch of the recommended list brings its settings (Vblank Rate, Frame limit, ...) when it is applied;
+					// PS5SX3 TB8: and the session log names every patch applied ("[PATCHES] applied: [...]").
+					ps5_patch_applied(patch->hash, patch->description, patch->patch_version);
+#endif
 				}
 			}
 		}
@@ -1977,6 +2048,12 @@ bool patch_engine::remove_patch(const patch_info& info)
 patch_engine::patch_map patch_engine::load_config()
 {
 	patch_map config_map{};
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the patches that are on by default for the running game go in first. The person's own patch_config.yml is read over them below,
+	// so its entries (Enabled: true or false) always win, and a file that does not parse leaves them in place.
+	ps5_patch_defaults_fill(config_map);
+#endif
 
 	const std::string path = get_patch_config_path();
 	patch_log.notice("Loading patch config file %s", path);

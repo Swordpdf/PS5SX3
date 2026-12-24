@@ -1,5 +1,9 @@
 #include "stdafx.h"
 #include "VKGSRender.h"
+#ifdef RPCS3_PLATFORM_PS5
+void ps5_draw_caches_purge(); // VKVertexBuffers.cpp (m64, m67)
+#include "ps5/video/ps5_rsx_memory.h" // TB6
+#endif
 #include "vkutils/buffer_object.h"
 #include "vkutils/memory.h"
 #include "Emu/RSX/Overlays/overlay_manager.h"
@@ -9,11 +13,167 @@
 #include "upscalers/bilinear_pass.hpp"
 #include "upscalers/fsr_pass.h"
 #include "upscalers/nearest_pass.hpp"
+#include "upscalers/nis/nis_pass.h"   // PS5SX3 (2026-11-15): NVIDIA Image Scaling
+#include "upscalers/sgsr/sgsr_pass.h" // PS5SX3 (2026-11-15): Snapdragon Game Super Resolution 1
+#ifdef RPCS3_PS5_FSR4
+#include "upscalers/fsr4_pass.h"
+#endif
 #include "util/asm.hpp"
 #include "util/video_provider.h"
 
 extern atomic_t<bool> g_user_asked_for_screenshot;
 extern atomic_t<recording_mode> g_recording_mode;
+
+#ifdef RPCS3_PLATFORM_PS5
+// The PS5 profiler's GPU profile (rpcs3/ps5/video/ps5_gpuprof.cpp): the statistics of each frame the render thread has flipped.
+extern void ps5_gpuprof_rsx_frame(u32 draw_calls, u32 submits, s64 setup_us, s64 vertex_upload_us, s64 texture_upload_us, s64 draw_exec_us, s64 flip_us,
+	u32 vertex_cache_requests, u32 vertex_cache_misses, u32 program_lookups, u32 program_elided);
+// The resolution the game's frame was rendered at and the one it is shown at (the performance overlay's "RES" line on the PS5).
+extern void ps5_note_flip_resolution(u32 render_width, u32 render_height, u32 output_width, u32 output_height);
+#include "ps5/video/ps5_framedump.h"
+#include "ps5/video/ps5_framegen.h"
+#include "ps5/video/ps5_display.h"
+#include "ps5/video/ps5_latency.h"
+#include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_sessionlog.h"
+#include "ps5/platform/ps5_platform.h" // TB19.6: notify
+#include "ps5/launcher/ps5_launcher_framegen.h"
+
+namespace
+{
+	// m73: frame generation's state (ps5/video/ps5_framegen.h): one renderer at a time; released by ~VKGSRender (ps5_framegen_release).
+	struct ps5_framegen_state
+	{
+		std::unique_ptr<ps5::framegen::interpolator> fg;
+		VkDevice device = VK_NULL_HANDLE;
+		std::vector<VkSemaphore> acquire_semaphores; // a ring of pairs for the extra presents
+		std::vector<VkSemaphore> present_semaphores;
+		u32 next_semaphore = 0;
+		bool active = false;
+		bool reset_next = true;
+		bool failed = false;   // creation failed: not tried again in this renderer
+		bool busy = false;     // TB19.6: the flip is using the interpolator (ps5_framegen_drop_for_memory waits for the next relief)
+		bool saved = false;    // the frame limit and V-Sync it changed, to put back
+		frame_limit_type saved_limit = frame_limit_type::_auto;
+		vsync_mode saved_vsync = vsync_mode::off;
+		f64 saved_second_limit = 0.0; // m74: RPCS3's "Second Frame Limit", which the latency hold uses
+		f64 applied_second_limit = -1.0;
+		u32 applied_limit = umax; // m73b: the "Frame Generation Limit" put in the frame limit (umax: none yet)
+		bool calibration_logged = false; // m73c
+		bool fsr_logged = false;         // PS5SX3 2026-11-15: the frames it reads are FSR's upscale (said once)
+		u64 presents = 0;
+		u64 skipped = 0;
+
+		// m73b: the pacing. The game's frames come every interval_ms (a running mean); the generated frame is presented `repeats`
+		// times (FIFO: one refresh each) before the game's frame, about half of the interval.
+		std::chrono::steady_clock::time_point last_flip{};
+		double interval_ms = 0.0;
+		u32 repeats = 1;
+		u32 generated = 0; // m74: frames generated a game frame (0: not chosen yet)
+
+		// m74: the latency: a present that waited for an image means the swapchain's queue was full (every frame shown that much later)
+		bool backlog = false;
+		u64 stat_waits = 0;
+		double stat_wait_max = 0.0;
+		u64 stat_backlog_skips = 0;
+
+		// m73b: the [FRAMEGEN] status line every 10 s
+		std::chrono::steady_clock::time_point stat_start{};
+		u64 stat_flips = 0;
+		u64 stat_generated = 0;
+		u64 stat_presents = 0;
+
+		// TB13.2: Auto's watch over the game's own frame rate (ps5/launcher/ps5_launcher_framegen.h), at each of its flips. TB18: the judge
+		// (it starts the game without frame generation and measures it)
+		ps5::launcher::auto_judge judge;
+		std::chrono::steady_clock::time_point watch_last{};
+		bool judge_said = false; // PS5SX3 TB19: the log said which seconds the judge takes
+	};
+
+	frame_limit_type ps5_framegen_limit_type(u32 fps)
+	{
+		// m74: another rate than 30, 50 or 60 (40 for 3 frames shown for each on 120 Hz) is RPCS3's second frame limit under 60
+		return fps == 30 ? frame_limit_type::_30 : fps == 50 ? frame_limit_type::_50 : frame_limit_type::_60;
+	}
+
+	bool ps5_framegen_custom_limit(u32 fps)
+	{
+		return fps && fps != 30 && fps != 50 && fps != 60;
+	}
+
+	ps5_framegen_state& ps5_fg()
+	{
+		static ps5_framegen_state s;
+		return s;
+	}
+}
+
+// TB19.6: VKGSRender::on_vram_exhausted (the RSX thread), when the renderer ran out of video memory: frame generation's images and buffers
+// go and it stays off in this renderer (failed: the next flip puts back the frame limit and V-Sync it changed), once, with a notification,
+// unless ps5.yml's "Frame Generation Off On Low Memory" is false. True when something was released.
+bool ps5_framegen_drop_for_memory(VkDevice device)
+{
+	ps5_framegen_state& s = ps5_fg();
+
+	if (!s.fg || s.busy || !ps5::framegen::off_on_low_memory())
+	{
+		return false;
+	}
+
+	vkDeviceWaitIdle(device);
+
+	if (s.fg->ready())
+	{
+		vk::remove_framebuffers_with_image(s.fg->frame_image());
+		vk::remove_framebuffers_with_image(s.fg->previous_image());
+	}
+
+	const u32 w = s.fg->width(), h = s.fg->height();
+	s.fg->destroy();
+	s.fg.reset();
+	s.failed = true;
+
+	ps5::log::warning("FRAMEGEN", "the game ran out of video memory: frame generation's %ux%u images released, frame generation off for the rest "
+		"of this game (ps5.yml's Frame Generation Off On Low Memory: false keeps it)", w, h);
+	ps5::sessionlog::event("frame generation turned off: the game ran out of video memory");
+	ps5::platform::notify("Frame generation turned off: the game ran out of video memory");
+	return true;
+}
+
+// ~VKGSRender, after the device went idle.
+void ps5_framegen_release()
+{
+	ps5_framegen_state& s = ps5_fg();
+
+	if (s.fg)
+	{
+		ps5::log::info("FRAMEGEN", "released: %llu game frames, %llu frames generated, %llu extra presents, %llu skipped",
+			static_cast<unsigned long long>(s.fg->frames()), static_cast<unsigned long long>(s.fg->interpolated()),
+			static_cast<unsigned long long>(s.presents), static_cast<unsigned long long>(s.skipped));
+		if (s.fg->ready())
+		{
+			vk::remove_framebuffers_with_image(s.fg->frame_image()); // m73c: the calibration's framebuffers on its frames
+			vk::remove_framebuffers_with_image(s.fg->previous_image());
+		}
+		s.fg->destroy();
+		s.fg.reset();
+	}
+
+	ps5::latency::forget_framegen_active(); // TB11: the next renderer's first swapchain asks ps5::framegen::wanted() again
+
+	for (VkSemaphore sem : s.acquire_semaphores) vkDestroySemaphore(s.device, sem, nullptr);
+	for (VkSemaphore sem : s.present_semaphores) vkDestroySemaphore(s.device, sem, nullptr);
+
+	if (s.saved)
+	{
+		g_cfg.video.frame_limit.set(s.saved_limit);
+		g_cfg.video.vsync.set(s.saved_vsync);
+		g_cfg.video.second_frame_limit.set(s.saved_second_limit);
+	}
+
+	s = {};
+}
+#endif
 
 namespace
 {
@@ -77,11 +237,12 @@ bool VKGSRender::reinitialize_swapchain()
 	}
 	ensure(m_queued_frames.empty());
 
-	// Discard the current upscaling pipeline if any
-	m_upscaler.reset();
-
 	// Drain all the queues
 	vkDeviceWaitIdle(*m_device);
+
+	// Discard the current upscaling pipeline only after the GPU is idle. This is
+	// required by temporal upscalers whose context owns descriptors and history.
+	m_upscaler.reset();
 
 	// Clean the FBO caches
 	for (u32 i = 0; i < m_swapchain->get_swap_image_count(); ++i)
@@ -109,6 +270,9 @@ bool VKGSRender::reinitialize_swapchain()
 
 	// Re-initialize CPU frame contexts
 	m_max_async_frames = m_swapchain->get_swap_image_count();
+#ifdef RPCS3_PLATFORM_PS5
+	m_max_async_frames = ps5::latency::frames_in_flight(m_max_async_frames, ps5::latency::swapchain_images()); // TB11: 2 (ps5_latency.h)
+#endif
 	m_frame_context_storage.resize(m_max_async_frames);
 	for (auto& ctx : m_frame_context_storage)
 	{
@@ -174,6 +338,11 @@ void VKGSRender::present(vk::frame_context_t *ctx)
 			swapchain_unavailable = true;
 			break;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// TB11: the input's age at this present, the frames in flight (this one and those queued before it), the [GS] latency line
+		ps5::latency::note_present(::size32(m_queued_frames) + 1, m_swapchain->get_swap_image_count());
+#endif
 	}
 
 	// Presentation image released; reset value
@@ -187,7 +356,19 @@ void VKGSRender::advance_queued_frames()
 
 	// Run video memory balancer
 	m_device->rebalance_memory_type_usage();
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 TB16: a safe point for the surface cache to drop unused targets under fatal pressure (VKRenderTargets.h, ps5_evict_allowed).
+	m_rtts.ps5_evict_allowed = true;
 	vk::vmm_check_memory_usage();
+	if (ps5::rsxfast::on(ps5::rsxfast::rtcap))
+	{
+		// 2026-11-21 RSX Fast Paths "rtcap": the surface cache's budget held at every frame end (VKRenderTargets.cpp ps5_cap_to_budget)
+		m_rtts.ps5_cap_to_budget();
+	}
+	m_rtts.ps5_evict_allowed = false;
+#else
+	vk::vmm_check_memory_usage();
+#endif
 
 	// m_rtts storage is double buffered and should be safe to tag on frame boundary
 	m_rtts.trim(*m_current_command_buffer, vk::vmm_determine_memory_load_severity());
@@ -199,6 +380,9 @@ void VKGSRender::advance_queued_frames()
 	vk::remove_unused_framebuffers();
 
 	m_vertex_cache->purge();
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_draw_caches_purge(); // m64, m67: "RSX Fast Paths: indices, vcache" keep index arrays and several-block vertex draws for one frame (VKVertexBuffers.cpp)
+#endif
 	m_current_frame->tag_frame_end();
 
 	m_queued_frames.push_back(m_current_frame);
@@ -228,6 +412,19 @@ void VKGSRender::queue_swap_request()
 			m_current_frame->present_wait_semaphore,
 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
 	}
+
+#ifdef RPCS3_PS5_FSR4
+	// The FSR4 SDK permits another dispatch on a context only after the previous
+	// one has completed. Keep this first integration deliberately conservative;
+	// a future multi-context implementation can remove this hard queue sync.
+	if (m_output_scaling == output_scaling_mode::fsr4)
+	{
+		if (const VkResult result = vkQueueWaitIdle(m_device->get_graphics_queue()); result != VK_SUCCESS)
+		{
+			vk::die_with_error(result);
+		}
+	}
+#endif
 
 	// Set up a present request for this frame as well
 	present(m_current_frame);
@@ -424,6 +621,11 @@ vk::viewable_image* VKGSRender::get_present_source(/* inout */ vk::present_surfa
 
 void VKGSRender::flip(const rsx::display_flip_info_t& info)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// TB19.4: the descriptor pools of pipelines that have not drawn for a while go back (VKProgramPipeline.h).
+	vk::glsl::ps5_trim_descriptor_pools();
+#endif
+
 	// Check swapchain condition/status
 	if (!m_swapchain->supports_automatic_wm_reports())
 	{
@@ -438,6 +640,20 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	{
 		swapchain_unavailable = true;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// TB11 (ps5/video/ps5_latency.h): the swapchain has the fewest images unless frame generation presents (it needs more: several presents
+	// a game frame); when that changes, a new one of the other kind.
+	{
+		const bool fg_now = ps5::framegen::wanted() && !ps5_fg().failed;
+		ps5::latency::set_framegen_active(fg_now);
+
+		if (fg_now != ps5::latency::swapchain_made_for_framegen() && !ps5::latency::swapchain_images())
+		{
+			should_reinitialize_swapchain = true;
+		}
+	}
+#endif
 
 	if (swapchain_unavailable || should_reinitialize_swapchain)
 	{
@@ -582,16 +798,751 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		buffer_height = present_info.height;
 	}
 
+	// The upscaler for this flip (g_cfg's Output Scaling Mode, read every flip). RPCS3-PS5 (PS5SX3, 2026-11-15): made here, before frame
+	// generation reads the frame (it used to be made only for the plain path below), so that both paths scale the frame the same way.
+	// "FSR 4" in a build without the FSR 4 SDK (rpcs3/ps5/CMakeLists.txt, PS5_FSR4_SDK) runs FSR 1: it used to fall to bilinear without a word
+	// (TB13-TB21 reports: 475 sessions started with it, 302 of 824 in-game menu changes picked it).
+	const auto select_upscaler = [this]()
+	{
+		const output_scaling_mode output_scaling = g_cfg.video.output_scaling.get();
+
+		if (m_upscaler && m_output_scaling == output_scaling)
+		{
+			return;
+		}
+
+		m_output_scaling = output_scaling;
+
+		if (m_output_scaling == output_scaling_mode::nearest)
+		{
+			m_upscaler = std::make_unique<vk::nearest_upscale_pass>();
+		}
+		else if (m_output_scaling == output_scaling_mode::fsr)
+		{
+			m_upscaler = std::make_unique<vk::fsr_upscale_pass>();
+		}
+		else if (m_output_scaling == output_scaling_mode::nis)
+		{
+			m_upscaler = std::make_unique<vk::nis_upscale_pass>();
+		}
+		else if (m_output_scaling == output_scaling_mode::sgsr)
+		{
+			m_upscaler = std::make_unique<vk::sgsr_upscale_pass>();
+		}
+#ifdef RPCS3_PS5_FSR4
+		else if (m_output_scaling == output_scaling_mode::fsr4)
+		{
+			m_upscaler = std::make_unique<vk::fsr4_upscale_pass>();
+		}
+#elif defined(RPCS3_PLATFORM_PS5)
+		else if (m_output_scaling == output_scaling_mode::fsr4)
+		{
+			rsx_log.warning("PS5: Output Scaling Mode \"FidelityFX Super Resolution 4\" is not in this build: FidelityFX Super Resolution 1 instead");
+			m_upscaler = std::make_unique<vk::fsr_upscale_pass>();
+		}
+#endif
+		else
+		{
+			m_upscaler = std::make_unique<vk::bilinear_upscale_pass>();
+		}
+	};
+
 	if (info.emu_flip)
 	{
 		evaluate_cpu_usage_reduction_limits();
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// m73: frame generation (ps5/video/ps5_framegen.h, ps5.yml "Frame Generation"). The frame halfway between the game's previous
+	// frame and this one is presented first, then this frame as usual, with full V-Sync (FIFO: each present is shown for at least a
+	// refresh, in order). m73b: the game keeps its own frame rate unless "Frame Generation Limit" holds it (m73 always held it at
+	// 30), and the generated frame is presented as many times as about half of the game's frame interval takes in refreshes (once
+	// at 45 or 60 fps on a 120 Hz display, twice at 30). Both settings it changes are put back when it goes off.
+	if (info.emu_flip)
+	{
+		ps5_framegen_state& fgs = ps5_fg();
+		const bool queue_ok = image_to_flip && (image_to_flip->current_queue_family == VK_QUEUE_FAMILY_IGNORED ||
+			image_to_flip->current_queue_family == m_current_command_buffer->get_queue_family());
+		// TB13.2: Auto's part in the run at a display below 100 Hz. TB18 (ps5/launcher/ps5_launcher_framegen.h, auto_judge): the game starts without
+		// frame generation and is measured: 30 s at 30 or less by itself turns it on, 20 s at ~60 leaves it off for the run, and while it is on a
+		// check now and then (sooner on a hint from the limiter's sleep, or when the game misses refreshes with it) turns it off for a few seconds.
+		// TB13.2-TB17's watch went the other way (on first, off when the limiter slept 20 s) and missed games that wait for the vblank themselves.
+		{
+			const auto now = std::chrono::steady_clock::now();
+			const double waited_ms = ps5::latency::take_limiter_wait_us() / 1000.0;
+			const double dt_ms = fgs.watch_last == std::chrono::steady_clock::time_point{} ? 0.0 : std::chrono::duration<double, std::milli>(now - fgs.watch_last).count();
+			fgs.watch_last = now;
+			const double hz_auto = ps5::video::last_display_mode().hz;
+
+			// (a display rate not known yet counts as 60 Hz, as the launcher's decision counted it: Auto started the game off and must decide)
+			if (ps5::framegen::auto_may_change() && hz_auto < 100.0 && !fgs.failed)
+			{
+				// a frame limit of 30 that holds the game without frame generation (the person's, the game's settings, Auto with a vblank rate of 30, a
+				// second frame limit of 30): frame generation costs it nothing. While it is on, the limits in g_cfg are its own (Frame Generation Limit,
+				// the latency hold): the person's are the saved ones.
+				// PS5SX3 TB18: PS3 Native (a flip waits for the vblank the game asks for: RPCS3's config database gives it to Tales of Graces f,
+				// Tekken Tag Tournament 2, Valkyria Chronicles, ...) is no limit of 30: a game may ask for every vblank (Graces f's battles run at 60,
+				// its field at 30). Only with a vblank rate of 30 or less is it one. Otherwise Auto measures the game at its own PS3 rate as any other.
+				// With frame generation on, RSXThread.cpp keeps PS3 Native's vblank wait and holds the flip in whole vblanks (the first vblank at or
+				// after the hold's time), the time it keeps a ready flip back counted as the limiter's sleep: a game made for 30 gets frame generation
+				// after 30 s and keeps its rate with it, 60 shown at its speed (the hold puts one flip off by a vblank every 10 s or so: no hint); a
+				// game that asks for 60 is held at 30, one vblank of every two counted as the limiter's sleep, and the hint and the checks turn frame
+				// generation off. A game that queues 2 or more frames ahead of its flips is held back a vblank at most of them and looks ready early
+				// to the hint: the check finds it at 30 by itself and turns frame generation on again (about 5 checks in 15 minutes, as before TB18).
+				const frame_limit_type own_limit = fgs.active && fgs.saved ? fgs.saved_limit : g_cfg.video.frame_limit.get();
+				const double own_second = fgs.active && fgs.saved ? fgs.saved_second_limit : static_cast<double>(g_cfg.video.second_frame_limit.get());
+				const bool limited_to_30 = own_limit == frame_limit_type::_30 ||
+					((own_limit == frame_limit_type::_auto || own_limit == frame_limit_type::_ps3) && g_cfg.video.vblank_rate.get() <= 30) ||
+					(own_second >= 0.1 && own_second <= 30.5);
+
+				using judge_t = ps5::launcher::auto_judge;
+				// PS5SX3 TB19: only seconds of play turn it on (the session log's word on the last second: ps5_sessionlog.h, g_last_second);
+				// films, menus, loads, compiles and the first 20 s after the first frame under 50 fps pause the counts
+				const u8 last = ps5::sessionlog::g_last_second.load(std::memory_order_relaxed);
+				const ps5::launcher::second_kind kind = last <= 2 ? static_cast<ps5::launcher::second_kind>(last) : ps5::launcher::second_kind::unknown;
+				const bool gated = kind != ps5::launcher::second_kind::unknown;
+
+				if (!fgs.judge_said && gated)
+				{
+					fgs.judge_said = true;
+					ps5::log::info("FRAMEGEN", "Auto: only gameplay seconds (the game running, RPCS3's RSX thread at 0.3 cores or more, no shader, PPU or SPU "
+						"compiling, 20 s or more after the first frame) turn frame generation on; films, menus, loads and compiles under 50 fps pause its "
+						"counts (at 50 or more they count toward the 20 s at ~60, as before)");
+				}
+
+				const judge_t::step st = fgs.judge.add(dt_ms, waited_ms, limited_to_30, kind);
+				// " (12 s of films, menus, loads or compiles in between left out)"
+				const std::string left_out = st.left_out >= 1.0 ? fmt::format(" (%.0f s of films, menus, loads or compiles in between left out)", st.left_out) : std::string();
+				const char* const secs = gated ? "gameplay seconds" : "s";
+
+				switch (st.act)
+				{
+				case judge_t::action::turn_on:
+					if (!ps5::framegen::auto_switch(true))
+					{
+						break;
+					}
+
+					if (st.reason == judge_t::why::capped_at_30)
+					{
+						ps5::log::info("FRAMEGEN", "Auto: frame generation on: a frame limit of 30 holds the game at 30 fps with or without it on the %.2f Hz display", hz_auto);
+					}
+					else if (st.reason == judge_t::why::check_30)
+					{
+						ps5::log::info("FRAMEGEN", "Auto: the check: the game ran at %.1f fps by itself%s: frame generation on again; the next check after %.0f s of play with it",
+							st.rate, left_out.c_str(), st.next_s);
+					}
+					else
+					{
+						ps5::log::info("FRAMEGEN", "Auto: frame generation on: the game ran at %.1f fps by itself for %.0f %s in a row (31.5 or less)%s on the %.2f Hz display, "
+							"where frame generation shows twice its frames and costs it none; a check after %.0f s of play with it turns it off for a few seconds to see "
+							"whether the game would run faster", st.rate, st.seconds, secs, left_out.c_str(), hz_auto, st.next_s);
+					}
+
+					break;
+				case judge_t::action::turn_off:
+					if (!ps5::framegen::auto_switch(false))
+					{
+						break;
+					}
+
+					ps5::log::info("FRAMEGEN", "Auto: a check: frame generation off for a few seconds to see the game's own frame rate (%s)",
+						st.reason == judge_t::why::check_missed ? fmt::format("with it the game ran at %.1f fps for %.0f s: frames of three refreshes, not two",
+							st.rate, st.seconds).c_str() :
+						st.reason == judge_t::why::check_hint ? "RPCS3's frame limiter slept through much of each frame for 10 s: the game may be ready faster" :
+						fmt::format("frame generation has been on for %.0f s of play", st.seconds).c_str());
+					break;
+				case judge_t::action::end_off:
+					if (!ps5::framegen::auto_off_for_run())
+					{
+						break;
+					}
+
+					if (st.reason == judge_t::why::check_missed_off)
+					{
+						ps5::log::info("FRAMEGEN", "Auto: frame generation off for this run: by itself the game ran a steady %.1f fps, with it %.1f (its frames missed the "
+							"display's refreshes)", st.rate, st.with_fg);
+					}
+					else
+					{
+						ps5::log::info("FRAMEGEN", "Auto: frame generation off for this run: the game ran at %.1f fps by itself for %.0f s (50 or more)%s: on the %.2f Hz "
+							"display frame generation would hold it at 30, and a game that counts its time in frames would run at half speed", st.rate, st.seconds,
+							left_out.c_str(), hz_auto);
+					}
+
+					break;
+				case judge_t::action::none:
+					if (st.reason == judge_t::why::check_faster)
+					{
+						ps5::log::info("FRAMEGEN", "Auto: the check: the game ran at %.1f fps by itself%s: frame generation stays off (on again after 30 %s at 31.5 or less "
+							"by itself)", st.rate, left_out.c_str(), secs);
+					}
+
+					break;
+				}
+			}
+		}
+
+		// PS5SX3 TB23 (AI-assisted; the #bugs forum, 2026-11-06: "Frame limit 120 on a 120 Hz TV with VRR draws only about 60, infinite gives
+		// 119-120"): at a display of 100 Hz or more Auto turns frame generation on for every game, and its latency hold keeps the game at half
+		// the display's rate. A game whose own frame limit asks for more (120, or the display's rate) gets its real frames instead: Auto leaves
+		// frame generation off for the run. A choice (On in Settings or the game's row, ps5.yml, a Title Step) still wins.
+		if (!fgs.saved && ps5::framegen::wanted() && ps5::framegen::set_by_auto() && ps5::video::last_display_mode().hz >= 100.0 &&
+			(g_cfg.video.frame_limit.get() == frame_limit_type::_120 || g_cfg.video.frame_limit.get() == frame_limit_type::display_rate))
+		{
+			ps5::framegen::set_wanted(false);
+			ps5::log::info("FRAMEGEN", "Auto: frame generation off for the run: the game's frame limit (%s) asks for the %.2f Hz display's real frames",
+				fmt::format("%s", g_cfg.video.frame_limit.get()).c_str(), ps5::video::last_display_mode().hz);
+		}
+
+		const bool want = ps5::framegen::wanted() && !fgs.failed;
+
+		if (want != fgs.active)
+		{
+			fgs.active = want;
+			fgs.reset_next = true;
+
+			if (want && !fgs.saved)
+			{
+				fgs.saved = true;
+				fgs.saved_limit = g_cfg.video.frame_limit.get();
+				fgs.saved_vsync = g_cfg.video.vsync.get();
+				fgs.saved_second_limit = g_cfg.video.second_frame_limit.get();
+				fgs.applied_limit = umax;
+				fgs.applied_second_limit = -1.0;
+				g_cfg.video.vsync.set(vsync_mode::full);
+			}
+			else if (!want && fgs.saved)
+			{
+				fgs.saved = false;
+				g_cfg.video.frame_limit.set(fgs.saved_limit);
+				g_cfg.video.vsync.set(fgs.saved_vsync);
+				g_cfg.video.second_frame_limit.set(fgs.saved_second_limit);
+			}
+
+			fgs.last_flip = {};
+			fgs.interval_ms = 0.0;
+			fgs.stat_start = std::chrono::steady_clock::now();
+			fgs.stat_flips = fgs.stat_generated = fgs.stat_presents = 0;
+
+			if (!want)
+			{
+				ps5::log::info("FRAMEGEN", "frame generation off (frame limit %s, V-Sync %s)", fmt::format("%s", g_cfg.video.frame_limit.get()).c_str(),
+					fmt::format("%s", g_cfg.video.vsync.get()).c_str());
+			}
+		}
+
+		// m73b: "Frame Generation Limit" (also switched in a run): 0 puts back the game's own frame limit
+		if (fgs.active && fgs.saved && ps5::framegen::limit() != fgs.applied_limit)
+		{
+			const bool first = fgs.applied_limit == umax;
+			fgs.applied_limit = ps5::framegen::limit();
+			g_cfg.video.frame_limit.set(fgs.applied_limit ? ps5_framegen_limit_type(fgs.applied_limit) : fgs.saved_limit);
+			fgs.interval_ms = 0.0;
+			ps5::log::info("FRAMEGEN", "frame generation %s (frame limit %s%s, V-Sync %s)", first ? "on" : "limit changed",
+				fmt::format("%s", g_cfg.video.frame_limit.get()).c_str(), fgs.applied_limit ? "" : ": the game's own rate",
+				fmt::format("%s", g_cfg.video.vsync.get()).c_str());
+		}
+
+		if (fgs.active && image_to_flip && !image_to_flip2 && queue_ok && !swapchain_unavailable && m_vsync_mode == vsync_mode::full)
+		{
+			const u32 w = m_swapchain_dims.width;
+			const u32 h = m_swapchain_dims.height;
+
+			if (!fgs.fg || fgs.fg->width() != w || fgs.fg->height() != h)
+			{
+				if (fgs.fg)
+				{
+					vkDeviceWaitIdle(*m_device);
+					// m73c: the calibration's framebuffers on its frames go first
+					vk::remove_framebuffers_with_image(fgs.fg->frame_image());
+					vk::remove_framebuffers_with_image(fgs.fg->previous_image());
+					fgs.fg->destroy();
+				}
+				else
+				{
+					fgs.fg = std::make_unique<ps5::framegen::interpolator>();
+				}
+
+				std::string error;
+				const auto t0 = std::chrono::steady_clock::now();
+
+				if (!fgs.fg->create(m_device->gpu(), *m_device, w, h, error))
+				{
+					ps5::log::error("FRAMEGEN", "could not start at %ux%u: %s; frame generation stays off in this game", w, h, error.c_str());
+					fgs.failed = true;
+					fgs.fg.reset();
+				}
+				else
+				{
+					ps5::log::info("FRAMEGEN", "ready for %ux%u in %.0f ms (display %.2f Hz; method %s)", w, h,
+						std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), ps5::video::last_display_mode().hz,
+						ps5::framegen::method_name(ps5::framegen::wanted_method()));
+				}
+
+				fgs.reset_next = true;
+
+				if (fgs.acquire_semaphores.empty() && fgs.fg)
+				{
+					fgs.device = *m_device;
+					VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+
+					for (u32 i = 0; i < 16; i++)
+					{
+						VkSemaphore a = VK_NULL_HANDLE, p = VK_NULL_HANDLE;
+						vkCreateSemaphore(*m_device, &sci, nullptr, &a);
+						vkCreateSemaphore(*m_device, &sci, nullptr, &p);
+						fgs.acquire_semaphores.push_back(a);
+						fgs.present_semaphores.push_back(p);
+					}
+				}
+			}
+
+			if (fgs.fg && fgs.fg->ready())
+			{
+				// TB19.6: while this block uses the interpolator, ps5_framegen_drop_for_memory leaves it alone
+				struct busy_mark
+				{
+					bool& flag;
+					explicit busy_mark(bool& f) : flag(f) { flag = true; }
+					~busy_mark() { flag = false; }
+				} busy_scope(fgs.busy);
+
+				if (vk::is_renderpass_open(*m_current_command_buffer))
+				{
+					close_render_pass();
+				}
+
+				ps5::framegen::interpolator& fg = *fgs.fg;
+				fg.set_debug_view(ps5::framegen::debug());
+				fg.prepare(*m_current_command_buffer);
+
+				// This frame, scaled to the display as the plain path below scales it (bilinear, black borders around another aspect).
+				areai area = {0, 0, s32(w), s32(h)};
+
+				if (!g_cfg.video.stretch_to_display_area)
+				{
+					area = static_cast<areai>(avconfig.aspect_convert_region({buffer_width, buffer_height}, m_swapchain_dims));
+				}
+
+				const VkImageSubresourceRange color_range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+				if (area.x1 || area.y1 || area.x2 != s32(w) || area.y2 != s32(h))
+				{
+					const VkClearColorValue black{};
+					vkCmdClearColorImage(*m_current_command_buffer, fg.frame_image(), VK_IMAGE_LAYOUT_GENERAL, &black, 1, &color_range);
+					VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+					mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+					mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+					vkCmdPipelineBarrier(*m_current_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+				}
+
+				// PS5SX3 (2026-11-15): with FSR as the Output Scaling Mode the frame frame generation reads is FSR's upscale too, as the
+				// plain path's frames are; it used to be a bilinear blit, so the generated frames were softer than the game's own and the
+				// picture flickered between the two (TB19.8-TB21 reports: 4,307 FSR sessions below 300% had frame generation on or Auto).
+				// Nearest blits with the nearest filter for the same reason.
+				vk::viewable_image* fg_source = image_to_flip;
+				s32 fg_source_w = s32(buffer_width), fg_source_h = s32(buffer_height);
+				select_upscaler();
+				const bool fg_fsr = m_output_scaling == output_scaling_mode::fsr || m_output_scaling == output_scaling_mode::fsr4 ||
+					m_output_scaling == output_scaling_mode::nis || m_output_scaling == output_scaling_mode::sgsr; // (an upscaler pass of its own)
+				const VkFilter fg_filter = m_output_scaling == output_scaling_mode::nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+
+				// (FSR's pass decides: an upscale when the frame is smaller than the area, its sharpening alone when it is the same size, the
+				// frame itself otherwise)
+				if (fg_fsr && !avconfig.stereo_enabled)
+				{
+					VkImageBlit request = {};
+					request.srcSubresource = {image_to_flip->aspect(), 0, 0, 1};
+					request.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+					request.srcOffsets[1] = {s32(buffer_width), s32(buffer_height), 1};
+					request.dstOffsets[1] = {area.x2 - area.x1, area.y2 - area.y1, 1};
+
+					vk::viewable_image* upscaled = m_upscaler->scale_output(*m_current_command_buffer, image_to_flip, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, request, UPSCALE_LEFT_VIEW);
+
+					if (upscaled && upscaled != image_to_flip)
+					{
+						// FSR's compute passes wrote it in GENERAL; the blit or the calibration pass below reads it (change_image_layout's
+						// barrier out of GENERAL waits for transfer and colour writes only).
+						VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+						mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+						mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+						vkCmdPipelineBarrier(*m_current_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+							0, 1, &mb, 0, nullptr, 0, nullptr);
+						fg_source = upscaled;
+						fg_source_w = area.x2 - area.x1;
+						fg_source_h = area.y2 - area.y1;
+
+						if (!fgs.fsr_logged)
+						{
+							fgs.fsr_logged = true;
+							ps5::log::info("FRAMEGEN", "the frames it reads are FSR's upscale (%ux%u to %dx%d), as the game's own frames on screen", buffer_width, buffer_height,
+								fg_source_w, fg_source_h);
+						}
+					}
+				}
+
+				// m73c: the frame as the plain path below puts it on screen: through RPCS3's output calibration (the game's video out
+				// gamma, a limited RGB range) when that path uses it, else scaled the same way. m73b blitted it raw, so when a game
+				// sets a gamma (GTA IV does) the generated frames missed the correction the game's own frames got, and every other
+				// frame on screen was brighter or darker (the owner: "on gta its like the bg is flickering").
+				const bool full_rgb = g_cfg.video.full_rgb_range_output.get();
+
+				if (!full_rgb || !rsx::fcmp(avconfig.gamma, 1.f))
+				{
+					constexpr VkFormat format = ps5::framegen::interpolator::k_format;
+					vk::change_image_layout(*m_current_command_buffer, fg.frame_image(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_range);
+					const VkRenderPass pass = vk::get_renderpass(*m_device, vk::get_renderpass_key(format));
+					vk::framebuffer_holder* fbo = vk::get_framebuffer(*m_device, w, h, VK_FALSE, pass, format, fg.frame_image());
+					fbo->add_ref();
+					rsx::simple_array<vk::viewable_image*> sources;
+					sources.push_back(fg_source);
+					vk::get_overlay_pass<vk::video_out_calibration_pass>()->run(*m_current_command_buffer, areau(area), fbo, sources, avconfig.gamma, !full_rgb, false, pass);
+					fbo->release();
+					vk::change_image_layout(*m_current_command_buffer, fg.frame_image(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, color_range);
+
+					if (!fgs.calibration_logged)
+					{
+						fgs.calibration_logged = true;
+						ps5::log::info("FRAMEGEN", "the game's frames get RPCS3's output calibration (gamma %.3f, %s RGB range): the frames it reads too", static_cast<double>(avconfig.gamma.load()),
+							full_rgb ? "full" : "limited");
+					}
+				}
+				else
+				{
+					fg_source->push_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+					VkImageBlit scale{};
+					scale.srcSubresource = {fg_source->aspect(), 0, 0, 1};
+					scale.srcOffsets[1] = {fg_source_w, fg_source_h, 1};
+					scale.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+					scale.dstOffsets[0] = {area.x1, area.y1, 0};
+					scale.dstOffsets[1] = {area.x2, area.y2, 1};
+					vkCmdBlitImage(*m_current_command_buffer, fg_source->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fg.frame_image(), VK_IMAGE_LAYOUT_GENERAL,
+						1, &scale, fg_filter);
+					fg_source->pop_layout(*m_current_command_buffer);
+				}
+
+				// m74: "Frame Generation Multiplier": the frames generated between two of the game's (2: one, 3: two, 4: three) at most:
+				// as many as the game's frame interval has refreshes, less one (30 fps on 120 Hz: 3, 40: 2, 45 or 60: 1), so that each is
+				// shown one refresh, evenly spaced. A game slower than the multiplier wants would otherwise get its generated frames
+				// bunched together and its own frame held for the rest (x3 at 30 fps: 1/3, 2/3, 1, 1).
+				{
+					const u32 most = ps5::framegen::multiplier() - 1;
+					const double hz_now = ps5::video::last_display_mode().hz;
+					const double refreshes = (fgs.interval_ms > 0.0 && hz_now > 90.0) ? fgs.interval_ms * hz_now / 1000.0 : 0.0;
+					u32 k = fgs.generated ? std::min(fgs.generated, most) : most;
+
+					if (most <= 1 || hz_now <= 90.0)
+					{
+						k = 1;
+					}
+					else if (refreshes > 0.0)
+					{
+						while (k < most && refreshes >= k + 1.9) k++;
+						while (k > 1 && refreshes < k + 0.8) k--;
+					}
+
+					fgs.generated = k;
+					fg.set_generated(k);
+				}
+				const bool made = fg.record(*m_current_command_buffer, fgs.reset_next);
+				fgs.reset_next = false;
+
+				// m73b: the pacing. The game's frame interval in refreshes (n); the generated frame takes about half of it: once
+				// from n = 2 (60 fps on 120 Hz) to under 3.8 (45 fps is 2.67), twice from 3.8 (30 fps is 4.0) to under 5.8, three
+				// times above, with a margin before it goes back down so that a game held at 30 does not flap between 1 and 2.
+				// Too many would make the presents wait for the display and slow the game down; the interval then grows less than
+				// the presents need, and the count comes back down. At 60 Hz once.
+				const double hz = ps5::video::last_display_mode().hz;
+				const auto now = std::chrono::steady_clock::now();
+
+				if (fgs.last_flip != std::chrono::steady_clock::time_point{})
+				{
+					const double dt = std::chrono::duration<double, std::milli>(now - fgs.last_flip).count();
+
+					if (dt > 4.0 && dt < 250.0)
+					{
+						fgs.interval_ms = fgs.interval_ms > 0.0 ? fgs.interval_ms * 0.85 + dt * 0.15 : dt;
+					}
+				}
+
+				fgs.last_flip = now;
+
+				if (hz <= 90.0 || hz <= 0.0)
+				{
+					fgs.repeats = 1;
+				}
+				else if (fgs.interval_ms <= 0.0)
+				{
+					fgs.repeats = fgs.applied_limit && fgs.applied_limit <= 30 ? 2 : 1;
+				}
+				else
+				{
+					const double half = fgs.interval_ms * hz / 1000.0 / 2.0;
+					while (fgs.repeats < 3 && half >= fgs.repeats + 0.9) fgs.repeats++;
+					while (fgs.repeats > 1 && half < fgs.repeats - 0.2) fgs.repeats--;
+				}
+
+				// m74: the latency. Where a game frame brings as many presents as it has refreshes (60 fps on a 120 Hz display: the
+				// generated frame and the game's, one refresh each; 30 fps on 60 Hz), nothing is left over to drain the swapchain's queue
+				// (FIFO, 4 images), so a game a hair faster than the display (60 against 59.94) fills it, and from then on every frame is
+				// shown three refreshes later (25 ms at 120 Hz). Such a game is held a hair under the display's rate instead (RPCS3's
+				// second frame limit): the queue stays empty, and once in a while (every 20 s or so) a refresh shows an image twice.
+				// Elsewhere (30 fps on 120 Hz: 3 presents for 4 refreshes) the queue empties every frame anyway.
+				if (hz > 0.0)
+				{
+					double cap = 0.0;
+					const frame_limit_type limit_type = fgs.applied_limit ? ps5_framegen_limit_type(fgs.applied_limit) : fgs.saved_limit;
+
+					switch (limit_type)
+					{
+					case frame_limit_type::_30: cap = 30.0; break;
+					case frame_limit_type::_50: cap = 50.0; break;
+					case frame_limit_type::_60: cap = 60.0; break;
+					case frame_limit_type::_120: cap = 120.0; break;
+					case frame_limit_type::display_rate: cap = hz; break;
+					case frame_limit_type::_auto: cap = static_cast<double>(g_cfg.video.vblank_rate); break;
+					default: cap = 0.0; break;
+					}
+
+					// TB11: RSXThread.cpp's limiter runs these at 1000/1001 with the vblank at 59.94 Hz (ps5/video/ps5_latency.h)
+					if (g_cfg.video.vblank_ntsc && (limit_type == frame_limit_type::_30 || limit_type == frame_limit_type::_60 || limit_type == frame_limit_type::_120 ||
+						limit_type == frame_limit_type::_auto))
+					{
+						cap = ps5::latency::ntsc_limit(cap);
+					}
+
+					// m74: a limit of another rate (40) is the second frame limit itself
+					const bool custom = ps5_framegen_custom_limit(fgs.applied_limit);
+					if (custom)
+					{
+						cap = fgs.applied_limit;
+					}
+
+					// the user's own second frame limit applies as RPCS3's limiter applies it (the lower of the two)
+					if (fgs.saved_second_limit >= 0.1 && !custom && (cap <= 0.0 || fgs.saved_second_limit < cap))
+					{
+						cap = fgs.saved_second_limit;
+					}
+
+					// m74: several frames generated (the multiplier) are shown one refresh each, then the game's. No limit at all (Off,
+					// Infinite, PS3 native) counts as tight: V-Sync alone would hold the game at the display and keep the queue full.
+					// (PS5SX3 TB18: under the hold PS3 Native's flip still waits for its vblank, RSXThread.cpp: the first vblank at or after the hold's
+					// time.)
+					const double presents = fg.generated() > 1 ? fg.generated() + 1.0 : fgs.repeats + 1.0;
+					const bool tight = cap <= 0.0 || hz / cap - presents < 0.25;
+					const f64 held = cap > 0.0 ? std::min(hz / presents - 0.05, cap) : hz / presents - 0.05;
+					const f64 want_second = tight ? held : custom ? cap : fgs.saved_second_limit;
+
+					if (want_second != fgs.applied_second_limit)
+					{
+						fgs.applied_second_limit = want_second;
+						g_cfg.video.second_frame_limit.set(want_second);
+
+						if (tight)
+						{
+							ps5::log::info("FRAMEGEN", "latency: %.0f presents a game frame at up to %.0f fps (0: no limit) fill every refresh of %.2f Hz: the game is held at %.2f fps so that the swapchain's queue stays empty",
+								presents, cap, hz, want_second);
+						}
+					}
+				}
+
+				fgs.stat_flips++;
+
+				if (made)
+				{
+					const u32 repeats = fgs.repeats;
+					const auto present_layout = m_swapchain->get_optimal_present_layout();
+					fgs.stat_generated++;
+
+					// m73e: a frame dump (ps5/video/ps5_framedump.h) takes the generated frame too, flagged, before the game's frame it
+					// is shown before: the same part of the picture, scaled down the same way.
+					if (ps5::framedump::want())
+					{
+						const u32 dump_w = ps5::framedump::width();
+						const u32 dump_h = std::max<u32>(2, (dump_w * buffer_height / std::max<u32>(1, buffer_width)) & ~1u);
+						const usz dump_size = usz{dump_w} * dump_h * 4;
+
+						if (m_ps5_framedump_img && (m_ps5_framedump_img->width() != dump_w || m_ps5_framedump_img->height() != dump_h))
+						{
+							vk::get_resource_manager()->dispose(m_ps5_framedump_img);
+						}
+
+						if (!m_ps5_framedump_img)
+						{
+							m_ps5_framedump_img = std::make_unique<vk::image>(*m_device, m_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+								VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, dump_w, dump_h, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+								VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+								0, VMM_ALLOCATION_POOL_SYSTEM);
+						}
+
+						vk::buffer dump_buf(*m_device, utils::align(dump_size, 0x10000), m_device->get_memory_mapping().host_visible_coherent,
+							VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMM_ALLOCATION_POOL_UNDEFINED);
+
+						m_ps5_framedump_img->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+						VkImageBlit shrink{};
+						shrink.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+						shrink.srcOffsets[0] = {area.x1, area.y1, 0};
+						shrink.srcOffsets[1] = {area.x2, area.y2, 1};
+						shrink.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+						shrink.dstOffsets[1] = {s32(dump_w), s32(dump_h), 1};
+						vkCmdBlitImage(*m_current_command_buffer, fg.output_image(), VK_IMAGE_LAYOUT_GENERAL, m_ps5_framedump_img->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+							1, &shrink, VK_FILTER_LINEAR);
+						m_ps5_framedump_img->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+						VkBufferImageCopy region{};
+						region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+						region.imageSubresource.layerCount = 1;
+						region.imageExtent = {dump_w, dump_h, 1};
+						vk::copy_image_to_buffer(*m_current_command_buffer, m_ps5_framedump_img.get(), &dump_buf, region);
+
+						flush_command_queue(true);
+						const auto pixels = dump_buf.map(0, dump_size);
+						ps5::framedump::put(pixels, dump_w, dump_h, true, true);
+						dump_buf.unmap();
+					}
+
+					// m74: the queue was found full at the last present (it had to wait for an image): this frame's generated frame is
+					// left out, so the queue comes down by one instead of every frame staying that much later
+					// m74: several frames generated are shown one refresh each, in order (the later ones made just before their present)
+					const u32 generated = fg.generated();
+					const u32 shown = fgs.backlog ? 0u : generated > 1 ? generated : repeats;
+
+					if (fgs.backlog)
+					{
+						fgs.backlog = false;
+						fgs.stat_backlog_skips++;
+					}
+
+					for (u32 r = 0; r < shown; r++)
+					{
+						const u32 k = fgs.next_semaphore++ % static_cast<u32>(fgs.acquire_semaphores.size());
+						const VkSemaphore acquire_sem = fgs.acquire_semaphores[k];
+						const VkSemaphore present_sem = fgs.present_semaphores[k];
+						u32 index = umax;
+						const auto acquire_start = std::chrono::steady_clock::now();
+
+						if (const VkResult status = m_swapchain->acquire_next_swapchain_image(acquire_sem, 100000000ull, &index);
+							(status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) || index == umax)
+						{
+							fgs.skipped++;
+							break;
+						}
+
+						// The first present of the frame found no image free before a refresh: every image was queued or on screen. (A later
+						// one can wait without that: with 3 frames generated, one image on screen, the game's frame's taken in advance and
+						// the 3 generated ones are one more than the swapchain's 4.)
+						if (const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acquire_start).count(); r == 0 && waited > 2.0)
+						{
+							fgs.backlog = true;
+							fgs.stat_waits++;
+							fgs.stat_wait_max = std::max(fgs.stat_wait_max, waited);
+						}
+
+						if (generated > 1 && r > 0)
+						{
+							fg.interpolate_next(*m_current_command_buffer, r);
+						}
+
+						const VkImage target = m_swapchain->get_image(index);
+						vk::change_image_layout(*m_current_command_buffer, target, present_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, color_range);
+
+						VkImageBlit copy{};
+						copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+						copy.srcOffsets[1] = {s32(w), s32(h), 1};
+						copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+						copy.dstOffsets[1] = {s32(w), s32(h), 1};
+						vkCmdBlitImage(*m_current_command_buffer, fg.output_image(), VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+							1, &copy, VK_FILTER_NEAREST);
+
+						VkImageLayout layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+
+						// RPCS3's overlays (the frame rate among them) on this frame too, or they would blink.
+						if (m_overlay_manager && m_overlay_manager->has_visible())
+						{
+							vk::change_image_layout(*m_current_command_buffer, target, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, color_range);
+							layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+							const auto key = vk::get_renderpass_key(m_swapchain->get_surface_format());
+							const VkRenderPass pass = vk::get_renderpass(*m_device, key);
+							vk::framebuffer_holder* fbo = vk::get_framebuffer(*m_device, w, h, VK_FALSE, pass, m_swapchain->get_surface_format(), target);
+							fbo->add_ref();
+
+							auto ui_renderer = vk::get_overlay_pass<vk::ui_overlay_renderer>();
+							std::lock_guard lock(*m_overlay_manager);
+							const areau display_area = {0, 0, w, h};
+
+							for (const auto& view : m_overlay_manager->get_views())
+							{
+								ui_renderer->run(*m_current_command_buffer, view->use_window_space ? display_area : areau(area), fbo, pass, m_texture_upload_buffer_ring_info, *view.get());
+							}
+
+							fbo->release();
+						}
+
+						vk::change_image_layout(*m_current_command_buffer, target, layout, present_layout, color_range);
+
+						close_and_submit_command_buffer(nullptr, acquire_sem, present_sem, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+						// m74: with "Multithreaded RSX" the submit is handed to the offload thread: it must have happened before the present
+						// waits on its semaphore (and is not on the queue at the same time), as RPCS3's own present() makes sure
+						m_current_command_buffer->flush();
+
+						if (const VkResult status = m_swapchain->present(present_sem, index); status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)
+						{
+							fgs.skipped++;
+						}
+
+						fgs.presents++;
+						fgs.stat_presents++;
+						m_current_command_buffer = m_primary_cb_list.next();
+						m_current_command_buffer->reset();
+						m_current_command_buffer->begin();
+					}
+				}
+
+				fg.advance();
+
+				// m73b: the status every 10 s: the game's frame rate, what is shown, the GPU's time for a generated frame
+				const double since = std::chrono::duration<double>(now - fgs.stat_start).count();
+
+				if (since >= 10.0)
+				{
+					double gpu_mean = 0.0, gpu_max = 0.0, gpu_flow = 0.0;
+					u32 gpu_count = 0;
+					const bool timed = fg.take_gpu_time(gpu_mean, gpu_max, gpu_count, gpu_flow);
+					ps5::log::info("FRAMEGEN", "%.1f s: %.1f game frames a second, %.1f shown (x%u; the generated frame %ux, the game's frame every %.2f refreshes at %.2f Hz); GPU %s; queue: %llu waits for an image (most %.1f ms), %llu generated frames left out to shorten it",
+						since, fgs.stat_flips / since, (fgs.stat_flips + fgs.stat_generated * fg.generated()) / since, fg.generated() + 1, fg.generated() > 1 ? 1u : fgs.repeats,
+						fgs.interval_ms * hz / 1000.0, hz, !timed ? "not timed" :
+							fmt::format("%.2f ms a generated frame (optical flow %.2f, interpolation %.2f; most %.2f, %u timed)", gpu_mean, gpu_flow, gpu_mean - gpu_flow, gpu_max, gpu_count).c_str(),
+						static_cast<unsigned long long>(fgs.stat_waits), fgs.stat_wait_max, static_cast<unsigned long long>(fgs.stat_backlog_skips));
+					fgs.stat_start = now;
+					fgs.stat_flips = fgs.stat_generated = fgs.stat_presents = 0;
+					fgs.stat_waits = fgs.stat_backlog_skips = 0;
+					fgs.stat_wait_max = 0.0;
+				}
+			}
+		}
+		else if (fgs.active)
+		{
+			// A flip it does not take (no picture, a stereo or cross-queue one, V-Sync not yet full): the next one starts afresh.
+			fgs.reset_next = true;
+		}
+	}
+#endif
 
 	// Prepare surface for new frame. Set no timeout here so that we wait for the next image if need be
 	ensure(m_current_frame->present_image == umax);
 	ensure(m_current_frame->swap_command_buffer == nullptr);
 
 	u64 timeout = m_swapchain->get_swap_image_count() <= 2? 0ull: 100000000ull;
+#ifdef RPCS3_PLATFORM_PS5
+	// TB11: two images on the console (FIFO): the wait for the one on screen is a wait for the next refresh, which the driver can do
+	// itself; the spin below (for a desktop driver's quirk) would keep the RSX thread busy for it. And the wait is measured: a full queue
+	// makes it long.
+	timeout = 100000000ull;
+	const auto ps5_acquire_start = std::chrono::steady_clock::now();
+#endif
 	while (VkResult status = m_swapchain->acquire_next_swapchain_image(m_current_frame->acquire_signal_semaphore, timeout, &m_current_frame->present_image))
 	{
 		switch (status)
@@ -633,6 +1584,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 	// Confirm that the driver did not silently fail
 	ensure(m_current_frame->present_image != umax);
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::latency::note_acquire(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ps5_acquire_start).count());
+#endif
 
 	// Calculate output dimensions. Done after swapchain acquisition in case it was recreated.
 	areai aspect_ratio;
@@ -645,6 +1599,26 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	{
 		aspect_ratio = { 0, 0, s32(m_swapchain_dims.width), s32(m_swapchain_dims.height) };
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	if (info.emu_flip && image_to_flip)
+	{
+		ps5_note_flip_resolution(image_to_flip->width(), image_to_flip->height(), m_swapchain_dims.width, m_swapchain_dims.height);
+	}
+
+	// m79: the session log asks once a second for the GPU memory RPCS3's memory manager holds (ps5/platform/ps5_sessionlog.h).
+	if (ps5::sessionlog::g_vram_wanted.load(std::memory_order_relaxed) && ps5::sessionlog::g_vram_wanted.exchange(false))
+	{
+		const auto& mapping = m_device->get_memory_mapping();
+		ps5::sessionlog::note_vram(vk::vmm_get_application_memory_usage(mapping.device_local), mapping.device_local_total_bytes,
+			vk::get_current_mem_allocator()->get_memory_usage());
+		// TB6: and all of it, host-visible memory included, and the texture cache's and the surface store's pools (ps5/video/ps5_rsx_memory.h:
+		// the session log's vk_mib, tex_mib, rtt_mib).
+		ps5::rsxmem::g_counters.vk_bytes.store(vk::vmm_ps5_total_usage(), std::memory_order_relaxed);
+		ps5::rsxmem::g_counters.tex_bytes.store(vk::vmm_get_application_pool_usage(vk::VMM_ALLOCATION_POOL_TEXTURE_CACHE), std::memory_order_relaxed);
+		ps5::rsxmem::g_counters.rtt_bytes.store(vk::vmm_get_application_pool_usage(vk::VMM_ALLOCATION_POOL_SURFACE_CACHE), std::memory_order_relaxed);
+	}
+#endif
 
 	// Blit contents to screen..
 	VkImage target_image = m_swapchain->get_image(m_current_frame->present_image);
@@ -662,7 +1636,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	const bool user_is_recording = (g_recording_mode != recording_mode::stopped && m_frame->can_consume_frame());
 	const bool need_media_capture = user_asked_for_screenshot || user_is_recording;
 
-	const auto render_overlays = [&](vk::framebuffer_holder* fbo, const areau& area)
+	// RPCS3-PS5: `capture` is the copy of the picture made for a screenshot or a recording: a window-space overlay (the HUD's, which is drawn into
+	// the display) is laid over that picture, not over a display of another size, where the copy would show a corner of it.
+	const auto render_overlays = [&](vk::framebuffer_holder* fbo, const areau& area, bool capture = false)
 	{
 		if (!has_overlay) return;
 
@@ -673,14 +1649,23 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		const areau display_area = {0, 0, static_cast<u32>(m_swapchain_dims.width), static_cast<u32>(m_swapchain_dims.height)};
 		for (const auto& view : m_overlay_manager->get_views())
 		{
-			const areau render_area = view->use_window_space ? display_area : area;
+			const areau render_area = view->use_window_space && !capture ? display_area : area;
 			ui_renderer->run(*m_current_command_buffer, render_area, fbo, single_target_pass, m_texture_upload_buffer_ring_info, *view.get());
 		}
 	};
 
 	// WARNING: We have to do this here. We cannot touch the acquired image on the CB and then do a hard sync on it before it is submitted to the presentation engine.
 	// That introduces a WRITE_AFTER_PRESENT (from the previous present) when we later try to present on a different CB
-	if (image_to_flip && need_media_capture)
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: after a savestate's boot the image to flip can still belong to another queue family (the upload of the restored
+	// surfaces); copying it here on the graphics queue fails push_layout's check and ends the RSX thread. That frame is not captured.
+	const bool capture_ok = !image_to_flip || image_to_flip->current_queue_family == VK_QUEUE_FAMILY_IGNORED ||
+		image_to_flip->current_queue_family == m_current_command_buffer->get_queue_family();
+#else
+	constexpr bool capture_ok = true;
+#endif
+
+	if (image_to_flip && need_media_capture && capture_ok)
 	{
 		const usz sshot_size = buffer_height * buffer_width * 4;
 
@@ -742,7 +1727,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 			vk::framebuffer_holder* sshot_fbo = vk::get_framebuffer(*m_device, buffer_width, buffer_height, VK_FALSE, single_target_pass, { m_overlay_recording_img.get() });
 			sshot_fbo->add_ref();
-			render_overlays(sshot_fbo, areau(rect));
+			render_overlays(sshot_fbo, areau(rect), true);
 			sshot_fbo->release();
 
 			image_to_copy = m_overlay_recording_img.get();
@@ -770,6 +1755,68 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// m52: a frame dump (ps5/video/ps5_framedump.h): the game's picture scaled down on the GPU and read back, as the screenshot above does
+	// (before RPCS3's overlays, and here for the same reason: not on the acquired image).
+	// Only the game's own flips, and only an image this queue may use now: m52's first run ended in push_layout's queue family check
+	// at a flip during the savestate's load (the frame skipped is logged; the burst goes on with the next one).
+	const bool ps5_dump_queue_ok = image_to_flip && (image_to_flip->current_queue_family == VK_QUEUE_FAMILY_IGNORED ||
+		image_to_flip->current_queue_family == m_current_command_buffer->get_queue_family());
+
+	if (image_to_flip && info.emu_flip && ps5::framedump::want() && !ps5_dump_queue_ok)
+	{
+		static u32 s_said = 0;
+
+		if (s_said++ < 4)
+		{
+			rsx_log.error("PS5 frame dump: a frame skipped: its image belongs to queue family %u, this command buffer to %u",
+				image_to_flip->current_queue_family, m_current_command_buffer->get_queue_family());
+		}
+	}
+
+	if (image_to_flip && info.emu_flip && ps5::framedump::want() && ps5_dump_queue_ok)
+	{
+		const u32 dump_w = ps5::framedump::width();
+		const u32 dump_h = std::max<u32>(2, (dump_w * buffer_height / std::max<u32>(1, buffer_width)) & ~1u);
+		const usz dump_size = usz{dump_w} * dump_h * 4;
+
+		if (m_ps5_framedump_img && (m_ps5_framedump_img->width() != dump_w || m_ps5_framedump_img->height() != dump_h))
+		{
+			vk::get_resource_manager()->dispose(m_ps5_framedump_img);
+		}
+
+		if (!m_ps5_framedump_img)
+		{
+			m_ps5_framedump_img = std::make_unique<vk::image>(*m_device, m_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+				VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, dump_w, dump_h, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+				VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+				0, VMM_ALLOCATION_POOL_SYSTEM);
+		}
+
+		vk::buffer dump_buf(*m_device, utils::align(dump_size, 0x10000), m_device->get_memory_mapping().host_visible_coherent,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMM_ALLOCATION_POOL_UNDEFINED);
+
+		m_ps5_framedump_img->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		image_to_flip->push_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		vk::copy_scaled_image(*m_current_command_buffer, image_to_flip, m_ps5_framedump_img.get(),
+			areai{0, 0, static_cast<s32>(buffer_width), static_cast<s32>(buffer_height)}, areai{0, 0, static_cast<s32>(dump_w), static_cast<s32>(dump_h)},
+			{}, false, VK_FILTER_LINEAR);
+		image_to_flip->pop_layout(*m_current_command_buffer);
+		m_ps5_framedump_img->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+		VkBufferImageCopy region{};
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.layerCount = 1;
+		region.imageExtent = {dump_w, dump_h, 1};
+		vk::copy_image_to_buffer(*m_current_command_buffer, m_ps5_framedump_img.get(), &dump_buf, region);
+
+		flush_command_queue(true);
+		const auto src = dump_buf.map(0, dump_size);
+		ps5::framedump::put(src, dump_w, dump_h, true);
+		dump_buf.unmap();
+	}
+#endif
+
 	if (!image_to_flip || aspect_ratio.x1 || aspect_ratio.y1)
 	{
 		// Clear the window background to black
@@ -793,25 +1840,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		target_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	}
 
-	const output_scaling_mode output_scaling = g_cfg.video.output_scaling.get();
-
-	if (!m_upscaler || m_output_scaling != output_scaling)
-	{
-		m_output_scaling = output_scaling;
-
-		if (m_output_scaling == output_scaling_mode::nearest)
-		{
-			m_upscaler = std::make_unique<vk::nearest_upscale_pass>();
-		}
-		else if (m_output_scaling == output_scaling_mode::fsr)
-		{
-			m_upscaler = std::make_unique<vk::fsr_upscale_pass>();
-		}
-		else
-		{
-			m_upscaler = std::make_unique<vk::bilinear_upscale_pass>();
-		}
-	}
+	select_upscaler();
 
 	if (image_to_flip)
 	{
@@ -822,7 +1851,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			if (image_to_flip) calibration_src.push_back(image_to_flip);
 			if (image_to_flip2) calibration_src.push_back(image_to_flip2);
 
-			if (m_output_scaling == output_scaling_mode::fsr && !avconfig.stereo_enabled) // 3D will be implemented later
+			if ((m_output_scaling == output_scaling_mode::fsr || m_output_scaling == output_scaling_mode::fsr4 || m_output_scaling == output_scaling_mode::nis ||
+				m_output_scaling == output_scaling_mode::sgsr) && !avconfig.stereo_enabled) // 3D will be implemented later (PS5SX3: NIS, SGSR as FSR)
 			{
 				// Run upscaling pass before the rest of the output effects pipeline
 				// This can be done with all upscalers but we already get bilinear upscaling for free if we just out the filters directly
@@ -837,7 +1867,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 				for (unsigned i = 0; i < calibration_src.size(); ++i)
 				{
 					const rsx::flags32_t mode = (i == 0) ? UPSCALE_LEFT_VIEW : UPSCALE_RIGHT_VIEW;
-					calibration_src[i] = m_upscaler->scale_output(*m_current_command_buffer, image_to_flip, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, request, mode);
+					calibration_src[i] = m_upscaler->scale_output(*m_current_command_buffer, calibration_src[i], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED, request, mode);
 				}
 			}
 
@@ -975,6 +2005,15 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	queue_swap_request();
 
 	m_frame_stats.flip_time = m_profiler.duration();
+
+#ifdef RPCS3_PLATFORM_PS5
+	if (info.emu_flip)
+	{
+		ps5_gpuprof_rsx_frame(info.stats.draw_calls, info.stats.submit_count, info.stats.setup_time, info.stats.vertex_upload_time, info.stats.textures_upload_time,
+			info.stats.draw_exec_time, m_frame_stats.flip_time, info.stats.vertex_cache_request_count, info.stats.vertex_cache_miss_count,
+			info.stats.program_cache_lookups_total, info.stats.program_cache_lookups_ellided);
+	}
+#endif
 
 	m_frame->flip(m_context);
 	rsx::thread::flip(info);

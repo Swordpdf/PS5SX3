@@ -1,0 +1,21 @@
+# Call of Duty: Black Ops II (BLUS31141; the same file ships for BLUS31011, BLES01717, BLES01718, BLES01720, BLUS31140 and NPUB31054, the
+# releases the testers' reports name). Shipped with the title: the launcher writes these into the game's custom configuration, with the options
+# chosen for the game over them (a configuration file the person wrote themselves replaces all of it). Nothing here is required.
+# RPCS3's config database has nothing for BLUS31141 (no game_configs_wiki file).
+# TEST-BUILD EXPERIMENT (2026-10-27), not a better-than-median result: no BO2 run has used this setting (on in all 167 logged BO2 boots, TB1-TB17).
+# The problem, TB13-TB17 on base PS5s (~434 minutes of play): 14 confirmed crashes by the game's own "hang detect" PPU thread (it writes to
+# 0x17 ~30-35 s after the last frame) and 6 hang-watch freezes, ~2.8 an hour of play, on 11 consoles; still there in TB16-TB17.
+# The frame rate falls from ~59 to 0 within a second and the CPU split stays as it was (the six SPU threads use ~1 core each in normal play
+# too). At the stop (TB16.3, TB16.4, TB17) the PPU thread "Secondary" runs ~1 core in vm::passive_lock, 1-2 of the six CellSpursKernel
+# threads are in spu_thread::do_putllc -> vm::writer_lock, rsx::thread waits in dma_manager::sync.
+# With this setting on, every SPU PUTLLC that changes data takes the exclusive vm::writer_lock and stops the running PPU threads (this code
+# has no TSX path; PCs take the same path, and upstream #13602 has BO2 freezes after 3-30 minutes on PCs). Off, PUTLLC to the SPURS control
+# block is stored without that lock, a change inside one 16-byte block goes by CMPXCHG16B under a shared range lock, and an idle SPURS kernel
+# waits on the reservation (SPUThread.cpp do_putllc and the LR wait). It is less exact: a PUTLLC of unchanged data succeeds after a lost
+# reservation, and 128-byte PUTLLUC stores skip the lock. The cause is not proven (the stop is sudden, not a slow starvation): this may only
+# make a lock or wake-up race rarer, or not touch it.
+# Keep it only if 3 h of play or more on 3 base PS5s or more show hang-detect crashes plus freezes well under ~2.8 an hour, no new crash or
+# freeze type, and a settled frame rate still near 57-60. Drop it on any new signature; the next try is "PPU Reservation Priority Over
+# SPUs: true" (upstream PR #18854). Mark nothing "# required" before a report shows it helps.
+Core:
+  Accurate SPU Reservations: false

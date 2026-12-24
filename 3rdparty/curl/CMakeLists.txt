@@ -21,6 +21,14 @@ else()
 	if(WIN32)
 		set(ENABLE_UNICODE ON CACHE INTERNAL "")
 	endif()
+	if(PS5)
+		# PS5SX3 TB19.5: in the title curl_multi_init failed (PlayStation Home's clans: every curl_easy_perform "Out of
+		# memory" with an empty error buffer). Those failures come from the multi handle's wakeup pipe, the threaded
+		# resolver's pool or the IPv6 probe; the clans client only makes one blocking request at a time, so none is needed.
+		set(CURL_DISABLE_SOCKETPAIR ON CACHE INTERNAL "")
+		set(ENABLE_THREADED_RESOLVER OFF CACHE INTERNAL "")
+		set(ENABLE_IPV6 OFF CACHE INTERNAL "")
+	endif()
 	set(CURL_USE_LIBSSH2 OFF CACHE INTERNAL "")
 	set(CURL_USE_LIBPSL OFF CACHE INTERNAL "")
 	set(BUILD_TESTING OFF CACHE INTERNAL "")

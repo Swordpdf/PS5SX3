@@ -177,7 +177,12 @@ namespace rsx::assembler::FP
 		};
 
 		auto opcode = static_cast<FP_opcode>(instruction->opcode);
-		if (operand >= get_operand_count(opcode))
+
+		// PS5SX3 TB25: get_operand_count() throws on the opcodes is_instruction_valid() rejects (POW, the BEM class, TIMESWTEX), which
+		// ended the game ("Unimplemented BEM class instruction", TB24.1: 5 reports, Alone in the Dark, H.A.W.X, Call of Duty 3, Blur;
+		// upstream #17891, #18293, #19370: data read as a shader). The annotation pass has already marked such a program invalid (it is
+		// compiled to the discard-only shader), but the decompiler still asks here for a texture coordinate input's lanes: none.
+		if (!is_instruction_valid(opcode) || operand >= get_operand_count(opcode))
 		{
 			return 0;
 		}

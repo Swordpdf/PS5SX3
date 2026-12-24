@@ -1,0 +1,41 @@
+// RPCS3-PS5 GPU probe: a 4K frame's worth of per-pixel work. Each invocation is one pixel of a storage image (3840x2160 in the
+// probe) and does `iterations` rounds of three dependent multiply-adds before it stores its colour: 0 rounds is the price of the
+// stores alone, and every round adds 6 flops per pixel (50 Mflop per round for the whole 4K frame).
+//
+// SPDX-License-Identifier: GPL-2.0-only
+
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(rgba8, binding = 0) uniform writeonly image2D target;
+
+layout(push_constant) uniform Push
+{
+	uint iterations;
+	uint frame;
+} pc;
+
+void main()
+{
+	const ivec2 size = imageSize(target);
+	const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+	if (p.x >= size.x || p.y >= size.y)
+	{
+		return;
+	}
+
+	float a = float(p.x) / float(size.x);
+	float b = float(p.y) / float(size.y);
+	float c = float(pc.frame & 255u) / 255.0;
+
+	for (uint i = 0u; i < pc.iterations; i++)
+	{
+		a = fma(a, 0.9993, b * 0.0007);
+		b = fma(b, 0.9989, c * 0.0011);
+		c = fma(c, 0.9991, a * 0.0009);
+	}
+
+	imageStore(target, p, vec4(a, b, c, 1.0));
+}

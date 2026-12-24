@@ -1,6 +1,12 @@
 #include "stdafx.h"
 #include "util/asm.hpp"
 #include "np_gui_cache.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/NP/np_helpers.h"
+#include "Emu/NP/rpcn_config.h"
+#include "Emu/System.h"
+#include "ps5/platform/ps5_friends.h"
+#endif
 
 LOG_CHANNEL(np_gui_cache);
 
@@ -35,6 +41,11 @@ namespace np
 
 		auto& room = ::at32(rooms, room_id);
 		const auto [_, inserted] = room.members.insert_or_assign(user_info->user_info.userId, gui_room_member{.info = user_info->user_info, .owner = !!user_info->owner});
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 friends (2026-11-22): the GUI matching's room members for Players Met too (Warhawk and the other 2007 games use it; not you,
+		// nor twice in ten minutes: ps5_friends.h)
+		ps5::friends::met_player(g_cfg_rpcn.npid.to_string(), np::npid_to_string(user_info->user_info.userId), Emu.GetTitle());
+#endif
 
 		if (new_member)
 		{

@@ -210,6 +210,10 @@ namespace vk
 	u64  vmm_get_application_pool_usage(vmm_allocation_pool pool);
 	bool vmm_handle_memory_pressure(rsx::problem_severity severity);
 	rsx::problem_severity vmm_determine_memory_load_severity();
+#ifdef RPCS3_PLATFORM_PS5
+	// TB6 (ps5/video/ps5_rsx_memory.h): all the memory the accounting above holds, every memory type together (device-local and host-visible).
+	u64  vmm_ps5_total_usage();
+#endif
 
 	// Tracking for host memory objects. Allocated count is more important than actual memory amount.
 	void vmm_notify_object_allocated(vmm_allocation_pool pool);

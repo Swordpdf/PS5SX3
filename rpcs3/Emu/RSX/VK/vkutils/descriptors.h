@@ -95,7 +95,16 @@ namespace vk
 
 	class descriptor_set
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// TB6 (the memory fix, ps5/video/ps5_rsx_memory.h): init() reserves m_pool_size entries of each staging array below at a set's first
+		// use, and every pipeline has a vertex and a fragment set: 16384 + 64 entries were 0.88 MiB a set, 1.76 MiB a pipeline, paid in the
+		// title heap (direct memory, nothing committed lazily on the console) for every pipeline a game drew with until the game ended. 256 + 64
+		// now (17.5 KiB a set): the pending writes go when an array or the writes reach 256 (the rule as before, at a lower mark), and
+		// ps5_make_room() sees to it that one commit never outgrows the arrays (they must not move while pending writes point into them).
+		static constexpr size_t max_cache_size = 256;
+#else
 		static constexpr size_t max_cache_size = 16384;
+#endif
 		static constexpr size_t max_overflow_size = 64;
 		static constexpr size_t m_pool_size = max_cache_size + max_overflow_size;
 
@@ -162,6 +171,18 @@ namespace vk
 
 		void flush();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// TB6: room in each staging array for one commit of up to `entries` descriptors (the caller's layout: every binding's descriptor count
+		// together), called before the commit stores anything. When an array might not hold them, the pending writes go now (flush() empties
+		// the arrays and changes cache_id(), so the commit stores every slot again); a commit bigger than the arrays themselves gets bigger
+		// arrays while nothing points into them.
+		void ps5_make_room(u32 entries);
+
+		// TB19.4: back to the state of a set never used (vk::glsl::ps5_trim_descriptor_pools, VKProgramPipeline.cpp): the pending writes go,
+		// the staging arrays are freed, the handle is forgotten. The next commit allocates and writes every slot again.
+		void ps5_release();
+#endif
+
 		// Typed temporary storage access. Should be inline, the overhead is significant
 		FORCE_INLINE VkBufferView* store(const VkBufferView& buffer_view)
 		{
@@ -220,6 +241,15 @@ namespace vk
 
 		rsx::simple_array<WriteDescriptorSetT> m_pending_writes;
 		rsx::simple_array<VkCopyDescriptorSet> m_pending_copies;
+
+#ifdef RPCS3_PLATFORM_PS5
+		u64 m_ps5_staging_bytes = 0; // TB6: what the three staging arrays reserve, as counted in ps5::rsxmem
+		void ps5_count_staging();    // brings the count up to the arrays' capacities
+
+		// TB15.2 (descriptors.cpp): a sampler write with a null VkSampler gets vk::null_sampler() (in a copy of its image infos kept in
+		// `fixed`) before the writes go to the driver; RADV dereferences the handle.
+		static void ps5_null_samplers(rsx::simple_array<WriteDescriptorSetT>& writes, std::vector<VkDescriptorImageInfo>& fixed);
+#endif
 	};
 
 	namespace descriptors

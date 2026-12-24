@@ -29,6 +29,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/un.h> // sockaddr_un
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+#include "ps5/platform/libc/ps5_socket.h"
+#endif
 #ifdef __clang__
 #pragma GCC diagnostic pop
 #endif
@@ -52,7 +55,13 @@ int closesocket(int s)
 
 void set_nonblocking(int s)
 {
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+	// RPCS3-PS5 (m41): fcntl(F_SETFL) and ioctl(FIONBIO) on a socket answer EACCES in a title (the server's accept() then
+	// blocked); ps5_socket.cpp tries Sony's socket option first. The PS5 frontend turns the GDB server off anyway (m39).
+	rpcs3_ps5_set_socket_nonblocking(s);
+#else
 	fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+#endif
 }
 
 #define sscanf_s sscanf

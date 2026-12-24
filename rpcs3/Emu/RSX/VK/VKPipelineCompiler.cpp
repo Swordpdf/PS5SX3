@@ -15,6 +15,15 @@ namespace vk
 	atomic_t<int> g_compiler_index{};
 	VkPipelineCache g_pipeline_cache = VK_NULL_HANDLE;
 
+	// PS5SX3 TB13: true while destroy_pipe_compiler() takes the workers down (the renderer's end, at the emulator's stop): a worker that is
+	// told to stop then drops the jobs still queued instead of compiling them first. Each job also wrote its pipeline to the shader cache on
+	// disk (rsx::shaders_cache::store, a few small files), and the console slows a title's writes down once it has written a lot: a stop in
+	// the middle of a burst of new pipelines waited for the whole queue, the workers one after the other (RSX.W8, then RSX.W7, ...), and 30
+	// testers' reports of TB8 to TB11 ended in "Stopping the emulator took too long" with the RSX thread joining a worker and the workers
+	// still printing "Program compiled successfully" seconds after the stop. A dropped pipeline is compiled again the next time the game
+	// needs it. Not set when resize_pipe_compiler() replaces the workers while the game runs: those jobs are still wanted.
+	atomic_t<bool> g_pipe_compilers_discard{false};
+
 	pipe_compiler::pipe_compiler()
 	{
 		// TODO: Initialize workqueue
@@ -36,8 +45,17 @@ namespace vk
 	{
 		while (thread_ctrl::state() != thread_state::aborting)
 		{
+			usz dropped = 0;
+
 			for (auto&& job : m_work_queue.pop_all())
 			{
+				if (g_pipe_compilers_discard && thread_ctrl::state() == thread_state::aborting)
+				{
+					// The renderer is going away: nothing waits for this pipeline any more (see g_pipe_compilers_discard).
+					dropped++;
+					continue;
+				}
+
 				if (!job.is_graphics_job)
 				{
 					auto compiled = int_compile_compute_pipe(job.compute_data, job.inputs, job.flags);
@@ -54,6 +72,11 @@ namespace vk
 
 				auto compiled = int_compile_graphics_pipe(job.graphics_data, job.graphics_modules, job.inputs, {}, job.flags);
 				job.callback_func(compiled);
+			}
+
+			if (dropped)
+			{
+				rsx_log.notice("Pipe compiler: %u queued pipeline(s) dropped, the renderer is stopping", dropped);
 			}
 
 			thread_ctrl::wait_on(m_work_queue);
@@ -322,6 +345,7 @@ namespace vk
 		}
 
 		// Create the thread pool
+		g_pipe_compilers_discard = false;
 		g_pipe_compilers = std::make_unique<named_thread_group<pipe_compiler>>("RSX.W", num_worker_threads);
 		g_num_pipe_compilers = num_worker_threads;
 
@@ -351,7 +375,20 @@ namespace vk
 
 	void destroy_pipe_compiler()
 	{
+		if (g_pipe_compilers)
+		{
+			// PS5SX3 TB13: every worker is told to stop first (they then stop together, each after the job it is on, see
+			// g_pipe_compilers_discard), and only then joined; the group's destructor alone stopped them one at a time, the last first.
+			g_pipe_compilers_discard = true;
+
+			for (auto& worker : *g_pipe_compilers)
+			{
+				worker = thread_state::aborting;
+			}
+		}
+
 		g_pipe_compilers.reset();
+		g_pipe_compilers_discard = false;
 
 		if (g_pipeline_cache)
 		{

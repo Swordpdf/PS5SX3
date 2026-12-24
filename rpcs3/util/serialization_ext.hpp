@@ -148,6 +148,8 @@ struct compressed_zstd_serialization_file_handler : utils::serialization_file_ha
 	usz get_size(const utils::serial& ar, usz recommended) const override;
 	void skip_until(utils::serial& ar) override;
 
+	// Writing: false once a chunk could not be compressed or the next chunk's memory could not be had (out of memory): the file is
+	// incomplete. The rest of the data is thrown away as it comes, and finalize() still ends the threads.
 	bool is_valid() const override
 	{
 		return !m_errored;
@@ -155,17 +157,31 @@ struct compressed_zstd_serialization_file_handler : utils::serialization_file_ha
 
 	void finalize(utils::serial& ar) override;
 
+	// PS5SX3: limits for writing, given before the first write (a savestate on the console, ps5/platform/ps5_savestate_memory.h): at most
+	// max_threads compressing threads; the writer waits while the chunks handed to them and their results not yet in the file are past
+	// max_pending_bytes (a chunk alone always goes); the serial's buffer is reserved at chunk_reserve bytes each time it hands a chunk
+	// over (0: not). None of them by default, as in RPCS3.
+	void set_write_limits(usz max_threads, usz max_pending_bytes, usz chunk_reserve) noexcept
+	{
+		m_max_threads = std::max<usz>(max_threads, 1);
+		m_max_pending_bytes = max_pending_bytes;
+		m_chunk_reserve = chunk_reserve;
+	}
+
 private:
 	const std::unique_ptr<fs::file> m_file_storage;
 	const std::add_pointer_t<const fs::file> m_file;
 	std::vector<u8> m_stream_data;
 	usz m_stream_data_index = 0;
 	usz m_file_read_index = 0;
-	atomic_t<usz> m_pending_bytes = 0;
+	atomic_t<usz> m_pending_bytes = 0; // Writing: the chunks handed to the compressing threads and their results not yet written
 	atomic_t<bool> m_pending_signal = false;
 	bool m_write_inited = false;
 	bool m_read_inited = false;
 	atomic_t<bool> m_errored = false;
+	usz m_max_threads = umax;
+	usz m_max_pending_bytes = umax;
+	usz m_chunk_reserve = 0;
 
 	usz m_input_buffer_index = 0;
 	atomic_t<usz> m_output_buffer_index = 0;

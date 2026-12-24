@@ -930,8 +930,23 @@ s32 cellMicIsAttached(s32 dev_num)
 {
 	cellMic.trace("cellMicIsAttached(dev_num=%d)", dev_num);
 
-	// TODO
-	return 1;
+	// PS5SX3 TB18: 1 only for a device that is there (registered), as cellMicIsOpen and cellMicOpenEx see it; 0 otherwise, as a PS3 with
+	// nothing plugged in answers. It answered 1 for all of them (upstream's TODO). Unreal Engine 3 games (Homefront, Borderlands, Brothers
+	// in Arms: Hell's Highway, 50 Cent: Blood on the Sand, Wanted: Weapons of Fate, Afro Samurai) ask it for devices 0-7 every frame on
+	// their main thread: each "attached" one gets a TTY line ("------> Inserting headset [N]!") and a cellMicOpenEx that fails with
+	// CELL_MICIN_ERROR_DEVICE_NOT_FOUND (no microphone is registered on the PS5: microphone type Null, no OpenAL), so 8 TTY writes a frame,
+	// ~240 a second, for as long as the game runs. sys_tty_write writes TTY.log on the calling thread, and once the console holds the
+	// title's writes back (ps5_fswrites.h) such a write waits for its next ~0.96 s step: the main thread stalls ~0.6-0.95 s and the game
+	// drops to 1-3 fps. Reports: Homefront BLUS30530 1.04 (TB17: 30 fps, then ~13 from 2:40 into the run, 2.4 fps from 3:20; 104
+	// stalls, all between that TTY line and the next cellMicOpenEx, ending on a 0.960 s grid), Borderlands BLES00697 (TB15.2: 29 fps to
+	// 0.9 fps at minute 10, 160 such stalls), Brothers in Arms BLES00318 (TB14.2: 30 fps for 24 minutes, then a 22 s freeze and 97 such
+	// stalls).
+	auto& mic_thr = g_fxo->get<mic_thread>();
+	const std::lock_guard lock(mic_thr.mutex);
+	if (!mic_thr.init)
+		return 0;
+
+	return mic_thr.check_device(dev_num) ? 1 : 0;
 }
 
 error_code cellMicClose(s32 dev_num)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1920 1080">
+  <defs>
+    <style>
+      .cls-1{fill:none;stroke:#ffffff;stroke-width:50;stroke-linecap:round;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Icon_Set</title>
+  <g id="Network">
+    <g id="RPCS" data-vc-layer="sublayer">
+      <path d="M1076.894 540 C1105.027 540 1127.833 517.193 1127.833 489.06 L1127.833 489.06 C1127.833 460.927 1105.027 438.12 1076.894 438.12 L793.753 438.12 M793.753 540 L1076.894 540 C1105.027 540 1127.833 562.807 1127.833 590.94 L1127.833 590.94 C1127.833 619.073 1105.027 641.88 1076.894 641.88 L793.753 641.88" class="cls-1"/>
+    </g>
+  </g>
+  <g id="Hilfslinien">
+  </g>
+</svg>

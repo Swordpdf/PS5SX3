@@ -1,0 +1,16 @@
+# PS5SX3: the functions of the console's AGC modules the title link may import (RADV-PS5 calls a few of them). No stub library of the
+# payload SDK names these two modules, so tools/ps5/link-title.sh makes one for each from this list: a shared object that only names
+# the functions (they are never run; the console's modules answer the calls), for the link and for package-title.sh's conversion.
+#
+#   module: function function ...
+#
+# Copyright (c) 2026 the PS5SX3 authors.
+#
+# SPDX-License-Identifier: MIT
+
+libSceAgc: sceAgcCbReleaseMem sceAgcCbSetShRegisterRangeDirect sceAgcCreateShader sceAgcDcbDrawIndex sceAgcDcbDrawIndexAuto
+libSceAgc: sceAgcDcbSetCxRegistersIndirect sceAgcDcbSetFlip sceAgcDcbSetIndexBuffer sceAgcDcbSetIndexCount sceAgcDcbSetIndexSize
+libSceAgc: sceAgcDcbSetNumInstances sceAgcDcbSetShRegistersIndirect sceAgcDcbSetUcRegistersIndirect sceAgcGetRegisterDefaults
+libSceAgc: sceAgcInit sceAgcLinkShaders sceAgcSuspendPoint
+libSceAgcDriver: sceAgcDriverGetHsOffchipParam sceAgcDriverGetTFRing sceAgcDriverGetWaitRenderingPacketSizeInDwords
+libSceAgcDriver: sceAgcDriverSetHsOffchipParam sceAgcDriverSetTFRing sceAgcDriverSubmitDcb sceAgcDriverWaitUntilSafeForRendering

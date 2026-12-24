@@ -106,6 +106,48 @@ bool TRPLoader::Install(std::string_view dest, bool /*show*/)
 	return success;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+std::string TRPLoader::InstallKey() const
+{
+	// The pack's header (its size, file count and SHA-1), and the entries Install would write now: after the Remove/Rename for the
+	// system language, so another language gives another key.
+	std::string key = fmt::format("PS5SX3 trophy install 1: size %u, files %u, sha1 ", +m_header.trp_file_size, +m_header.trp_files_count);
+
+	for (const unsigned char c : m_header.sha1)
+	{
+		fmt::append(key, "%02x", c);
+	}
+
+	u64 hash = 0xcbf29ce484222325ull; // FNV-1a
+
+	const auto mix = [&hash](u8 byte)
+	{
+		hash = (hash ^ byte) * 0x100000001b3ull;
+	};
+
+	for (const TRPEntry& entry : m_entries)
+	{
+		for (const char c : get_entry_name(entry))
+		{
+			mix(static_cast<u8>(c));
+		}
+
+		mix(0);
+
+		for (const u64 value : {u64{entry.offset}, u64{entry.size}})
+		{
+			for (u32 i = 0; i < 8; i++)
+			{
+				mix(static_cast<u8>(value >> (i * 8)));
+			}
+		}
+	}
+
+	fmt::append(key, ", entries %u %016x", m_entries.size(), hash);
+	return key;
+}
+#endif
+
 bool TRPLoader::LoadHeader(bool show)
 {
 	if (!m_file)

@@ -2,6 +2,9 @@
 
 #include "util/types.hpp"
 #include <string>
+#ifdef RPCS3_PLATFORM_PS5
+#include <atomic>
+#endif
 
 namespace utils
 {
@@ -100,6 +103,19 @@ namespace utils
 	u64 get_total_memory();
 
 	u32 get_thread_count();
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (m62): ps5.yml's PS5 "Thread Count", what get_thread_count() answers (0: the title's CPU count below, else the system's 16).
+	// RPCS3 sizes heuristics with it: the SPU work throttle (SPUThread.cpp's true_free, count - 10), the PPU LLVM compile threads, the
+	// reservation waiter (12 or more). Read at each call, so a test mode can change it.
+	inline std::atomic<u32> ps5_thread_count{0};
+
+	// TB15.3: the CPUs the title may run on (the bits of the main thread's affinity at the start, 13 of the 16: 0x1fff), set once by main()
+	// before RPCS3 starts anything. get_thread_count() answers it while "Thread Count" is 0, so RPCS3 sizes its thread pools (shader
+	// compile workers, the async pipeline compiler, PPU and SPU LLVM workers, the SPU throttle) for the CPUs the title has, not the
+	// console's 16 (a TB15.2 tester's log: 16 RSX.W shader workers and "8 worker(s) for 16 host thread(s)" on 13 CPUs). 0: not known.
+	inline std::atomic<u32> ps5_title_cpu_count{0};
+#endif
 
 	u32 get_cpu_family();
 

@@ -7,6 +7,10 @@
 #include "Emu/RSX/Host/MM.h"
 #include "Emu/RSX/Utils/image_utils.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_gowa_debug.h"
+#endif
+
 #include "context_accessors.define.h"
 
 namespace rsx
@@ -18,7 +22,12 @@ namespace rsx
 			blit_src_info src_info = {};
 			blit_dst_info dst_info = {};
 
-			const rsx::blit_engine::transfer_operation operation = REGS(ctx)->blit_engine_operation();
+			// PS5SX3 (AI-assisted): the operation and the input origin from their raw register bits, not through rsx::expected's
+			// conversion. A value outside the enum (a FIFO out of step, or a game's own garbage) ended the RSX thread there with
+			// "Verification failed" in expected<transfer_operation>::operator T (11 reports TB6-TB24, 8 games, C-RSX-BLIT-ENUM). The checks
+			// below were written for it: an operation other than srccopy is logged, the FIFO recovered and the blit skipped; an unknown
+			// origin is logged and read as a corner.
+			const u32 operation_raw = REGS(ctx)->registers[NV3089_SET_OPERATION];
 
 			const u16 out_x = REGS(ctx)->blit_engine_output_x();
 			const u16 out_y = REGS(ctx)->blit_engine_output_y();
@@ -28,7 +37,7 @@ namespace rsx
 			const u16 in_w = REGS(ctx)->blit_engine_input_width();
 			const u16 in_h = REGS(ctx)->blit_engine_input_height();
 
-			const blit_engine::transfer_origin in_origin = REGS(ctx)->blit_engine_input_origin();
+			const auto in_origin = static_cast<blit_engine::transfer_origin>(static_cast<u8>(REGS(ctx)->registers[NV3089_IMAGE_IN_FORMAT] >> 16));
 			auto src_color_format = REGS(ctx)->blit_engine_src_color_format();
 
 			const f32 scale_x = REGS(ctx)->blit_engine_ds_dx();
@@ -70,7 +79,7 @@ namespace rsx
 				rsx_log.warning("NV3089_IMAGE_IN_SIZE: unknown origin (%d)", static_cast<u8>(in_origin));
 			}
 
-			if (operation != rsx::blit_engine::transfer_operation::srccopy)
+			if (operation_raw != CELL_GCM_TRANSFER_OPERATION_SRCCOPY)
 			{
 				rsx_log.error("NV3089_IMAGE_IN_SIZE: unknown operation (0x%x)", REGS(ctx)->registers[NV3089_SET_OPERATION]);
 				RSX(ctx)->recover_fifo();
@@ -585,6 +594,14 @@ namespace rsx
 			// Lock here. RSX cannot execute any locking operations from this point, including ZCULL read barriers
 			const u32 read_length = src.pitch * src.height;
 			const u32 write_length = dst.pitch * dst.clip_height;
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB19.2: God of War: Ascension's trap debug log (flags/gowadebug): the blits into and inside local memory.
+			if (ps5::gowa_debug::on()) [[unlikely]]
+			{
+				ps5::gowa_debug::on_transfer(ps5::gowa_debug::ev::xfer_3089, src.rsx_address, read_length, dst.rsx_address, write_length);
+			}
+#endif
 			auto res = ::rsx::reservation_lock<true>(
 				dst.rsx_address, write_length,
 				src.rsx_address, read_length);

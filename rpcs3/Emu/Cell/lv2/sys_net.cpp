@@ -527,6 +527,38 @@ error_code sys_net_bnet_connect(ppu_thread& ppu, s32 s, vm::ptr<sys_net_sockaddr
 		return -SYS_NET_EBADF;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	{
+		// PS5: a TCP connect to the loopback reaches the PS3's own sockets only. On the PS3 nothing answers on 127.0.0.1 unless
+		// the game itself listens there, and the connect fails at once with ECONNREFUSED. On the console the PS5's own loopback
+		// would answer instead (homebrew servers listen there) or, with nothing there, the connect never ended: Test Drive
+		// Unlimited 2 1.04 (BLES00884) connects a blocking socket to 127.0.0.1:23 at startup and stayed on its loading screen
+		// (TB16.3). So a loopback connect goes to the PS5 only when one of the game's sockets is bound to that port.
+		const auto* psa_in = reinterpret_cast<const sys_net_sockaddr_in*>(addr.get_ptr());
+		const u16 port     = psa_in->sin_port;
+		const auto self    = idm::get_unlocked<lv2_socket>(s);
+
+		if ((static_cast<u32>(psa_in->sin_addr) >> 24) == 127u && self && self->get_type() == SYS_NET_SOCK_STREAM)
+		{
+			bool bound_here = false;
+
+			idm::select<lv2_socket>([&](u32 id, lv2_socket& other)
+				{
+					if (id != static_cast<u32>(s) && other.get_bound_port() == port)
+					{
+						bound_here = true;
+					}
+				});
+
+			if (!bound_here)
+			{
+				sys_net.warning("sys_net_bnet_connect(s=%d): 127.x.x.x:%u refused, as on the PS3: none of the game's sockets is bound to that port", s, port);
+				return -SYS_NET_ECONNREFUSED;
+			}
+		}
+	}
+#endif
+
 	s32 result               = 0;
 	sys_net_sockaddr sn_addr = *addr;
 

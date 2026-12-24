@@ -187,6 +187,10 @@ namespace vm
 		// Get memory at specified address (if size = 0, addr assumed exact)
 		std::pair<u32, std::shared_ptr<utils::shm>> peek(u32 addr, u32 size = 0) const;
 
+		// PS5SX3 TB19.8: the size of the allocation alloc() returned at addr (0: none), as dealloc() would give back; peek() cannot
+		// tell it for a preallocated block (its allocations share m_common, no shm of their own)
+		u32 alloc_size(u32 addr) const;
+
 		// Get allocated memory count
 		u32 used();
 

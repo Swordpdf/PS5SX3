@@ -1270,7 +1270,16 @@ u32 cpu_thread::get_pc() const
 	}
 	case thread_class::rsx:
 	{
-		const auto ctrl = static_cast<const rsx::thread*>(this)->ctrl;
+		// Upstream RPCS3 #19727: the execution position (GET is the read pointer since #19606); PS5SX3 TB19.5: GET, as before, for the
+		// games without g_fifo_get_read_pointer (Emu/RSX/RSXFIFO.h)
+		const auto* const rsx = static_cast<const rsx::thread*>(this);
+
+		if (rsx->fifo_ctrl && rsx->fifo_ctrl->get_is_read_pointer())
+		{
+			return rsx->fifo_ctrl->get_pos();
+		}
+
+		const auto ctrl = rsx->ctrl;
 		return ctrl ? ctrl->get.load() : umax;
 	}
 	default: break;

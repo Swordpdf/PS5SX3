@@ -74,10 +74,42 @@ namespace vk
 		// State cache
 		mutable std::array<VkDescriptorSet, 2> m_bound_descriptor_sets {{ VK_NULL_HANDLE }};
 		mutable std::array<VkPipeline, 2> m_bound_pipelines{{ VK_NULL_HANDLE }};
+#ifdef RPCS3_PLATFORM_PS5
+		mutable VkBuffer m_bound_index_buffer = VK_NULL_HANDLE; // m70 "RSX Fast Paths: ibind": bound at offset 0 with this type
+		mutable VkIndexType m_bound_index_type = VK_INDEX_TYPE_MAX_ENUM;
+#endif
 
 		void clear_state_cache();
 
+		// Whether the first sets.size() (at most 2) bound sets are these: two inline compares where a call to libc's memcmp was (RPCS3-PS5 m58: 1.3%
+		// of the RSX thread's samples in inFamous, at about 18,000 draws a frame).
+		bool same_descriptor_sets(const std::span<VkDescriptorSet>& sets) const
+		{
+			const usz n = sets.size();
+			return (n < 1 || sets[0] == m_bound_descriptor_sets[0]) && (n < 2 || sets[1] == m_bound_descriptor_sets[1]);
+		}
+
 	public:
+#ifdef RPCS3_PLATFORM_PS5
+		// m70 "RSX Fast Paths: ibind": the index ring bound once at offset 0 (each draw then names its first index) instead of at each
+		// draw's own offset; RADV re-emits the index buffer's address and size at every draw after a bind.
+		void bind_index_buffer_base(VkBuffer buffer, VkIndexType type) const
+		{
+			if (m_bound_index_buffer != buffer || m_bound_index_type != type)
+			{
+				vkCmdBindIndexBuffer(commands, buffer, 0, type);
+				m_bound_index_buffer = buffer;
+				m_bound_index_type = type;
+			}
+		}
+
+		// The index buffer is bound somewhere else than offset 0 (RPCS3's own way): forget the binding above.
+		void forget_index_buffer() const
+		{
+			m_bound_index_buffer = VK_NULL_HANDLE;
+		}
+#endif
+
 		enum access_type_hint
 		{
 			flush_only, // Only to be submitted/opened/closed via command flush

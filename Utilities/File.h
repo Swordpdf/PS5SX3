@@ -117,6 +117,12 @@ namespace fs
 		virtual void release()
 		{
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		// Coalesce this file's writes into buffers of `bytes` (0 = stop); only plain host files do (see File.cpp)
+		virtual void buffer_writes(u64 /*bytes*/)
+		{
+		}
+#endif
 	};
 
 	// Directory entry (TODO)
@@ -266,6 +272,138 @@ namespace fs
 	// Synchronize filesystems (TODO)
 	void sync();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// Writes out the data that files with buffered writes (fs::file::buffer_writes) still hold: the path functions that could see
+	// a file's state (its size, whether it exists, its contents through another handle) call this first.
+	void flush_buffered_writes();
+
+	// RPCS3-PS5 (PS5SX3 TB12): another process that makes some of the title's file calls for it. The console slows a title's own calls
+	// under its folder down once it has written ~1.3 GiB (each create, close with a buffer to write out, rename and mkdir ~1 s, data at
+	// ~0.5 MiB/s; Devil May Cry 4's game-data install ~3 h), not another process's: the PS5SX3 Helper's write service
+	// (ps5/filesystem/ps5_install_writer.h, title_files()) is set here at run time. For a file opened for writing (not append, lock or
+	// unread) under the path it covers: create/trunc/excl at the opening, every write-buffer flush, every write of remote_min bytes or more
+	// and sync() go to it, at the file's position (which moves past what it wrote); fs::create_dir (parent there, folder not) and
+	// fs::rename (overwrite, or the target not there) too. Whatever it does not do (a failure of any kind) the title does itself, as
+	// before, so the errors stay the file system's own.
+	// PS5SX3 TB13: a call it makes ends exactly as the title's own would (TB12's opening could leave a file made there and the title's own
+	// O_EXCL then failing with EEXIST, which fs::pending_file retries forever: inFamous's game data, ~75 helper creations a second); its
+	// calls never wait long, and none while the emulator stops (ps5::install::title_files_stop()). Opening a file that is there without
+	// truncating it is the title's own call (nothing slow to take); its big writes may still go there.
+	class remote_writer
+	{
+	public:
+		static constexpr u64 remote_min = 64 * 1024;
+
+		enum : u32
+		{
+			open_create = 1,
+			open_trunc = 2,
+			open_excl = 4,
+		};
+
+		virtual ~remote_writer() = default;
+
+		// Whether `path` is one it may take (cheap: no call to the other process).
+		virtual bool covers(const std::string& path) = 0;
+
+		// Opens `path` for writing over there (flags: open_*, which it makes there: the title then opens the file without them). Without
+		// flags, the file is one the title has open already (`dev`/`ino`: its descriptor's fstat), taken only while the file at the path is
+		// still that one. A number (never 0) for the calls below, or 0 when it did not open it: then `unknown` says whether the call ended
+		// without an answer (a timeout, the emulator stopping), when the creation or truncation may have been made all the same.
+		virtual u64 open(const std::string& path, u32 flags, u64 dev, u64 ino, bool& unknown) = 0;
+
+		// The title's descriptor of a file open() made (its fstat): a later opening of it over a new connection checks against it.
+		virtual void identify(u64 file, u64 dev, u64 ino) = 0;
+
+		// Writes `size` bytes at `offset`: the bytes it confirmed written, in order from the first (those are in the file); the caller
+		// writes the rest.
+		virtual u64 write(u64 file, u64 offset, const void* data, u64 size) = 0;
+
+		virtual bool sync(u64 file) = 0;
+
+		// Never waits for the other process.
+		virtual void close(u64 file) = 0;
+
+		// The folder (its parent is there, it is not): true when it was made there (or the call ended without an answer and the folder is
+		// there now).
+		virtual bool create_dir(const std::string& path) = 0;
+
+		// rename(2) over there: true when it was done (or the call ended without an answer and `from` is gone, `to` there).
+		virtual bool rename(const std::string& from, const std::string& to) = 0;
+	};
+
+	// Sets the one in use (null: none). It must live until the program ends.
+	void set_remote_writer(remote_writer* writer);
+	remote_writer* get_remote_writer();
+
+	// RPCS3-PS5 (PS5SX3 TB18.9): TB17's way for the game that runs (ps5.yml's "Title Folder Writes", a list of title IDs: set when such a game
+	// boots, cleared when the emulator stops; ps5/platform/ps5_title_folder_writes.h). While it is on, fs::create_dir and fs::rename without
+	// overwrite are always the title's own calls, never the remote writer's, as up to TB18 (TB18.1 sent them there: on some consoles the title
+	// then did not see what the helper had made); renames that may replace their target and the files' openings and writes still go there.
+	void set_title_folder_writes(bool own);
+	bool title_folder_writes();
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3 TB11): a full storage is not fatal for a cache file. A write the file system refuses for want of space (ENOSPC,
+	// EDQUOT) ends the emulator in fs::file's writes ("Verification failed" in write_direct and write_gather: a TB10 GTA IV run ended so while
+	// writing a cache). While one of these is alive on a thread, such a write returns short instead (and the writes "unconditionally" below do not
+	// end it either), with g_tls_error nospace, and full() says
+	// a write in its time found the storage full: the shader cache (Emu/RSX/rsx_cache.h), the PPU recompiler's objects (Utilities/JITLLVM.cpp)
+	// and the SPU cache (Emu/Cell/SPUCommonRecompiler.cpp) use one, leave the file out, and the game goes on (ps5/filesystem/ps5_cache_full.h
+	// tells the person once). Every other write, a game's own files and save data among them, is as before.
+	class cache_writes
+	{
+	public:
+		cache_writes() noexcept
+			: m_hits(s_hits)
+		{
+			s_depth++;
+		}
+
+		~cache_writes()
+		{
+			s_depth--;
+		}
+
+		cache_writes(const cache_writes&) = delete;
+		cache_writes& operator=(const cache_writes&) = delete;
+
+		// A write on this thread found the storage full since this one was made.
+		bool full() const noexcept
+		{
+			return s_hits != m_hits;
+		}
+
+		// For fs::file's writes: whether a refused write may return short, and that one did.
+		static bool active() noexcept
+		{
+			return s_depth != 0;
+		}
+
+		static void hit() noexcept
+		{
+			s_hits++;
+		}
+
+		// PS5SX3 TB16.5: how many writes on this thread found the storage full under a scope (fs::write_file: a file cut short so is a
+		// failure, not a file that was written).
+		static u32 hit_count() noexcept
+		{
+			return s_hits;
+		}
+
+		// For fs::file's writes that end the emulator when they come short ("Write ... unconditionally", xfail): a scope is alive and the
+		// last error is nospace (File.cpp: g_tls_error is declared below).
+		static bool short_write_ok() noexcept;
+
+	private:
+		u32 m_hits;
+		static inline thread_local u32 s_depth = 0;
+		static inline thread_local u32 s_hits = 0;
+	};
+#endif
+
 	class file final
 	{
 		std::unique_ptr<file_base> m_file{};
@@ -304,6 +442,18 @@ namespace fs
 		{
 			m_file.reset();
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5: this file collects small writes into buffers of `bytes` and writes them out in one piece (0 = off). Any other
+		// use of the file, and of its path, writes out what waits first. Only plain host files take it; others ignore it.
+		void buffer_writes(u64 bytes) const
+		{
+			if (m_file)
+			{
+				m_file->buffer_writes(bytes);
+			}
+		}
+#endif
 
 		void reset(std::unique_ptr<file_base>&& ptr)
 		{
@@ -393,7 +543,11 @@ namespace fs
 		template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>)
 		const file& write(const std::basic_string<T>& str, std::source_location src_loc = std::source_location::current()) const
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (write(str.data(), str.size() * sizeof(T), src_loc) != str.size() * sizeof(T) && !cache_writes::short_write_ok()) xfail(src_loc); // PS5SX3 TB11: a cache file on a full storage
+#else
 			if (write(str.data(), str.size() * sizeof(T), src_loc) != str.size() * sizeof(T)) xfail(src_loc);
+#endif
 			return *this;
 		}
 
@@ -401,7 +555,11 @@ namespace fs
 		template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>)
 		const file& write(const T& data, std::source_location src_loc = std::source_location::current()) const
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (write(std::addressof(data), sizeof(T), src_loc) != sizeof(T) && !cache_writes::short_write_ok()) xfail(src_loc); // PS5SX3 TB11: a cache file on a full storage
+#else
 			if (write(std::addressof(data), sizeof(T), src_loc) != sizeof(T)) xfail(src_loc);
+#endif
 			return *this;
 		}
 
@@ -409,7 +567,11 @@ namespace fs
 		template <typename T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>)
 		const file& write(const std::vector<T>& vec, std::source_location src_loc = std::source_location::current()) const
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (write(vec.data(), vec.size() * sizeof(T), src_loc) != vec.size() * sizeof(T) && !cache_writes::short_write_ok()) xfail(src_loc); // PS5SX3 TB11: a cache file on a full storage
+#else
 			if (write(vec.data(), vec.size() * sizeof(T), src_loc) != vec.size() * sizeof(T)) xfail(src_loc);
+#endif
 			return *this;
 		}
 
@@ -870,6 +1032,11 @@ namespace fs
 		// Always use write flag, remove read flag
 		if (fs::file f{path, mode + fs::write - fs::read})
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB16.5: under fs::cache_writes a write the full storage refused returns short: the file is not written then (a
+			// caller that writes a temporary file and renames it over the old one keeps the old one, not a file cut short).
+			const u32 full_before = cache_writes::hit_count();
+#endif
 			if constexpr (sizeof...(args) == 2u && (std::is_pointer_v<Args> || ...))
 			{
 				// Specialization for [const void*, usz] args
@@ -886,6 +1053,13 @@ namespace fs
 				f.sync();
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (cache_writes::hit_count() != full_before)
+			{
+				g_tls_error = error::nospace;
+				return false;
+			}
+#endif
 			return true;
 		}
 

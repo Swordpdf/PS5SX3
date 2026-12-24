@@ -348,7 +348,10 @@ enum class output_scaling_mode
 {
 	nearest,
 	bilinear,
-	fsr
+	fsr,
+	fsr4,
+	nis,  // PS5SX3 (2026-11-15): NVIDIA Image Scaling (MIT; RSX/VK/upscalers/nis)
+	sgsr, // PS5SX3 (2026-11-15): Snapdragon Game Super Resolution 1 (BSD-3-Clause; RSX/VK/upscalers/sgsr)
 };
 
 enum class stereo_render_mode_options

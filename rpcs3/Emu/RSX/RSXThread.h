@@ -93,12 +93,14 @@ namespace rsx
 		bool supports_normalized_barycentrics; // Basically all GPUs except NVIDIA have properly normalized barycentrics
 		bool supports_last_provoking_vertex;   // Flat shading using RSX's last-vertex convention
 		bool supports_programmable_blending;   // Can handle programmable blending requests
+		bool supports_framebufferless_rendering; // Can rasterize without any attachments bound (e.g for occlusion queries)
 	};
 
 	struct desync_fifo_cmd_info
 	{
 		u32 cmd;
 		u64 timestamp;
+		u64 flip_index = 0; // PS5SX3 TB22: int_flip_index at that recovery (recover_fifo)
 	};
 
 	// TODO: This class is a mess, this needs to be broken into smaller chunks, like I did for RSXFIFO and RSXZCULL (kd)
@@ -133,6 +135,7 @@ namespace rsx
 		u32 saved_fifo_ret = RSX_CALL_STACK_EMPTY;
 		u32 restore_fifo_cmd = 0;
 		u32 restore_fifo_count = 0;
+		u32 restore_fifo_position = 0; // upstream RPCS3 #19606: the execution position kept in a savestate (rsx version 4)
 
 		// Occlusion query
 		bool zcull_surface_active = false;
@@ -142,6 +145,7 @@ namespace rsx
 		rsx::gcm_framebuffer_info m_surface_info[rsx::limits::color_buffers_count];
 		rsx::gcm_framebuffer_info m_depth_surface_info;
 		framebuffer_layout m_framebuffer_layout{};
+		bool m_pb_suppressed = false; // PS5SX3: programmable blending held off because the framebuffer setup dropped a color target
 
 		// Overlays
 		rsx::overlays::display_manager* m_overlay_manager = nullptr;
@@ -175,6 +179,19 @@ namespace rsx
 		u32 restore_point = 0;
 		u32 dbg_step_pc = 0;
 		u32 last_known_code_start = 0;
+		u32 last_code_jump = 0; // upstream RPCS3 #19606 (debug): where the last jump, call or return was
+		u32 last_sema_cmd = 0; // the last NV406E semaphore acquire's position and address
+		u32 last_sema_addr = 0;
+
+		// RPCS3-PS5 (PS5SX3 TB13): the last label the FIFO wrote (NV406E/NV4097 semaphore release, nv47_sync.hpp) and the GET seen just
+		// before it, for the FIFO-empty diagnostic (ps5_report_long_empty_fifo).
+		u32 last_label_fifo_pos = 0;
+		u32 last_label_addr = 0;
+		u32 last_label_value = 0;
+		u32 last_label_get_before = 0;
+		u64 ps5_empty_fifo_reported = 0; // the FIFO_idle_timestamp of the idle stretch already reported (0: none)
+		void ps5_report_long_empty_fifo(u64 idle_us);
+
 		atomic_t<u32> external_interrupt_lock{ 0 };
 		atomic_t<bool> external_interrupt_ack{ false };
 		atomic_t<u32> is_initialized{0};
@@ -207,6 +224,19 @@ namespace rsx
 		}
 		performance_counters;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 TB19: the RSX thread's idle time for the session log's rsx_busy column (ps5/video/ps5_rsx_memory.h). The thread's CPU
+		// time (cpu_rsx) cannot tell work from waiting: with "RSX Idle: Yield" (the default) an empty FIFO is a sched_yield loop and an
+		// NV406E semaphore acquire spins, both a full core. idle_time counts both; get_load() (the performance overlay) empties it, so
+		// what it took is carried here. Published when a wait ends and at each flip, with the start of an empty-FIFO stretch still open.
+		u64 ps5_idle_carry = 0;
+		void ps5_publish_idle(bool idle_now);
+
+		// 2026-11-20 RSX Fast Paths "aaflat": the current framebuffer layout is a 4x square AA target bound as its 2x2 sample grid
+		// (get_framebuffer_layout); the viewport, scissor, window position, point size and line width follow it.
+		bool ps5_aaflat_active = false;
+#endif
+
 		enum class flip_request : u32
 		{
 			emu_requested = 1,
@@ -222,7 +252,6 @@ namespace rsx
 
 		void capture_frame(const std::string& name) const;
 		const backend_configuration& get_backend_config() const { return backend_config; }
-		bool check_depth_buffer_active() const { return m_framebuffer_layout.zeta_address != 0; }
 
 		const draw_command_processor* draw_processor() const { return &m_draw_processor; }
 
@@ -312,6 +341,9 @@ namespace rsx
 
 		u64 vblank_at_flip = umax;
 		u64 flip_notification_count = 0;
+#ifdef RPCS3_PLATFORM_PS5
+		u64 ps5_hold_since = 0; // PS5SX3 TB18: since when frame generation's hold keeps a ready PS3 Native flip back (RSXThread.cpp)
+#endif
 		void post_vblank_event(u64 post_event_time);
 
 	public:
@@ -359,6 +391,7 @@ namespace rsx
 		virtual void begin();
 		virtual void end();
 		virtual void execute_nop_draw();
+		bool should_skip_draw() const;
 
 		virtual void on_init_thread() = 0;
 		virtual void on_frame_end(u32 buffer, bool forced = false);

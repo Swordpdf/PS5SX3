@@ -1,0 +1,7 @@
+# Dead or Alive 5 (BLUS30971). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 TB16.5: a TB16.1 run stopped 4.5 s in with "SPU Interrupts not implemented (mask=0x20): Use [Interpreter (dynamic)] SPU
+# decoder" on its SPU_KERNEL threads (the same as Street Homecourt and FIFA Street 3): only RPCS3's SPU interpreters handle SPU
+# interrupts. The dynamic one, which the error names. Expect it to run slower than with the recompiler.
+Core:
+  SPU Decoder: "Interpreter (dynamic)"

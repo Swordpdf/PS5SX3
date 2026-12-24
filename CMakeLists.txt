@@ -63,8 +63,13 @@ option(USE_LTO "Use LTO for building" ON)
 option(BUILD_RPCS3_TESTS "Build RPCS3 unit tests." OFF)
 option(RUN_RPCS3_TESTS "Run RPCS3 unit tests. Requires BUILD_RPCS3_TESTS" OFF)
 option(USE_GAMEMODE "Choose whether to enable GameMode features or not." ON)
+option(RPCS3_PLATFORM_PS5 "Build for a jailbroken PS5 (native homebrew; see PORTING_NOTES.md)" OFF)
 
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/buildfiles/cmake")
+
+if(RPCS3_PLATFORM_PS5)
+    include(PS5)
+endif()
 
 include(CheckCXXCompilerFlag)
 

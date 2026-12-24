@@ -2,6 +2,7 @@
 #include "overlay_fonts.h"
 #include "Emu/emu_callbacks.h"
 #include "Emu/vfs_config.h"
+#include "ps5/video/ps5_font_check.h"
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -11,6 +12,17 @@
 #if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__NetBSD__)
 #include <sys/sysctl.h>
 #endif
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+#include <span>
+
+// PS5SX3 TB8: a font file built into the title (the shelf's Inter faces and PromptFont) under the name the in-game menu draws with
+// (ps5/video/ps5_xmb_draw.cpp); empty for every other name.
+std::span<const u8> ps5_builtin_overlay_font(std::string_view name);
+
+// PS5SX3 TB15.1: the face every overlay font falls back to when no font file is found at all (one of the names above).
+constexpr std::string_view k_ps5_last_resort_font = "PS5SX3 Inter Regular";
 #endif
 
 namespace rsx
@@ -61,6 +73,45 @@ namespace rsx
 			font_name = std::string(ttf_name);
 			initialized = true;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		bool font::has_font_file(char32_t c) const
+		{
+			// A font built into the title is always there (initialize_codepage() falls back to it).
+			if (!ps5_builtin_overlay_font(font_name).empty())
+			{
+				return true;
+			}
+
+			// The lookup of initialize_codepage() below, up to "there is a file".
+			const auto fs_settings = get_glyph_files(classify(get_page_id(c)));
+
+			for (const std::string& font_file : fs_settings.font_names)
+			{
+				if (fs::is_file(font_file))
+				{
+					return true;
+				}
+
+				std::string file_name = font_file;
+
+				if (const auto extension_start = font_file.find_last_of('.'); extension_start == umax || font_file.size() - extension_start - 1 != 3)
+				{
+					file_name += ".ttf";
+				}
+
+				for (const std::string& font_dir : fs_settings.lookup_font_dirs)
+				{
+					if (fs::is_file(font_dir + file_name))
+					{
+						return true;
+					}
+				}
+			}
+
+			return false;
+		}
+#endif
 
 		language_class font::classify(char32_t codepage_id)
 		{
@@ -192,18 +243,37 @@ namespace rsx
 			{
 				// Read font
 				fs::file f(file_path);
-				f.read(bytes, f.size());
+				bytes.clear();
+
+				if (f)
+				{
+					f.read(bytes, f.size());
+				}
+
+				// PS5SX3 TB18.1: a file that is empty, no font or a font cut short is passed over, and not kept as the fallback either
+				// (stb_truetype reads a font without its size: a font file of 0 bytes ended the RSX thread at the shader loading dialog,
+				// TB18 12 times on 2 consoles)
+				const int offset = ps5::fonts::whole_font_offset(bytes.data(), bytes.size());
+
+				if (offset < 0)
+				{
+					rsx_log.error("Font file '%s' is not a whole font (%u bytes): passed over", file_path, bytes.size());
+					bytes.clear();
+					return false;
+				}
 
 				// Check if the character exists in the font
 				stbtt_fontinfo info;
-				if (stbtt_InitFont(&info, bytes.data(), stbtt_GetFontOffsetForIndex(bytes.data(), 0)) != 0)
+				const bool usable = stbtt_InitFont(&info, bytes.data(), offset) != 0;
+
+				if (usable)
 				{
 					font_found = stbtt_FindGlyphIndex(&info, c) != 0;
 				}
 
 				if (!font_found)
 				{
-					if (fallback_bytes.empty())
+					if (usable && fallback_bytes.empty())
 					{
 						// Save this font as a fallback so we don't get a segfault or exception
 						fallback_bytes = std::move(bytes);
@@ -216,6 +286,31 @@ namespace rsx
 				return font_found;
 			};
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 TB8: a font built into the title answers first for the scripts of RPCS3's default class (Latin, Cyrillic, Greek), and
+			// is the fallback for every other page: a Japanese game name in the in-game menu is looked for in the PS3 firmware's fonts as
+			// usual, and with none of them installed it is drawn with the built-in font's missing-glyph box instead of ending the RSX thread
+			// (the build has no exceptions to catch the throw below).
+			if (const std::span<const u8> builtin = ps5_builtin_overlay_font(font_name); !builtin.empty())
+			{
+				bytes.assign(builtin.begin(), builtin.end());
+				stbtt_fontinfo info;
+
+				if (class_ == language_class::default_ && stbtt_InitFont(&info, bytes.data(), stbtt_GetFontOffsetForIndex(bytes.data(), 0)) != 0)
+				{
+					font_found = stbtt_FindGlyphIndex(&info, c) != 0;
+				}
+
+				if (!font_found)
+				{
+					fallback_bytes = std::move(bytes);
+					fallback_file = font_name;
+					bytes.clear();
+				}
+			}
+
+			if (!font_found)
+#endif
 			for (const std::string& font_file : fs_settings.font_names)
 			{
 				if (fs::is_file(font_file))
@@ -263,6 +358,21 @@ namespace rsx
 
 			if (!font_found)
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 TB15.1: no font file at all (no PS3 firmware, so no dev_flash/data/font, and nothing in rpcs3/fonts/): RPCS3's own
+				// overlays (the PPU compile progress dialog, a game's system message, the OSK) take the shelf's Inter Regular built into the
+				// title instead of ending the RSX thread with the throw below (the build has no exceptions: that killed every game booted
+				// without the firmware, KINGDOM HEARTS HD 1.5 ReMIX and NFS ProStreet on TB15 1-2 s in). A glyph Inter lacks (CJK, Hangul) is
+				// drawn as its missing-glyph box.
+				if (fallback_bytes.empty())
+				{
+					if (const std::span<const u8> last_resort = ps5_builtin_overlay_font(k_ps5_last_resort_font); !last_resort.empty())
+					{
+						fallback_bytes.assign(last_resort.begin(), last_resort.end());
+						fallback_file = std::string(k_ps5_last_resort_font) + " (built in)";
+					}
+				}
+#endif
 				if (fallback_bytes.empty())
 				{
 					fmt::throw_exception("Failed to initialize font for character 0x%x on codepage %d.\nLookup dirs:\n%s\nTarget fonts:\n%s", static_cast<u32>(c), static_cast<u32>(codepage_id), fmt::merge(fs_settings.lookup_font_dirs, "\n"), fmt::merge(fs_settings.font_names, "\n"));
