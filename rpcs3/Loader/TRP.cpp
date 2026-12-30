@@ -76,6 +76,19 @@ bool TRPLoader::Install(std::string_view dest, bool /*show*/)
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: the installed folder goes next, and the trophies earned so far with it when TROPUSR.DAT could not be copied above (the copy takes
+	// two descriptors, and the console gives a title about 256): the file itself is moved then.
+	if (const std::string usr = local_path + "/TROPUSR.DAT"; success && fs::is_file(usr) && !fs::is_file(temp + "/TROPUSR.DAT"))
+	{
+		success = fs::rename(usr, temp + "/TROPUSR.DAT", false);
+		if (!success)
+		{
+			trp_log.error("Failed to move '%s' to '%s' (error=%s)", usr, temp, fs::g_tls_error);
+		}
+	}
+#endif
+
 	if (success)
 	{
 		success = fs::remove_all(local_path, true, true);

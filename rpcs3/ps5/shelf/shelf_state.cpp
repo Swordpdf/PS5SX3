@@ -253,17 +253,15 @@ namespace shelf
 
 		const std::string tmp = path + ".tmp";
 		{
+			// (closed before it is asked: the last few KB are written then, and on a full storage that is what fails. A small state is all in them: it was
+			// renamed over the old one as an empty file, and the favourites, options, folders and play times were gone)
 			std::ofstream out(tmp, std::ios::binary);
-
-			if (!out)
-			{
-				return false;
-			}
-
 			out << text;
+			out.close();
 
 			if (!out)
 			{
+				std::remove(tmp.c_str());
 				return false;
 			}
 		}

@@ -327,7 +327,8 @@ namespace ps5::hdd0
 		std::string copier;       // who wrote
 	};
 
-	// Copies `from` into "<to>.moving" (what the done list has is not copied again when it is there with its size), checks the copy (every
+	// Copies `from` into "<to>.moving" (what the done list has is not copied again when it is there with its size and was not written since that
+	// try; what `from` no longer has goes from there), checks the copy (every
 	// file's size, the content of the files up to 16 MiB and of 8 MiB spread over the bigger ones), then switches: a folder at `to` with files
 	// in it is set aside ("<to>-before-move", kept), "<to>.moving" becomes `to`, its id file is written, then the choice and vfs.yml. The
 	// record says "cleanup" then: cleanup() deletes the old folder. Stopped or failed before the switch: nothing changed but the copy so far.

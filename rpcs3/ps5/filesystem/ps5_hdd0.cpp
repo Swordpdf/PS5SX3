@@ -297,6 +297,7 @@ namespace ps5::hdd0
 		{
 			std::string rel;
 			uint64_t size = 0;
+			int64_t mtime = 0; // when it was last written (0: not known)
 		};
 
 		// A folder's names (not "." and "..") with what readdir() says of their type (DT_UNKNOWN when it does not say). False when the folder
@@ -352,9 +353,10 @@ namespace ps5::hdd0
 		// fstat() or its end). What none of them can tell is unreadable: the walk that meets it fails.
 		// PS5SX3 TB18.1: a link by readdir()'s type, lstat(), or (neither answering) realpath() (ps5_entry.h is_link()), as the second walk and
 		// the deletion ask it: lstat() fails for every path in the title on the console.
-		kind classify(const std::string& path, unsigned char type, uint64_t& size)
+		kind classify(const std::string& path, unsigned char type, uint64_t& size, int64_t& mtime)
 		{
 			size = 0;
+			mtime = 0;
 
 			if (ps5::entry::is_link(path, type) == ps5::entry::link_answer::yes)
 			{
@@ -373,6 +375,7 @@ namespace ps5::hdd0
 				if (S_ISREG(st.st_mode))
 				{
 					size = static_cast<uint64_t>(st.st_size);
+					mtime = static_cast<int64_t>(st.st_mtime);
 					return kind::file;
 				}
 			}
@@ -405,6 +408,7 @@ namespace ps5::hdd0
 				if (regular && end >= 0)
 				{
 					size = static_cast<uint64_t>(end);
+					mtime = static_cast<int64_t>(fs.st_mtime);
 					return kind::file;
 				}
 
@@ -451,15 +455,16 @@ namespace ps5::hdd0
 					}
 
 					uint64_t size = 0;
+					int64_t mtime = 0;
 
-					switch (classify(dir + "/" + rel, type, size))
+					switch (classify(dir + "/" + rel, type, size, mtime))
 					{
 					case kind::folder:
 						folders.push_back(rel);
 						todo.push_back(rel);
 						break;
 					case kind::file:
-						files.push_back({rel, size});
+						files.push_back({rel, size, mtime});
 						break;
 					case kind::link:
 					case kind::other:
@@ -733,6 +738,18 @@ namespace ps5::hdd0
 			return done;
 		}
 
+		bool write_done(const config_files& cfg, const std::set<std::string>& done)
+		{
+			std::string text;
+
+			for (const std::string& rel : done)
+			{
+				text += rel + "\n";
+			}
+
+			return write_text(cfg.done_list, text);
+		}
+
 		bool append_done(const config_files& cfg, const std::vector<copy_file>& batch, size_t strip)
 		{
 			const int fd = ::open(cfg.done_list.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0666);
@@ -753,6 +770,55 @@ namespace ps5::hdd0
 			::fsync(fd);
 			::close(fd);
 			return ok;
+		}
+
+		// Takes out of a copy ("<to>.moving") the files and folders that its original (`folders`, `files`) does not have.
+		bool drop_extra(const std::string& copy, const std::vector<std::string>& folders, const std::vector<entry>& files, const std::atomic<bool>& stop,
+			std::string& problem)
+		{
+			if (!is_dir(copy))
+			{
+				return true;
+			}
+
+			std::vector<std::string> copy_folders;
+			std::vector<entry> copy_files;
+			uint64_t others = 0;
+
+			if (!scan_tree(copy, copy_folders, copy_files, others, &problem))
+			{
+				return false;
+			}
+
+			std::set<std::string> keep;
+
+			for (const entry& e : files)
+			{
+				keep.insert(e.rel);
+			}
+
+			for (const entry& e : copy_files)
+			{
+				if (!keep.count(e.rel) && (stop.load() || ::unlink((copy + "/" + e.rel).c_str()) != 0))
+				{
+					problem = copy + "/" + e.rel + ": " + std::strerror(errno);
+					return false;
+				}
+			}
+
+			keep = std::set<std::string>(folders.begin(), folders.end());
+
+			// (scan_tree gives a folder before those in it: the last ones first)
+			for (auto it = copy_folders.rbegin(); it != copy_folders.rend(); ++it)
+			{
+				if (!keep.count(*it) && (stop.load() || ::rmdir((copy + "/" + *it).c_str()) != 0))
+				{
+					problem = copy + "/" + *it + ": " + std::strerror(errno);
+					return false;
+				}
+			}
+
+			return true;
 		}
 
 		std::mutex g_mutex;
@@ -1752,8 +1818,41 @@ namespace ps5::hdd0
 		}
 
 		const std::string staging = job.to + ".moving";
-		const std::set<std::string> done = read_done(cfg);
+		std::set<std::string> done = read_done(cfg);
 		std::vector<copy_file> todo;
+
+		// The copy an earlier try left is brought in line with the folder as it is now: games are played while a move waits.
+		// A file written since that try is copied again. Its size alone said that it was done: a big one changed in place (a game's profile) then
+		// went to the new folder as it had been, since the check below looks at eight pieces of a file over 16 MiB, and cleanup() deleted the
+		// other one; a small one failed the check, one file a try. (The list's time is its last batch's. A time still to come is a clock that was
+		// wrong, not a change since.)
+		if (struct stat list{}; !done.empty() && ::stat(cfg.done_list.c_str(), &list) == 0)
+		{
+			const int64_t last_try = static_cast<int64_t>(list.st_mtime);
+			const int64_t now = static_cast<int64_t>(std::time(nullptr));
+			size_t changed = 0;
+
+			for (const entry& e : files)
+			{
+				if (e.mtime >= last_try && e.mtime <= now)
+				{
+					changed += done.erase(e.rel);
+				}
+			}
+
+			if (changed && !write_done(cfg, done))
+			{
+				return finish(move_end::failed, cfg.done_list + ": " + std::strerror(errno));
+			}
+		}
+
+		// What is not in the folder any more (a save deleted, a file renamed) goes from the copy: with it there the copy was never the original
+		// again, and every try failed.
+		if (std::string problem; !drop_extra(staging, folders, files, stop, problem))
+		{
+			return finish(stop.load() ? move_end::stopped : move_end::failed, stop.load() ? "stopped" : problem);
+		}
+
 		r.files = files.size();
 
 		// TB15: the files that may change while the copy runs are copied last (config_files::live).
@@ -1903,14 +2002,7 @@ namespace ps5::hdd0
 			{
 				std::set<std::string> keep = read_done(cfg);
 				keep.erase(e.rel);
-				std::string text;
-
-				for (const std::string& k : keep)
-				{
-					text += k + "\n";
-				}
-
-				write_text(cfg.done_list, text);
+				write_done(cfg, keep);
 				return finish(move_end::failed, "the copy of " + e.rel + " is not right (" + why + ")");
 			}
 

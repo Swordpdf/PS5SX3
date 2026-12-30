@@ -82,7 +82,7 @@ private:
 
 	static iso_type_status get_key(const std::string& key_path, aes_context* aes_ctx = nullptr);
 	static iso_type_status retrieve_key(iso_archive& archive, std::string& key_path, aes_context& aes_ctx);
-	static std::vector<iso_keys::folder> key_folders(const std::string& path, bool with_above);
+	static std::vector<iso_keys::folder> key_folders(const std::string& path, bool with_above, const std::string& serial = {});
 	iso_type_status find_key(iso_archive& archive, const std::string& path, std::string& key_path, aes_context& aes_ctx);
 
 public:

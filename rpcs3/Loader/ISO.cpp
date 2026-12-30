@@ -19,6 +19,7 @@
 #include <mutex>
 #include <atomic>
 #include <cstring>
+#include <optional>
 
 LOG_CHANNEL(sys_log, "SYS");
 LOG_CHANNEL(iso_log, "ISO");
@@ -27,25 +28,62 @@ namespace
 {
 #ifndef _WIN32
 	// PS5SX3 TB19.6: an image's bytes from its host file, a refused read a short one (ISO_hostread.h says why), each failure logged with
-	// its offset, size and errno (the first 16 of a run, then one in 256)
-	u64 iso_host_read(int fd, const std::string& path, u64 offset, void* buffer, u64 size)
+	// its offset, size and errno (the first 16 of a run, then one in 256). While a game runs, a drive that went away is waited for.
+	u64 iso_host_read(iso_hostread::image& image, const std::string& path, u64 offset, void* buffer, u64 size)
 	{
 		static std::atomic<u32> s_failures = 0;
+		bool told = false;
 
-		return iso_hostread::read(fd, path, offset, buffer, size, [&](const iso_hostread::failure& f)
+		const auto keep_waiting = [&]
+		{
+			if (Emu.IsStopped())
+			{
+				return false; // (the shelf looks into images too, and a game that is stopped does not wait for its drive)
+			}
+
+			if (!std::exchange(told, true))
+			{
+				iso_log.warning("read: '%s' does not read any more: its drive may have gone away (rest mode?); waiting for it", path);
+			}
+
+			return true;
+		};
+
+		return image.read(offset, buffer, size, keep_waiting, [&](const iso_hostread::failure& f)
 		{
 			const u32 n = ++s_failures;
 
-			if (n <= 16 || n % 256 == 0)
+			if (n <= 16 || n % 256 == 0 || told)
 			{
 				iso_log.error("read: '%s': the host read failed at offset 0x%llx (%llu bytes asked, %llu read before it): errno %d (%s); "
-					"read again on a new descriptor: %s (failure %u of this run)", path, f.offset, f.size, f.done, f.err, std::strerror(f.err),
+					"read again on a new descriptor: %s after %.1f s (failure %u of this run)", path, f.offset, f.size, f.done, f.err, std::strerror(f.err),
 					!f.retried ? fmt::format("it does not open (errno %d)", f.retry_err) :
-					f.retry_err ? fmt::format("failed too (errno %d)", f.retry_err) : std::string("it worked"), n);
+					f.retry_err ? fmt::format("failed too (errno %d)", f.retry_err) : std::string("it worked"), f.waited, n);
 			}
 		});
 	}
 #endif
+
+	// An ISO image's host file: its descriptor, or the file itself when it has none (a disc played from the drive, served by the discplay device)
+	struct iso_host
+	{
+		fs::file file;
+#ifndef _WIN32
+		std::optional<iso_hostread::image> image;
+#endif
+
+		iso_host(fs::file&& opened, [[maybe_unused]] const std::string& path)
+			: file(std::move(opened))
+		{
+#ifndef _WIN32
+			if (const int fd = file.get_handle(); fd >= 0)
+			{
+				file.release_handle(); // the descriptor is the image's now
+				image.emplace(fd, path);
+			}
+#endif
+		}
+	};
 
 	// One host handle per ISO image, shared by every iso_file read from it. Each file a game opened from an ISO used to open the image
 	// again: a game that keeps ~230 files open (Splinter Cell Trilogy HD, BLUS30761) ran the process out of descriptors on the PS5
@@ -53,13 +91,13 @@ namespace
 	// no file position, so one descriptor serves them all.
 	class iso_shared_handle final : public fs::file_base
 	{
-		std::shared_ptr<fs::file> m_host;
+		std::shared_ptr<iso_host> m_host;
 		std::string m_path;
 		u64 m_pos = 0; // only for seek's answer: the reads give their offsets
 		u64 m_size = 0; // PS5SX3: the image's size when it was opened (see size())
 
 	public:
-		explicit iso_shared_handle(std::shared_ptr<fs::file> host, std::string path, u64 size)
+		explicit iso_shared_handle(std::shared_ptr<iso_host> host, std::string path, u64 size)
 			: m_host(std::move(host))
 			, m_path(std::move(path))
 			, m_size(size)
@@ -81,24 +119,20 @@ namespace
 
 		u64 read_at(u64 offset, void* buffer, u64 size) override
 		{
-#ifdef _WIN32
-			return m_host->read_at(offset, buffer, size);
-#else
+#ifndef _WIN32
 			// PS5SX3 TB19.6: a read the host refuses is a short read here (iso_file::read_at logs it and gives the game 0 bytes, which
 			// sys_fs_read turns into an error), not unix_file::read_at's fatal "Verification failed" (ensure(r > 0)). TB19.4: three games
 			// played from an .iso on a USB stick (Mortal Kombat Komplete x2, GoW Ascension) ended so minutes into play, pread errno 22,
-			// with nothing saying which offset: the offset, size and errno are logged, and the read is tried once more on a descriptor
-			// opened again for it (in case the stick's descriptor went bad, not the data). An image that is not a host file (a disc
-			// played from the drive, served by the discplay device) has no descriptor: it reads through its own file as before.
-			const int fd = m_host->get_handle();
-
-			if (fd < 0)
+			// with nothing saying which offset: the offset, size and errno are logged, and the read goes on on a descriptor opened again (in
+			// case the stick's descriptor went bad, not the data), once its drive is back if that went away (iso_hostread::image). An image that
+			// is not a host file (a disc played from the drive, served by the discplay device) has no descriptor: it reads through its own file
+			// as before.
+			if (m_host->image)
 			{
-				return m_host->read_at(offset, buffer, size);
+				return iso_host_read(*m_host->image, m_path, offset, buffer, size);
 			}
-
-			return iso_host_read(fd, m_path, offset, buffer, size);
 #endif
+			return m_host->file.read_at(offset, buffer, size);
 		}
 
 		u64 write(const void*, u64) override
@@ -145,7 +179,7 @@ namespace
 		// PS5SX3: with the image's size, taken once while the host file answers (iso_shared_handle::size)
 		struct shared_image
 		{
-			std::weak_ptr<fs::file> host;
+			std::weak_ptr<iso_host> host;
 			u64 size = 0;
 		};
 
@@ -155,7 +189,7 @@ namespace
 		std::lock_guard lock(s_mutex);
 
 		shared_image& entry = s_open[path];
-		std::shared_ptr<fs::file> host = entry.host.lock();
+		std::shared_ptr<iso_host> host = entry.host.lock();
 
 		if (!host)
 		{
@@ -167,7 +201,7 @@ namespace
 			}
 
 			entry.size = f.size();
-			host = std::make_shared<fs::file>(std::move(f));
+			host = std::make_shared<iso_host>(std::move(f), path);
 			entry.host = host;
 		}
 
@@ -564,7 +598,8 @@ iso_type_status iso_file_decryption::check_type(const std::string& path, std::st
 
 // PS5SX3 TB19.6: the folders a key may be in, with their key files (ISO_keys.h's rules): the image's folder, the folder above it (only for a
 // key named after the serial; left out when `with_above` is false) and RPCS3's redump key folder. A folder named twice is listed once.
-std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string& path, bool with_above)
+// `serial`: the image's, when it is known.
+std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string& path, bool with_above, const std::string& serial)
 {
 	std::vector<iso_keys::folder> out;
 
@@ -628,6 +663,24 @@ std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string
 					f->names.push_back(entry.name);
 				}
 			}
+
+			// The folder has more (a key folder may hold every disc's key): the keys named like the image and after its serial are asked for by
+			// name, as RPCS3 does, or the image's own key counted as missing whenever it was not among the first 4096
+			if (listed > 4096)
+			{
+				for (const std::string& stem : {iso_keys::image_stem(path), serial})
+				{
+					for (const char* ext : {".dkey", ".key", ".dkey.txt", ".key.txt"})
+					{
+						const std::string name = stem + ext;
+
+						if (!stem.empty() && fs::is_file(dir + name) && std::find(f->names.begin(), f->names.end(), name) == f->names.end())
+						{
+							f->names.push_back(name);
+						}
+					}
+				}
+			}
 		}
 
 		f->beside_image = f->beside_image || kind == 0;
@@ -641,7 +694,9 @@ std::vector<iso_keys::folder> iso_file_decryption::key_folders(const std::string
 // PS5SX3 TB19.6: whether there is any key file the image's key could be (by name only; whether one decrypts it, only find_key says)
 bool iso_file_decryption::has_key_candidates(const std::string& path)
 {
-	return !iso_keys::order_candidates(iso_keys::image_stem(path), iso_keys::serial_of(iso_keys::image_stem(path)), key_folders(path, true)).empty();
+	const std::string stem = iso_keys::image_stem(path);
+	const std::string serial = iso_keys::serial_of(stem);
+	return !iso_keys::order_candidates(stem, serial, key_folders(path, true, serial)).empty();
 }
 
 namespace
@@ -703,7 +758,6 @@ iso_type_status iso_file_decryption::find_key(iso_archive& archive, const std::s
 	}
 
 	const std::string stem = iso_keys::image_stem(path);
-	const std::vector<iso_keys::folder> folders = key_folders(path, true);
 
 	// The serial: PARAM.SFO (an unencrypted region) first, the file name's "(BLUS30902)" if it has none
 	std::string serial;
@@ -719,6 +773,7 @@ iso_type_status iso_file_decryption::find_key(iso_archive& archive, const std::s
 		serial = iso_keys::serial_of(stem);
 	}
 
+	const std::vector<iso_keys::folder> folders = key_folders(path, true, serial);
 	const std::vector<iso_keys::candidate> candidates = iso_keys::order_candidates(stem, serial, folders);
 
 	if (proof.plain)

@@ -2292,45 +2292,62 @@ bool fs::copy_file(const std::string& from, const std::string& to, bool overwrit
 {
 #ifdef RPCS3_PLATFORM_PS5
 	flush_buffered_writes();
-#endif
+
+	// PS5: every copy goes through fs::file. It opens through a virtual device on either side too (a game played from its .iso or from the
+	// drive is one): a TB15.2 tester's THE iDOLM@STER Cinderella Girls Gravure For You! (BLJS10302) stopped with the throw below when its
+	// photo minigame saved a picture (cellSysutilCheckCallback).
+	//
+	// The console's own files took the last #else below, a copy by C++ streams that answers true whatever became of it: on a full storage, or
+	// when a read failed, the file cut short counted as copied (and seed_ui_icons, for one, never copies over a file that is there), and a
+	// missing source left an empty file. It also wrote a stream's buffer at a time, a few KB for ~3 ms each.
+	file in(from);
+
+	if (!in)
+	{
+		return false;
+	}
+
+	const u64 size = in.size();
+	file out(to, overwrite ? rewrite : write_new);
+
+	if (!out)
+	{
+		return false;
+	}
+
+	const cache_writes full_storage_is_not_fatal; // (a short write below)
+	std::vector<u8> buf(std::min<u64>(size, 1024 * 1024));
+	u64 copied = 0;
+	g_tls_error = error::ok;
+
+	while (copied < size)
+	{
+		const u64 count = in.read(buf.data(), std::min<u64>(size - copied, buf.size()));
+
+		if (!count || out.write(buf.data(), count) != count)
+		{
+			break;
+		}
+
+		copied += count;
+	}
+
+	if (copied != size)
+	{
+		const error why = g_tls_error == error::ok ? error::unknown : g_tls_error;
+		out.close();
+		remove_file(to);
+		g_tls_error = why;
+		return false;
+	}
+
+	return true;
+#else
 	const auto device = get_virtual_device(from);
 
 	if (device != get_virtual_device(to) || device) // TODO
 	{
-#ifdef RPCS3_PLATFORM_PS5
-		// PS5: a virtual device on either side (a game played from its .iso or from the drive is one) is copied through fs::file,
-		// which opens through the device. A TB15.2 tester's THE iDOLM@STER Cinderella Girls Gravure For You! (BLJS10302) stopped
-		// with the throw below when its photo minigame saved a picture (cellSysutilCheckCallback).
-		fs::file in(from);
-		if (!in)
-		{
-			return false;
-		}
-
-		fs::file out(to, overwrite ? fs::rewrite : fs::write_new);
-		if (!out)
-		{
-			return false;
-		}
-
-		std::vector<u8> buf(1024 * 1024);
-		for (u64 n; (n = in.read(buf.data(), buf.size())) != 0;)
-		{
-			if (out.write(buf.data(), n) != n)
-			{
-				if (g_tls_error == error::ok)
-				{
-					g_tls_error = error::nospace;
-				}
-
-				return false;
-			}
-		}
-
-		return true;
-#else
 		fmt::throw_exception("fs::copy_file() for virtual devices not implemented.\nFrom: %s\nTo: %s", from, to);
-#endif
 	}
 
 #ifdef _WIN32
@@ -2395,9 +2412,6 @@ bool fs::copy_file(const std::string& from, const std::string& to, bool overwrit
 
 	::close(input);
 	::close(output);
-#if defined(RPCS3_PLATFORM_PS5) && (defined(__linux__) || defined(__sun))
-	ps5::fswrites::count(static_cast<u64>(fileinfo.st_size)); // the PS5 host harness
-#endif
 	return true;
 #else // fallback
 	{
@@ -2423,16 +2437,9 @@ bool fs::copy_file(const std::string& from, const std::string& to, bool overwrit
 	std::ostreambuf_iterator<char> bout(out);
 	std::copy(bin, ein, bout);
 
-#ifdef RPCS3_PLATFORM_PS5
-	// The console copies here: what the stream wrote, once it is written.
-	if (out.flush(); out.good())
-	{
-		ps5::fswrites::count(static_cast<u64>(std::max<std::streamoff>(out.tellp(), 0)));
-	}
-#endif
-
 	return true;
 #endif
+#endif // RPCS3_PLATFORM_PS5
 }
 
 bool fs::remove_file(const std::string& path)

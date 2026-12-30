@@ -326,18 +326,20 @@ namespace np::dns_fallback
 				{
 					job& j = active[i];
 
-					while (!j.done && j.fd >= 0 && (fds[i].revents & (POLLIN | POLLERR)))
+					// One datagram a round, the one poll() saw; more of them make the next poll() return at once. Not until EAGAIN: the socket blocks in
+					// a title (fcntl(F_SETFL) on a socket answers EACCES there, ps5_socket.h), and once the DNS server had refused a name, the read
+					// after its reply waited for the secondary's for good when that was lost: no lookup was answered any more, no deadline counted,
+					// and the game's end waited for this thread.
+					if (fds[i].revents & (POLLIN | POLLERR))
 					{
 						sockaddr_in from{};
 						socklen_t from_len = sizeof(from);
-						const ssize_t n = ::recvfrom(j.fd, buf.data(), buf.size(), 0, reinterpret_cast<sockaddr*>(&from), &from_len);
 
-						if (n < 0)
+						// (n < 0: an ICMP error of the last send: the deadline decides)
+						if (const ssize_t n = ::recvfrom(j.fd, buf.data(), buf.size(), 0, reinterpret_cast<sockaddr*>(&from), &from_len); n >= 0)
 						{
-							break; // nothing more (EAGAIN), or an ICMP error of the last send: the deadline decides
+							on_reply(j, buf.data(), static_cast<std::size_t>(n), from);
 						}
-
-						on_reply(j, buf.data(), static_cast<std::size_t>(n), from);
 					}
 
 					if (!j.done && clock::now() >= j.deadline)
