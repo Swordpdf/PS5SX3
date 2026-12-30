@@ -1530,9 +1530,10 @@ bool flag(const char* name)
 		s_flags_read = true;
 		const std::string& root = ps5::paths::root();
 		// TB16.4: usbportal / nousbportal are the toy portals' (ps5_usb_portal.h). TB18.5: eyeprobe is the PS3 Eye probe's (ps5_eye_probe.h).
-		// TB23: noproguitar keeps a Wii Pro Guitar receiver a regular guitar (ps5_usb_proguitar.h).
+		// TB23: noproguitar keeps a Wii Pro Guitar receiver a regular guitar (ps5_usb_proguitar.h). usbbuzz / nousbbuzz are the Buzz! buzzers'
+		// (ps5_usb_portal.h).
 		for (const char* f : {"nousbpad", "usbguitar", "usbpad", "usbguitar-gh", "usbguitar-rb", "usbpadscan", "nousbd", "nougen", "usbportal", "nousbportal",
-		                      "eyeprobe", "noproguitar"})
+		                      "usbbuzz", "nousbbuzz", "eyeprobe", "noproguitar"})
 		{
 			for (const std::string& p : {root + "/flags/" + f, root + "/flags/" + f + ".txt", root + "/" + f, root + "/" + f + ".txt"})
 			{

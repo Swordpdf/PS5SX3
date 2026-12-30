@@ -16,6 +16,7 @@
 //   usbguitar-gh guitars are shown as Guitar Hero's      usbguitar-rb guitars are shown as Rock Band's
 //   usbpadscan   the deep probes for every game          nousbd / nougen   skip libSceUsbd / the ugen nodes
 //   usbportal / nousbportal: the toy portals' (ps5_usb_portal.h); the pad reader leaves every toy portal alone (TB16.4)
+//   usbbuzz / nousbbuzz: the Buzz! buzzers' (ps5_usb_portal.h); the pad reader leaves them alone too
 //   eyeprobe     the PS3 Eye probe, once a run (ps5_eye_probe.h, TB18.5); the pad reader leaves the camera alone as before
 //   noproguitar  a Wii Pro Guitar receiver (1bad:3430) stays a regular guitar, without the MIDI Pro Adapter (TB23)
 //

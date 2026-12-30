@@ -69,13 +69,19 @@ namespace
 	}
 
 	// The devices taken (their keys: the node, "B.A" of the bus and address, "usbd VID:PID"), so a later scan does not take one again.
+	// A key once for each device that has it: two Buzz! dongles share their IDs, and one unplugged must not free the other's.
 	std::mutex s_taken_lock;
-	std::set<std::string> s_taken;
+	std::multiset<std::string> s_taken;
+
+	size_t taken_count(const std::string& key)
+	{
+		std::lock_guard lock(s_taken_lock);
+		return s_taken.count(key);
+	}
 
 	bool taken(const std::string& key)
 	{
-		std::lock_guard lock(s_taken_lock);
-		return s_taken.count(key) != 0;
+		return taken_count(key) != 0;
 	}
 
 	enum class route_kind : uint8_t
@@ -136,7 +142,8 @@ namespace
 				api->close(usbd);
 			std::lock_guard lock(s_taken_lock);
 			for (const std::string& k : keys)
-				s_taken.erase(k);
+				if (const auto it = s_taken.find(k); it != s_taken.end())
+					s_taken.erase(it);
 			plog("%s: closed", name.c_str());
 		}
 
@@ -848,6 +855,17 @@ namespace
 			plog_once("libSceUsbd: %ld devices", count);
 			return;
 		}
+		// How many Buzz! dongles of each ID are listed (two of them have the same one).
+		std::map<std::string, size_t> buzz_listed;
+		for (long i = 0; i < count; i++)
+		{
+			uint8_t dd[64] = {};
+			if (api->get_device_descriptor(list[i], dd) < 0)
+				continue;
+			const uint16_t vid = static_cast<uint16_t>(dd[8] | (dd[9] << 8)), pid = static_cast<uint16_t>(dd[10] | (dd[11] << 8));
+			if (toys::is_buzz_id(vid, pid))
+				buzz_listed[id_key(vid, pid)]++;
+		}
 		for (long i = 0; i < count; i++)
 		{
 			uint8_t dd[64] = {};
@@ -862,6 +880,13 @@ namespace
 			}
 			// One already taken through a node (or this one, earlier) has these IDs: libSceUsbd cannot say which device it is.
 			if (taken(id_key(vid, pid)))
+				continue;
+			// Buzz!: a second dongle with the same IDs is taken too. Only while more are listed than are open here, and not the one whose
+			// device an open handle holds (its place in the list changes when the other one is unplugged).
+			char dev_key[48];
+			std::snprintf(dev_key, sizeof(dev_key), "usbd device %p", list[i]);
+			const std::string open_key = "usbd " + id_key(vid, pid);
+			if (k == toys::kind::buzz && (taken_count(open_key) >= buzz_listed[id_key(vid, pid)] || taken(dev_key)))
 				continue;
 			void* h = nullptr;
 			if (api->open(list[i], &h) < 0 || !h)
@@ -891,7 +916,10 @@ namespace
 				if (rc < 0)
 					plog("%s: claim interface %u: %d (reading anyway)", d->name.c_str(), d->eps.iface, rc);
 			}
-			d->keys = {id_key(vid, pid), n};
+			if (k == toys::kind::buzz)
+				d->keys = {open_key, dev_key};
+			else
+				d->keys = {id_key(vid, pid), n};
 			take(d, out);
 		}
 		api->free_device_list(list, 1);
@@ -902,16 +930,21 @@ bool wanted(std::string_view serial, std::string_view title)
 {
 	const toys::kind k = toys::game_kind(title);
 	bool on = k != toys::kind::none;
-	const char* why = on ? "a toy game" : "not a toy game";
-	if (usb::flag("nousbportal"))
+	const char* why = (k == toys::kind::buzz) ? "a Buzz! game" : (on ? "a toy game" : "not a toy/Buzz! game");
+	if (k == toys::kind::buzz && usb::flag("nousbbuzz"))
+	{
+		on = false;
+		why = "flag nousbbuzz";
+	}
+	else if (k != toys::kind::buzz && usb::flag("nousbportal"))
 	{
 		on = false;
 		why = "flag nousbportal";
 	}
-	else if (!on && usb::flag("usbportal"))
+	else if (!on && (usb::flag("usbbuzz") || usb::flag("usbportal")))
 	{
 		on = true;
-		why = "flag usbportal";
+		why = usb::flag("usbbuzz") ? "flag usbbuzz" : "flag usbportal";
 	}
 	plog_once("toy portals: game %.*s \"%.*s\": %s (%s)%s", static_cast<int>(serial.size()), serial.data(), static_cast<int>(title.size()), title.data(),
 		on ? "real portals are looked for, the emulated ones are offered" : "no portal is looked for", why,
