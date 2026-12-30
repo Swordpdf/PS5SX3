@@ -33,10 +33,20 @@ namespace ps5::input::toys
 		skylanders,
 		infinity,
 		dimensions,
+		buzz,
 	};
 
 	constexpr uint16_t vid_activision = 0x1430, pid_sky_portal = 0x0150, pid_sky_xbox_portal = 0x1F17;
 	constexpr uint16_t vid_pdp = 0x0E6F, pid_infinity_base = 0x0129, pid_dimensions_pad = 0x0241;
+	constexpr uint16_t vid_sony = 0x054C, vid_logitech = 0x046D;
+	constexpr uint16_t pid_buzz_wired = 0x0002, pid_buzz_wireless = 0x1000, pid_buzz_logitech = 0xC220;
+
+	inline bool is_buzz_id(uint16_t vid, uint16_t pid)
+	{
+		if (vid == vid_sony)
+			return (pid >= 0x1000 && pid <= 0x1040) || (pid >= 0x0001 && pid <= 0x0042);
+		return vid == vid_logitech && pid == pid_buzz_logitech;
+	}
 
 	inline kind kind_of(uint16_t vid, uint16_t pid)
 	{
@@ -46,6 +56,8 @@ namespace ps5::input::toys
 			return kind::infinity;
 		if (vid == vid_pdp && pid == pid_dimensions_pad)
 			return kind::dimensions;
+		if (is_buzz_id(vid, pid))
+			return kind::buzz;
 		return kind::none;
 	}
 
@@ -62,6 +74,7 @@ namespace ps5::input::toys
 			case kind::skylanders: return "Skylanders Portal of Power";
 			case kind::infinity: return "Disney Infinity Base";
 			case kind::dimensions: return "LEGO Dimensions Toy Pad";
+			case kind::buzz: return "Buzz! Buzzer Controller";
 			default: return "none";
 		}
 	}
@@ -75,6 +88,7 @@ namespace ps5::input::toys
 			case kind::skylanders: vid = vid_activision; pid = pid_sky_portal; break;
 			case kind::infinity: vid = vid_pdp; pid = pid_infinity_base; break;
 			case kind::dimensions: vid = vid_pdp; pid = pid_dimensions_pad; break;
+			case kind::buzz: vid = vid_sony; pid = pid_buzz_wired; break;
 			default: break;
 		}
 	}
@@ -98,6 +112,8 @@ namespace ps5::input::toys
 			return kind::infinity;
 		if (t.find("lego") != std::string::npos && t.find("dimensions") != std::string::npos)
 			return kind::dimensions;
+		if (t.find("buzz!") != std::string::npos || t.rfind("buzz", 0) == 0)
+			return kind::buzz;
 		return kind::none;
 	}
 
@@ -115,6 +131,14 @@ namespace ps5::input::toys
 	inline endpoints default_endpoints(kind k)
 	{
 		endpoints e;
+		if (k == kind::buzz)
+		{
+			e.ep_in = 0x81;
+			e.ep_out = 0;
+			e.in_size = 8;
+			e.out_size = 0;
+			return e;
+		}
 		e.ep_in = 0x81;
 		e.ep_out = k == kind::skylanders ? 0x02 : 0x01;
 		e.in_size = e.out_size = k == kind::skylanders ? 64 : 32;

@@ -659,7 +659,7 @@ usb_handler_thread::usb_handler_thread()
 		// stops here, as before TB23.
 		if (ps5_toys)
 		{
-			sys_usbd.notice("PS5: a toy game: sys_usbd goes on without libusb (real portals passed through, the emulated devices for the others)");
+			sys_usbd.notice("PS5: a toy / Buzz! game: sys_usbd goes on without libusb (real devices passed through, the emulated devices for the others)");
 		}
 		else if (ps5_pro_guitars)
 		{

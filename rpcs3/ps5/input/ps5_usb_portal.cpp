@@ -714,7 +714,7 @@ namespace
 		d->product = di.udi_product;
 		d->name = path;
 		d->eps = toys::default_endpoints(k);
-		d->keys = {node, bus_key(di.udi_bus, di.udi_addr), id_key(d->vid, d->pid)};
+		d->keys = {node, bus_key(di.udi_bus, di.udi_addr), id_key(d->vid, d->pid), "node:" + id_key(d->vid, d->pid)};
 		take(d, out);
 	}
 
@@ -825,7 +825,7 @@ namespace
 			if (d->out_fd < 0)
 				plog("%s: open for writing: errno %d: OUT reports go as SET_REPORT", ep_path, errno);
 		}
-		d->keys = {node, bus_key(bus, addr), id_key(vid, pid)};
+		d->keys = {node, bus_key(bus, addr), id_key(vid, pid), "node:" + id_key(vid, pid)};
 		take(d, out);
 	}
 
@@ -848,6 +848,7 @@ namespace
 			plog_once("libSceUsbd: %ld devices", count);
 			return;
 		}
+		std::map<uint32_t, unsigned> seen_ids;
 		for (long i = 0; i < count; i++)
 		{
 			uint8_t dd[64] = {};
@@ -860,8 +861,15 @@ namespace
 				note_not_portal("libSceUsbd", vid, pid, "");
 				continue;
 			}
-			// One already taken through a node (or this one, earlier) has these IDs: libSceUsbd cannot say which device it is.
-			if (taken(id_key(vid, pid)))
+			const unsigned occ = seen_ids[(static_cast<uint32_t>(vid) << 16) | pid]++;
+			char n[48];
+			std::snprintf(n, sizeof(n), "usbd %04x:%04x #%u", vid, pid, occ);
+			if (k == toys::kind::buzz)
+			{
+				if (taken("node:" + id_key(vid, pid)) || taken(n))
+					continue;
+			}
+			else if (taken(id_key(vid, pid)))
 				continue;
 			void* h = nullptr;
 			if (api->open(list[i], &h) < 0 || !h)
@@ -879,8 +887,6 @@ namespace
 			d->k = k;
 			d->vid = vid;
 			d->pid = pid;
-			char n[48];
-			std::snprintf(n, sizeof(n), "usbd %04x:%04x #%ld", vid, pid, i);
 			d->name = n;
 			d->eps = toys::parse_endpoints(cfg, cfg_len > 0 ? static_cast<size_t>(cfg_len) : 0, k);
 			if (api->kernel_driver_active && api->detach_kernel_driver && api->kernel_driver_active(h, d->eps.iface) == 1)
@@ -891,7 +897,10 @@ namespace
 				if (rc < 0)
 					plog("%s: claim interface %u: %d (reading anyway)", d->name.c_str(), d->eps.iface, rc);
 			}
-			d->keys = {id_key(vid, pid), n};
+			if (k == toys::kind::buzz)
+				d->keys = {n};
+			else
+				d->keys = {id_key(vid, pid), n};
 			take(d, out);
 		}
 		api->free_device_list(list, 1);
@@ -902,16 +911,21 @@ bool wanted(std::string_view serial, std::string_view title)
 {
 	const toys::kind k = toys::game_kind(title);
 	bool on = k != toys::kind::none;
-	const char* why = on ? "a toy game" : "not a toy game";
-	if (usb::flag("nousbportal"))
+	const char* why = (k == toys::kind::buzz) ? "a Buzz! game" : (on ? "a toy game" : "not a toy/Buzz! game");
+	if (k == toys::kind::buzz && usb::flag("nousbbuzz"))
+	{
+		on = false;
+		why = "flag nousbbuzz";
+	}
+	else if (k != toys::kind::buzz && usb::flag("nousbportal"))
 	{
 		on = false;
 		why = "flag nousbportal";
 	}
-	else if (!on && usb::flag("usbportal"))
+	else if (!on && (usb::flag("usbbuzz") || usb::flag("usbportal")))
 	{
 		on = true;
-		why = "flag usbportal";
+		why = usb::flag("usbbuzz") ? "flag usbbuzz" : "flag usbportal";
 	}
 	plog_once("toy portals: game %.*s \"%.*s\": %s (%s)%s", static_cast<int>(serial.size()), serial.data(), static_cast<int>(title.size()), title.data(),
 		on ? "real portals are looked for, the emulated ones are offered" : "no portal is looked for", why,

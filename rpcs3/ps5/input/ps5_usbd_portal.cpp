@@ -12,6 +12,7 @@
 #include "Emu/Io/Skylander.h"
 #include "Emu/Io/Infinity.h"
 #include "Emu/Io/Dimensions.h"
+#include "Emu/Io/Buzz.h"
 
 #include <algorithm>
 #include <cstring>
@@ -34,6 +35,13 @@ usb_device_ps5_portal::usb_device_ps5_portal(std::shared_ptr<ps5::input::portal:
 	{
 	case kind::infinity: device = usb_device_infinity(location).device; break;
 	case kind::dimensions: device = usb_device_dimensions(location).device; break;
+	case kind::buzz:
+		device = usb_device_buzz(0, 3, location).device;
+		device._device.idVendor = m_dev->vid;
+		device._device.idProduct = m_dev->pid;
+		add_string(!m_dev->product.empty() ? m_dev->product : "Logitech Buzz(tm) Controller V1");
+		add_string("Logitech");
+		break;
 	default: device = usb_device_skylander(location).device; break;
 	}
 
