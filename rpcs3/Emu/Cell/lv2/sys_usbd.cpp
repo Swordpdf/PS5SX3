@@ -313,7 +313,7 @@ private:
 
 #ifdef RPCS3_PLATFORM_PS5
 	// PS5SX3 TB16.4 (AI-assisted): libusb has no backend on the console. For a toy game (ps5/input/ps5_usb_portal.h: Skylanders, Disney
-	// Infinity, LEGO Dimensions, or the flag usbportal) sys_usbd runs without it: the real portals the console's USB nodes give are passed
+	// Infinity, LEGO Dimensions, Buzz!, or the flags usbportal and usbbuzz) sys_usbd runs without it: the real portals the console's USB nodes give are passed
 	// through (ps5/input/ps5_usbd_portal.h), RPCS3's emulated devices stand in for the others as on the desktop (the Skylanders portal's
 	// figures come from files: ps5/input/ps5_skylanders.h). Looked for again every 4 s: a portal plugged in later takes its emulated
 	// one's place, and one pulled out gives it back.

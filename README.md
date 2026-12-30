@@ -60,7 +60,7 @@ TB25 was pulled because it didn't show games kept on the console. If you still h
 
 **Playing**
 - Savestates, trophies as PS5 notifications, game patches and cheats.
-- Up to 4 players, PS3 guitars and drums, and Skylanders portals.
+- Up to 4 players, PS3 guitars and drums, Skylanders portals, and real Buzz! buzzers.
 - Button mapping for every game or just one.
 
 **Online and friends**

@@ -1,5 +1,5 @@
-// PS5SX3 TB16.4 (AI-assisted): a real toy portal (Skylanders' Portal of Power, Disney Infinity's base, LEGO Dimensions' toy pad) on
-// the console's USB, for the game's sys_usbd (ps5_usbd_portal.h passes it through; ps5_toy_portal.h has the protocol).
+// PS5SX3 TB16.4 (AI-assisted): a real toy portal (Skylanders' Portal of Power, Disney Infinity's base, LEGO Dimensions' toy pad) or a
+// set of Buzz! buzzers on the console's USB, for the game's sys_usbd (ps5_usbd_portal.h passes it through; ps5_toy_portal.h has the protocol).
 //
 // RPCS3 reaches these through libusb, which has no backend on the console. This finds them the way the USB pad reader finds its
 // devices (ps5_usb_pad.cpp), by their IDs, the first route that works:
@@ -17,9 +17,11 @@
 // Each portal taken gets two threads: one reads its interrupt IN reports into a queue (the game takes them from there), one sends what
 // the game sends, in order (a control request or an OUT report can wait for the device; the game's thread never does).
 //
-// Only for a toy game (the title: ps5_toy_portal.h game_kind) or with a flag; the flags (any content), in <root>/flags/ or <root>/,
+// Only for a toy or Buzz! game (the title: ps5_toy_portal.h game_kind) or with a flag; the flags (any content), in <root>/flags/ or <root>/,
 // with or without ".txt":
-//   usbportal     look for portals in every game          nousbportal   never look (the emulated portal only)
+//   usbportal     look for portals in every game          nousbportal   never look (the emulated portal only), Buzz! games aside
+//   usbbuzz       look in every game, for buzzers in one   nousbbuzz     never look in a Buzz! game
+//                 whose title does not say Buzz!
 //
 // Everything goes to boot.log as [USBPAD] lines: the nodes looked at, each portal found (IDs, route, endpoints), the game's first
 // commands and the portal's first answers, the sends that failed.

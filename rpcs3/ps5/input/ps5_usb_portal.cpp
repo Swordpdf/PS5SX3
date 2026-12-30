@@ -69,13 +69,19 @@ namespace
 	}
 
 	// The devices taken (their keys: the node, "B.A" of the bus and address, "usbd VID:PID"), so a later scan does not take one again.
+	// A key once for each device that has it: two Buzz! dongles share their IDs, and one unplugged must not free the other's.
 	std::mutex s_taken_lock;
-	std::set<std::string> s_taken;
+	std::multiset<std::string> s_taken;
+
+	size_t taken_count(const std::string& key)
+	{
+		std::lock_guard lock(s_taken_lock);
+		return s_taken.count(key);
+	}
 
 	bool taken(const std::string& key)
 	{
-		std::lock_guard lock(s_taken_lock);
-		return s_taken.count(key) != 0;
+		return taken_count(key) != 0;
 	}
 
 	enum class route_kind : uint8_t
@@ -136,7 +142,8 @@ namespace
 				api->close(usbd);
 			std::lock_guard lock(s_taken_lock);
 			for (const std::string& k : keys)
-				s_taken.erase(k);
+				if (const auto it = s_taken.find(k); it != s_taken.end())
+					s_taken.erase(it);
 			plog("%s: closed", name.c_str());
 		}
 
@@ -714,7 +721,7 @@ namespace
 		d->product = di.udi_product;
 		d->name = path;
 		d->eps = toys::default_endpoints(k);
-		d->keys = {node, bus_key(di.udi_bus, di.udi_addr), id_key(d->vid, d->pid), "node:" + id_key(d->vid, d->pid)};
+		d->keys = {node, bus_key(di.udi_bus, di.udi_addr), id_key(d->vid, d->pid)};
 		take(d, out);
 	}
 
@@ -825,7 +832,7 @@ namespace
 			if (d->out_fd < 0)
 				plog("%s: open for writing: errno %d: OUT reports go as SET_REPORT", ep_path, errno);
 		}
-		d->keys = {node, bus_key(bus, addr), id_key(vid, pid), "node:" + id_key(vid, pid)};
+		d->keys = {node, bus_key(bus, addr), id_key(vid, pid)};
 		take(d, out);
 	}
 
@@ -848,7 +855,17 @@ namespace
 			plog_once("libSceUsbd: %ld devices", count);
 			return;
 		}
-		std::map<uint32_t, unsigned> seen_ids;
+		// How many Buzz! dongles of each ID are listed (two of them have the same one).
+		std::map<std::string, size_t> buzz_listed;
+		for (long i = 0; i < count; i++)
+		{
+			uint8_t dd[64] = {};
+			if (api->get_device_descriptor(list[i], dd) < 0)
+				continue;
+			const uint16_t vid = static_cast<uint16_t>(dd[8] | (dd[9] << 8)), pid = static_cast<uint16_t>(dd[10] | (dd[11] << 8));
+			if (toys::is_buzz_id(vid, pid))
+				buzz_listed[id_key(vid, pid)]++;
+		}
 		for (long i = 0; i < count; i++)
 		{
 			uint8_t dd[64] = {};
@@ -861,15 +878,15 @@ namespace
 				note_not_portal("libSceUsbd", vid, pid, "");
 				continue;
 			}
-			const unsigned occ = seen_ids[(static_cast<uint32_t>(vid) << 16) | pid]++;
-			char n[48];
-			std::snprintf(n, sizeof(n), "usbd %04x:%04x #%u", vid, pid, occ);
-			if (k == toys::kind::buzz)
-			{
-				if (taken("node:" + id_key(vid, pid)) || taken(n))
-					continue;
-			}
-			else if (taken(id_key(vid, pid)))
+			// One already taken through a node (or this one, earlier) has these IDs: libSceUsbd cannot say which device it is.
+			if (taken(id_key(vid, pid)))
+				continue;
+			// Buzz!: a second dongle with the same IDs is taken too. Only while more are listed than are open here, and not the one whose
+			// device an open handle holds (its place in the list changes when the other one is unplugged).
+			char dev_key[48];
+			std::snprintf(dev_key, sizeof(dev_key), "usbd device %p", list[i]);
+			const std::string open_key = "usbd " + id_key(vid, pid);
+			if (k == toys::kind::buzz && (taken_count(open_key) >= buzz_listed[id_key(vid, pid)] || taken(dev_key)))
 				continue;
 			void* h = nullptr;
 			if (api->open(list[i], &h) < 0 || !h)
@@ -887,6 +904,8 @@ namespace
 			d->k = k;
 			d->vid = vid;
 			d->pid = pid;
+			char n[48];
+			std::snprintf(n, sizeof(n), "usbd %04x:%04x #%ld", vid, pid, i);
 			d->name = n;
 			d->eps = toys::parse_endpoints(cfg, cfg_len > 0 ? static_cast<size_t>(cfg_len) : 0, k);
 			if (api->kernel_driver_active && api->detach_kernel_driver && api->kernel_driver_active(h, d->eps.iface) == 1)
@@ -898,7 +917,7 @@ namespace
 					plog("%s: claim interface %u: %d (reading anyway)", d->name.c_str(), d->eps.iface, rc);
 			}
 			if (k == toys::kind::buzz)
-				d->keys = {n};
+				d->keys = {open_key, dev_key};
 			else
 				d->keys = {id_key(vid, pid), n};
 			take(d, out);
