@@ -2516,7 +2516,8 @@ void ppu_thread::dump_all(std::string& ret) const
 // RPCS3-PS5: what a crash of a game's thread needs besides dump_all (Utilities/Thread.cpp). Three of four use a null pointer, and it seldom comes
 // from the function that used it (often a memcpy, or a stub that only jumps on); of its callers dump_all has the addresses alone. So here is the
 // code before the return addresses, LR first (the call stack can miss the caller of a function without a frame), and the memory the registers
-// point at: r14-r31 are still the caller's variables where the function does not use them itself. (AI-assisted)
+// point at: r14-r31 are still the caller's variables where the function does not use them itself. The code from the return address on shows what
+// the game does with the answer: whether it could go on without one. (AI-assisted)
 std::string dump_ppu_callers()
 {
 	const ppu_thread* ppu = cpu_thread::get_current<ppu_thread>();
@@ -2538,6 +2539,7 @@ std::string dump_ppu_callers()
 
 	constexpr usz max_callers = 4;
 	constexpr u32 code_before = 24;
+	constexpr u32 code_after = 12;
 	constexpr u32 memory_size = 64;
 
 	std::vector<u32> callers;
@@ -2560,7 +2562,7 @@ std::string dump_ppu_callers()
 
 	for (const u32 addr : callers)
 	{
-		for (u32 pc = addr - code_before * 4; pc != addr + 4; pc += 4)
+		for (u32 pc = addr - code_before * 4; pc != addr + code_after * 4; pc += 4)
 		{
 			if (dis_asm.disasm(pc))
 			{
