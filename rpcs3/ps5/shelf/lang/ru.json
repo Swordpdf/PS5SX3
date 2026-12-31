@@ -465,6 +465,8 @@
   "Updates found for a disc game wait for its first start, which installs the disc's own data first": "Найденные обновления для игры с диска ждут её первого запуска, при котором сначала устанавливаются собственные данные диска",
   "Updates found in a folder were left out: they would take their game past the last version its frame-rate patch fits (Triangle > Game version updates it anyway)": "Обновления, найденные в папке, пропущены: они перевели бы игру дальше последней версии, которую поддерживает ее патч частоты кадров (Треугольник > Версия игры все равно обновит ее)",
   "This game's installation did not finish: it is installed again from its package (choose Scan for games)": "Установка этой игры не завершилась: она будет установлена заново из пакета (выберите «Найти игры»)",
+  "There is not enough free space: free some, or move the game data to a drive (Settings > Library Settings > Game data location)": "Недостаточно свободного места: освободите место или перенесите игровые данные на накопитель (Настройки > Настройки библиотеки > Расположение игровых данных)",
+  "Looking for games stopped on an error (logs/boot.log says which): choose Scan for games to try again": "Поиск игр остановился из-за ошибки (какой именно, указано в logs/boot.log): выберите «Найти игры», чтобы повторить",
   "Game data location": "Расположение игровых данных",
   "Where installed games, DLC, game data and saves are kept. Put them on a USB drive or extended storage to free the console's storage.": "Где хранятся установленные игры, DLC, игровые данные и сохранения. Перенесите их на USB-накопитель или расширенное хранилище, чтобы освободить память консоли.",
   "Not connected": "Не подключено",

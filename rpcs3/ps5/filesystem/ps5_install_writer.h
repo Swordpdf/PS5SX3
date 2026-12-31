@@ -92,6 +92,7 @@ namespace ps5::install
 
 		virtual bool failed() const = 0;
 		virtual std::string error() const = 0; // the first failure, for the log
+		virtual bool no_room() const { return false; } // it failed because the storage has no room for more
 		virtual counters count() const = 0;
 
 		// For the line at the end of the install: what was written, and what the console's calls took.
@@ -151,6 +152,15 @@ namespace ps5::install
 	// statvfs() answers 64 GB total and 16 GB free for every place on every console (TB19.7: 400 reports of 400, the console's storage
 	// too, one console's 633 GB free among them), so it is no measure of the console's room either.
 	long long console_free_bytes();
+
+	// Whether `bytes` more cannot fit on the storage `path` is on: more than the free bytes the PS5SX3 Helper counts there, less what the PS5
+	// keeps for itself once that is known (note_no_room). `words` gets the numbers, for the log. False when nobody can say (no helper).
+	// (AI-assisted)
+	bool no_room_for(const std::string& path, u64 bytes, std::string& words);
+
+	// The PS5 refused a write on the storage `path` is on for want of room: what the helper still counts as free there is what the PS5 keeps
+	// for itself (1 to 5 GB on most consoles seen; more than 8 GB is not taken for that), for no_room_for in this run. Logged. (AI-assisted)
+	void note_no_room(const std::string& path);
 
 	// PS5SX3 TB12.1: whether the title's own files go through the helper too (title_files() as fs's remote writer) while use_helper() names
 	// one. Off by default (ps5.yml "Helper File Writes"); package installs and savestates use the helper either way.

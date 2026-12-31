@@ -465,6 +465,8 @@
   "Updates found for a disc game wait for its first start, which installs the disc's own data first": "Gli aggiornamenti trovati per un gioco su disco attendono il suo primo avvio, che installa prima i dati propri del disco",
   "Updates found in a folder were left out: they would take their game past the last version its frame-rate patch fits (Triangle > Game version updates it anyway)": "Gli aggiornamenti trovati in una cartella sono stati lasciati fuori: porterebbero il loro gioco oltre l'ultima versione supportata dalla sua patch della frequenza fotogrammi (Triangolo > Versione del gioco lo aggiorna comunque)",
   "This game's installation did not finish: it is installed again from its package (choose Scan for games)": "L'installazione di questo gioco non è terminata: viene reinstallato dal suo pacchetto (scegli Cerca giochi)",
+  "There is not enough free space: free some, or move the game data to a drive (Settings > Library Settings > Game data location)": "Non c'è abbastanza spazio libero: liberane un po' o sposta i dati di gioco su un'unità (Impostazioni > Impostazioni raccolta > Posizione dei dati di gioco)",
+  "Looking for games stopped on an error (logs/boot.log says which): choose Scan for games to try again": "La ricerca dei giochi si è fermata per un errore (logs/boot.log dice quale): scegli Cerca giochi per riprovare",
   "Game data location": "Posizione dei dati di gioco",
   "Where installed games, DLC, game data and saves are kept. Put them on a USB drive or extended storage to free the console's storage.": "Dove sono conservati i giochi installati, i DLC, i dati di gioco e i salvataggi. Mettili su un'unità USB o su una memoria estesa per liberare la memoria della console.",
   "Not connected": "Non collegata",

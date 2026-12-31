@@ -19,6 +19,7 @@ namespace ps5::pkg
 		bool ok = false;      // installed now, or installed by an earlier run
 		bool skipped = false; // an earlier run installed it: nothing was done
 		std::string text;     // one line for the boot summary and the notification
+		bool no_room = false; // not installed: the storage has no room for it (AI-assisted)
 	};
 
 	// What a package is, read from its header and its PARAM.SFO; nothing is installed.

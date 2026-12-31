@@ -21,6 +21,7 @@
 #include "ps5_launcher.h"
 #include "ps5_launcher_versions.h"
 
+#include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_pkg.h"
@@ -431,8 +432,12 @@ namespace ps5::launcher
 
 					u64 earlier = umax; // what an earlier try left of it: it did not come now
 					const auto t0 = std::chrono::steady_clock::now();
-					std::string error;
-					const bool ok = ps5::updates::download(p, path, [&](u64 done, u64 total)
+					std::string error = "there is not enough free space";
+					std::string room;
+					fs::stat_t part{};
+					const u64 here = fs::get_stat(path + ".part", part) ? std::min<u64>(part.size, p.size) : 0; // (an earlier try's: only the rest needs room)
+					const bool fits = !ps5::install::no_room_for(dir, p.size - here, room); // (AI-assisted) else it came down again at every start, for nothing
+					const bool ok = fits && ps5::updates::download(p, path, [&](u64 done, u64 total)
 					{
 						earlier = std::min(earlier, done);
 						const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -457,7 +462,8 @@ namespace ps5::launcher
 						}
 
 						pass.failed++;
-						ps5::log::error("UPD", "%s %s did not download: %s", id.c_str(), p.version.c_str(), error.c_str());
+						pass.no_room |= !fits;
+						ps5::log::error("UPD", "%s %s did not download: %s%s%s", id.c_str(), p.version.c_str(), error.c_str(), fits ? "" : ": ", fits ? "" : room.c_str());
 
 						if (told.insert("update-download|" + id + "|" + p.version + "|" + error).second)
 						{

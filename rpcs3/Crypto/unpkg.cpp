@@ -2043,6 +2043,17 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 				return {package_install_result::error_type::other};
 			}
 		}
+
+		// RPCS3-PS5: a package that cannot fit is not begun (its folder is not there yet: over an installed game it needs less than its size).
+		// Such a game was written until the PS5 refused more, 14 GB in some reports, again at every start, and left the storage full. (AI-assisted)
+		if (std::string words; !fs::is_dir(reader.m_install_path) && ps5::install::no_room_for(reader.m_install_path, reader.m_header.data_size, words))
+		{
+			pkg_log.error("No room for the package: %s ('%s')", words, reader.m_install_path);
+			ps5::log::error("PKG", "%s: no room for it, not begun: %s", reader.m_install_dir.c_str(), words.c_str());
+			reader.m_no_room = true;
+			reader.m_result = result::error; // (nothing was written)
+			return {package_install_result::error_type::other};
+		}
 #endif
 
 		reader.m_result = result::started;
@@ -2108,6 +2119,12 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 			{
 				pkg_log.error("The package's files were not all written: %s", writer->error());
 				reader.m_num_failures++;
+
+				if (writer->no_room())
+				{
+					reader.m_no_room = true;
+					ps5::install::note_no_room(reader.m_install_path); // (before the partial folder goes: how much the PS5 keeps)
+				}
 			}
 
 			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - writer_start).count();

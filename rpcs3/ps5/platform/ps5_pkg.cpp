@@ -893,6 +893,13 @@ namespace ps5::pkg
 		{
 			std::string why = "the installation failed (RPCS3.log has the details)";
 
+			if (reader.no_room())
+			{
+				why = fmt::format("there is not enough free space (it needs %s)", package.install_bytes >= (1ull << 30) ?
+					fmt::format("%.1f GB", static_cast<double>(package.install_bytes) / 1073741824.0) :
+					fmt::format("%.0f MB", static_cast<double>(package.install_bytes) / 1048576.0));
+			}
+
 			if (outcome.error == package_install_result::error_type::app_version)
 			{
 				const auto& v = outcome.version;
@@ -906,7 +913,7 @@ namespace ps5::pkg
 			ps5::log::error("PKG", "%s: %s", label.c_str(), why.c_str());
 			say(fmt::format("RPCS3: %s did not install: %s", label, plain(why, 70)));
 			end_record(ending_of());
-			return {false, false, why};
+			return {false, false, why, reader.no_room()};
 		}
 
 		// What can be booted now, in the form boot.txt can name it: the EBOOT.BIN of a game installed on the hard disk. (A
@@ -971,13 +978,9 @@ namespace ps5::pkg
 				ps5::log::info("PKG", "%s: in dev_hdd0/game/%s/, its game's folder", label.c_str(), into.c_str());
 			}
 
-			if (fs::create_path(dir))
+			if (!fs::create_path(dir) || !fs::write_file(marker, fs::rewrite, text))
 			{
-				fs::write_file(marker, fs::rewrite, text);
-			}
-			else
-			{
-				ps5::log::warning("PKG", "cannot make %s: %s installs again at the next start", dir.c_str(), label.c_str());
+				ps5::log::warning("PKG", "cannot write %s (%s): %s installs again at the next start", marker.c_str(), fmt::format("%s", fs::g_tls_error).c_str(), label.c_str());
 			}
 		}
 
@@ -1042,11 +1045,13 @@ namespace ps5::pkg
 			return false;
 		}
 
-		const std::vector<u8> data = from.to_vector<u8>();
+		// (AI-assisted) A read the drive refuses is a licence that does not come in, and nothing more: to_vector() ends its thread then, and the
+		// shelf waited for that thread, its look for games, until the title was closed (two consoles, a file of a USB drive, errno 5).
+		std::vector<u8> data(static_cast<usz>(size));
 
-		if (data.size() != size)
+		if (from.read(data.data(), size) != size)
 		{
-			error = "could not be read";
+			error = fmt::format("could not be read: %s", fs::g_tls_error);
 			return false;
 		}
 
@@ -1054,9 +1059,14 @@ namespace ps5::pkg
 		const std::string dir = rpcs3::utils::get_hdd0_dir() + "home/" + Emu.GetUsr() + "/exdata/";
 		const std::string dest = dir + name.substr(0, dot) + "." + ext;
 
-		if (const fs::file there(dest); there && there.size() == size && there.to_vector<u8>() == data)
+		if (const fs::file there(dest); there && there.size() == size)
 		{
-			return true;
+			std::vector<u8> old(static_cast<usz>(size));
+
+			if (there.read(old.data(), size) == size && old == data)
+			{
+				return true;
+			}
 		}
 
 		if (!fs::create_path(dir))

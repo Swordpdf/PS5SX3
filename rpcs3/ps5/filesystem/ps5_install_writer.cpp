@@ -47,6 +47,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <new>
 #include <thread>
@@ -823,6 +824,11 @@ namespace ps5::install
 				return m_error;
 			}
 
+			bool no_room() const override
+			{
+				return m_no_room;
+			}
+
 			counters count() const override
 			{
 				return {m_counters.queued.load(), m_counters.written.load(), m_counters.files.load(), m_counters.waiting.load()};
@@ -1232,6 +1238,12 @@ namespace ps5::install
 			void fail(file_state& f, const char* what, int err)
 			{
 				f.failed = true;
+
+				if (err == ENOSPC || err == EDQUOT)
+				{
+					m_no_room = true;
+				}
+
 				fail_text(fmt::format("%s %s: %s", what, f.path, std::strerror(err)));
 			}
 
@@ -1267,6 +1279,7 @@ namespace ps5::install
 			u32 m_next_id = 0;
 
 			std::atomic<bool> m_failed{false};
+			std::atomic<bool> m_no_room{false};
 			std::atomic<bool> m_aborted{false};
 			mutable std::mutex m_error_mutex;
 			std::string m_error;
@@ -1408,6 +1421,77 @@ namespace ps5::install
 		}
 
 		return {};
+	}
+
+	namespace
+	{
+		// The free bytes the helper counts on the storage `path` is on (-1: it does not say), and that storage: a drive, or the console's.
+		long long free_where(const std::string& path, std::string& place)
+		{
+			place = ps5::hdd0::drive_of(path);
+
+			if (place.empty())
+			{
+				place = "/data";
+			}
+
+			std::string why;
+			const ps5::hdd0::helper_fs h = helper_fs_info(place, why);
+			return h.answered ? h.free_bytes : -1;
+		}
+
+		std::mutex g_kept_mutex;
+		std::map<std::string, u64> g_kept; // a storage -> the free bytes the PS5 did not give there any more
+	}
+
+	bool no_room_for(const std::string& path, u64 bytes, std::string& words)
+	{
+		std::string place;
+		const long long free = free_where(path, place);
+
+		if (free < 0)
+		{
+			return false;
+		}
+
+		u64 kept = 0;
+		{
+			std::lock_guard lock(g_kept_mutex);
+
+			if (const auto it = g_kept.find(place); it != g_kept.end())
+			{
+				kept = it->second;
+			}
+		}
+
+		words = fmt::format("%llu MiB needed, %llu MiB free on %s%s", static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(free >> 20), place,
+			kept ? fmt::format(", %llu MiB of them kept by the PS5", static_cast<unsigned long long>(kept >> 20)) : std::string());
+		return bytes + kept > static_cast<u64>(free);
+	}
+
+	void note_no_room(const std::string& path)
+	{
+		std::string place;
+		const long long free = free_where(path, place);
+
+		if (free < 0)
+		{
+			ps5::log::warning("PKG", "the PS5 refused a write on %s for want of room (the PS5SX3 Helper does not say how much is free)", place.c_str());
+			return;
+		}
+
+		ps5::log::warning("PKG", "the PS5 refused a write on %s for want of room, with %llu MiB free by the PS5SX3 Helper's count", place.c_str(),
+			static_cast<unsigned long long>(free >> 20));
+
+		// (A few consoles refused with 50 GB and more left by this count, why is not known: that is not what the PS5 keeps, and taken for it, it would
+		// turn away every package after this one.)
+		if (free > 8ll << 30)
+		{
+			return;
+		}
+
+		std::lock_guard lock(g_kept_mutex);
+		g_kept[place] = static_cast<u64>(free);
 	}
 
 	std::string helper_fs_type(const std::string& path, u64* free_bytes, std::string& why)

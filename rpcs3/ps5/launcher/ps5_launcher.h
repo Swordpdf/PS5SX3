@@ -204,6 +204,7 @@ namespace ps5::launcher
 		std::set<std::string> installed_ids; // the title IDs packages were installed for
 		size_t held = 0;       // PS5SX3 TB18.1: updates and DLC that wait for their disc's own data (ps5::pkg::decide_disc_data)
 		size_t fps_held = 0;   // PS5SX3 TB18.1: updates left out: past the last version their game's frame-rate patch fits (shelf::decide_update_hold)
+		bool no_room = false;  // a package did not go in because the storage has no room for it
 	};
 
 	// PS5SX3 TB13: asked before each package (an update before its download) with about what it writes: false leaves it and the ones after it
@@ -385,6 +386,7 @@ namespace ps5::launcher
 		// start), and the bytes of the updates left for the home screen (`at_start`).
 		std::set<std::string> looked_ids;
 		u64 left_bytes = 0;
+		bool no_room = false;     // an update was not downloaded because the storage has no room for it
 	};
 
 	// After 1.0: `at_start`: the game starts right after it, and the screen is black meanwhile. Updates of more than 300 MB together are left for the

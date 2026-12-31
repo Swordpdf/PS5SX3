@@ -21,6 +21,7 @@
 
 #include "stdafx.h"
 #include "ps5/platform/ps5_updates.h"
+#include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/logging/ps5_log.h"
 
 #include "Crypto/sha1.h"
@@ -1094,6 +1095,10 @@ namespace ps5::updates
 			return false;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		const fs::cache_writes storage; // (AI-assisted) a full storage fails this download, not the thread
+#endif
+
 		const u64 total = p.size;
 		const u64 hashed = total >= 32 ? total - 32 : 0; // the package's own SHA-1 covers all but its last 32 bytes
 
@@ -1238,6 +1243,14 @@ namespace ps5::updates
 
 		held = {};
 		out.close();
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (storage.full())
+		{
+			write_failed = true; // (also when only the last buffer, written as the file closes, found no room)
+			ps5::install::note_no_room(part);
+		}
+#endif
 
 		const auto fail = [&](const std::string& why)
 		{

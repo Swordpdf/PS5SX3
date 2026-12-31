@@ -423,6 +423,13 @@ namespace ps5::launcher
 
 					if (!cancel->load())
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// (AI-assisted) A full storage does not end the job: TB16.5 asked that for the look for games alone, and a package, an
+						// update, a licence or the notes about them still ended this thread at the first write the PS5 refused ("Launcher scan:
+						// Thread terminated ... errno=28"): the library never came, or the install panel stayed up and took every button. Each
+						// write of a job says so itself when it came short (the firmware's too: ps5_firmware.cpp).
+						const fs::cache_writes full_storage_is_not_fatal;
+#endif
 						job(ctx);
 					}
 
@@ -440,6 +447,21 @@ namespace ps5::launcher
 			{
 				std::lock_guard lock(m_mutex);
 				return m_busy;
+			}
+
+			// True once when the job's thread ended on an error of RPCS3's (its reason is in the log): that job is over and never says so, and the
+			// shelf would wait for it until the title is closed. (AI-assisted)
+			bool failed()
+			{
+				std::lock_guard lock(m_mutex);
+
+				if (!m_busy || !m_thread || *m_thread != thread_state::errored)
+				{
+					return false;
+				}
+
+				m_busy = false;
+				return true;
 			}
 
 			// The newest library the job delivered, once (the job may still be working on the next).
@@ -2641,6 +2663,9 @@ namespace ps5::launcher
 		// Refused in a tile's process: its files are links and copies of PS5SX3's, which may be older than PS5SX3's own.
 		constexpr const char* k_tile_refusal = "Open PS5SX3 itself for this: it was started from a home screen tile.";
 
+		// (AI-assisted) What helps when the storage has no room for a package or an update (their own lines say which one it was).
+		constexpr const char* k_no_room = "There is not enough free space: free some, or move the game data to a drive (Settings > Library Settings > Game data location)";
+
 		// ---- PS5SX3 TB15: the disc copy folder ----
 		// Where the PS5SX3 Helper copies PS3 discs: a setting of the shelf (Settings > Library Settings > Game folders, the square button on a
 		// folder; user_state "disc_copy_folder", empty for the games folder), not a path of ps5_paths.h (those are the root's own folders,
@@ -2888,6 +2913,11 @@ namespace ps5::launcher
 
 			app.scan.start([&app, cfg, packages, updates, trophy_root, by_person, frame_rate, more_updates, discs](scanner::context& ctx)
 			{
+				if (by_person)
+				{
+					app.told.clear(); // (AI-assisted) who asks for the look again is told again what still stands in the way
+				}
+
 				const auto stop = [&]() { return ctx.cancel.load() || app.packages.stop.load() || ps5::platform::exit_requested(); };
 				const auto report = [&](const package_progress& progress)
 				{
@@ -2905,6 +2935,22 @@ namespace ps5::launcher
 					}
 
 					app.packages.stopped_by_person |= stopped && app.packages.stop.load();
+				};
+
+#ifdef RPCS3_PLATFORM_PS5
+				const fs::cache_writes storage; // whether a write of this job found the storage full (every job has such a scope: scanner::start)
+#endif
+				const auto say_no_room = [&](bool no_room)
+				{
+#ifdef RPCS3_PLATFORM_PS5
+					no_room |= storage.full();
+#endif
+
+					if (no_room && app.told.insert("no-room").second)
+					{
+						ps5::log::warning("LAUNCHER", "the storage has no room for everything this look for games had to write");
+						say(k_no_room, false);
+					}
 				};
 
 				// Without the firmware a game ends at its first frame (RPCS3's on-screen fonts are the firmware's): the shelf says so instead.
@@ -3072,6 +3118,7 @@ namespace ps5::launcher
 					const library_source library = [&]() { return scan({}); };
 					const package_pass pass = install_new_packages(cfg, stop, report, app.told, gate, library, frame_rate);
 					say(pass.summary, pass.stopped);
+					say_no_room(pass.no_room);
 					changed = pass.installed_ids;
 				}
 
@@ -3082,6 +3129,7 @@ namespace ps5::launcher
 				{
 					const update_pass pass = update_games(games, stop, report, app.told, gate, frame_rate);
 					say(pass.summary, pass.stopped);
+					say_no_room(pass.no_room);
 					app.updates_done = !pass.stopped; // PS5SX3 TB23 (update_game_now)
 
 					if (pass.installed && !ctx.cancel.load())
@@ -3363,6 +3411,9 @@ namespace ps5::launcher
 				return start::decide({true, answers, bytes}) != start::verdict::pending; // (the person's start: the title's writes if need be)
 			};
 
+#ifdef RPCS3_PLATFORM_PS5
+			const fs::cache_writes full_storage_is_not_fatal; // (AI-assisted) as in the scan's jobs: the game starts without the update then
+#endif
 			const auto t0 = std::chrono::steady_clock::now();
 			std::set<std::string> told; // (nothing is shown here: the home screen says what does not come in)
 			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !after_disc_data);
@@ -3878,6 +3929,17 @@ namespace ps5::launcher
 				last = now;
 
 				ps5::platform::run_main_thread_tasks();
+
+				// (AI-assisted) The job ended on an error: the shelf goes on with the games it has, and says that something went wrong.
+				if (app.scan.failed())
+				{
+					ps5::log::error("LAUNCHER", "the look for games, packages and updates ended on an error (the lines before say which): the shelf goes on without it");
+					ui.set_scanning(false);
+
+					std::lock_guard lock(app.packages.mutex);
+					app.packages.progress = {};
+					app.packages.toasts.push_back("Looking for games stopped on an error (logs/boot.log says which): choose Scan for games to try again");
+				}
 
 				// What the scanner found replaces the library when nothing on the screen depends on the old list.
 				if (!have_pending && app.scan.take(pending))

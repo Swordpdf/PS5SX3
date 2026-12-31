@@ -430,10 +430,15 @@ namespace ps5::firmware
 			opt.extracting();
 		}
 
+		// (AI-assisted) A full storage ends the installation with that reason (the marker stays: it starts over once there is room), not this thread.
+		// Asked after each package: tar_object::extract() does not look at what its writes gave. (The free space asked above says 16 GB on every
+		// console: ps5_install_writer.h.)
+		const fs::cache_writes storage;
+
 		if (!fs::write_file(marker, fs::rewrite, version))
 		{
 			ps5::log::error("FW", "cannot write %s: %s", marker.c_str(), fmt::format("%s", fs::g_tls_error).c_str());
-			return fail("dev_flash cannot be written");
+			return fail(storage.full() ? "not enough free space" : "dev_flash cannot be written");
 		}
 
 		const auto start = std::chrono::steady_clock::now();
@@ -472,7 +477,15 @@ namespace ps5::firmware
 
 			tar_object dev_flash_tar(files[2]);
 
-			if (!dev_flash_tar.extract())
+			const bool extracted = dev_flash_tar.extract();
+
+			if (storage.full())
+			{
+				ps5::log::error("FW", "package %s could not be written into %s: the storage is full", name.c_str(), dev_flash.c_str());
+				return fail("not enough free space");
+			}
+
+			if (!extracted)
 			{
 				ps5::log::error("FW", "package %s could not be extracted into %s (RPCS3.log has the file)", name.c_str(), dev_flash.c_str());
 				return fail("a package of it could not be extracted");

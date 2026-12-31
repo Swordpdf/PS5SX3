@@ -1597,6 +1597,14 @@ namespace ps5::launcher
 
 			pass.failed++;
 
+			// (AI-assisted) What it had written goes now, not at the end of the look for games: until then the storage was full for the packages after
+			// it, for the updates, and for whatever PS5SX3 had to write itself.
+			if (r.no_room)
+			{
+				pass.no_room = true;
+				ps5::pkg::empty_partials(stop);
+			}
+
 			if (told.insert("failed|" + t.file.path + "|" + r.text).second)
 			{
 				failed.push_back(label_of(t) + " did not install: " + r.text);
