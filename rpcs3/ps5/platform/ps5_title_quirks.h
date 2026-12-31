@@ -321,6 +321,17 @@ namespace ps5::quirks
 		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") : std::string_view();
 	}
 
+	// PS5SX3 (AI-assisted): Def Jam Icon (the discs, EU and US) plays its films with the firmware's MPEG-2 decoder (libvdec.sprx:lle, as RPCS3
+	// recommends for it). RPCS3 builds a game's own SPU code ahead of time, not the firmware's: at the game's first start about 1,200 programs were
+	// built while the first film (EA's logo) ran, its pictures came six times too slowly, after 11 to 15 of them the game's player stopped, and the
+	// picture stood still for 11 s. 1.0: in 27 of 27 first starts, in none of 21 later ones (the SPU cache has the programs then).
+	inline constexpr std::string_view k_film_decoder_ahead[] = {"BLES00042", "BLUS30024"};
+
+	constexpr bool film_decoder_ahead(std::string_view title_id)
+	{
+		return listed(k_film_decoder_ahead, title_id);
+	}
+
 	// PS5SX3 (AI-assisted): a picture without a single draw call, behind which the game has already queued the next, takes no turn on the
 	// display: no frame limiter, no present, its flip event as ever. Top Spin 4 (the discs and the European download) stops for good at its
 	// first video when the RSX is a second or more behind with such pictures as the video starts: the RSX ends in a jump to itself, the video

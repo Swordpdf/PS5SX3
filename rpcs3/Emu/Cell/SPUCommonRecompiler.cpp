@@ -31,6 +31,9 @@
 #include "util/sysinfo.hpp"
 
 #ifdef RPCS3_PLATFORM_PS5
+#include "Crypto/unself.h"
+#include "Emu/VFS.h"
+#include "Loader/ELF.h"
 #include "ps5/filesystem/ps5_cache_full.h"
 #include "ps5/platform/ps5_title_quirks.h"
 #include <chrono>
@@ -969,6 +972,93 @@ void spu_cache::add(const spu_program& func)
 #endif
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted): adds the SPU programs in a firmware library's SPU images to `list`, as the game will run them (SPU Block Size Safe: a
+// program ends where the code calls or jumps away). They are found by following the code: from every function that is called, on to what a
+// program calls or jumps to outside itself, and to where a call comes back.
+static void add_firmware_spu_programs(std::deque<spu_program>& list, const std::string& path)
+{
+	const ppu_prx_object library{decrypt_self(fs::file{path})};
+	const auto analyser = spu_recompiler_base::make_fast_llvm_recompiler();
+
+	for (const auto& seg : library.progs)
+	{
+		const std::string_view bytes{reinterpret_cast<const char*>(seg.bin.data()), seg.bin.size()};
+
+		for (usz at = bytes.find("\177ELF"sv); at != umax; at = bytes.find("\177ELF"sv, at + 4))
+		{
+			const spu_exec_object image{fs::file{seg.bin.data() + at, seg.bin.size() - at}};
+
+			if (image != elf_error::ok)
+			{
+				continue;
+			}
+
+			std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
+			const std::span<const u8> code{reinterpret_cast<const u8*>(ls.data()), SPU_LS_SIZE};
+
+			for (const auto& prog : image.progs)
+			{
+				if (prog.p_type == 1u /* LOAD */ && prog.p_vaddr < SPU_LS_SIZE && prog.bin.size() <= SPU_LS_SIZE - prog.p_vaddr)
+				{
+					std::memcpy(reinterpret_cast<u8*>(ls.data()) + prog.p_vaddr, prog.bin.data(), prog.bin.size());
+				}
+			}
+
+			std::vector<u32> entries;
+			std::vector<bool> known(ls.size());
+
+			const auto add = [&](u32 addr)
+			{
+				if (addr < SPU_LS_SIZE && !known[addr / 4] && spu_thread::is_exec_code(addr, code, 0, true))
+				{
+					known[addr / 4] = true;
+					entries.push_back(addr);
+				}
+			};
+
+			add(image.header.e_entry);
+
+			for (const u32 addr : spu_thread::discover_functions(0, code, true, umax))
+			{
+				add(addr);
+			}
+
+			for (usz i = 0; i < entries.size(); i++)
+			{
+				const u32 entry = entries[i];
+				spu_program program = analyser->analyse(ls.data(), entry);
+				const u32 end = entry + ::size32(program.data) * 4;
+
+				for (u32 pos = entry; pos < end; pos += 4)
+				{
+					const spu_opcode_t op{ls[pos / 4]};
+					const auto type = g_spu_itype.decode(op.opcode);
+
+					for (const u32 target : op_branch_targets(pos, op))
+					{
+						if (target < entry || target >= end)
+						{
+							add(target);
+						}
+					}
+
+					if (type == spu_itype::BRSL || type == spu_itype::BRASL || type == spu_itype::BISL || type == spu_itype::SYNC || type == spu_itype::STOP)
+					{
+						add(pos + 4);
+					}
+				}
+
+				if (!program.data.empty())
+				{
+					list.push_back(std::move(program));
+				}
+			}
+		}
+	}
+}
+#endif
+
 void spu_cache::initialize(bool build_existing_cache)
 {
 	jit_write_guard jit_guard;
@@ -1027,6 +1117,17 @@ void spu_cache::initialize(bool build_existing_cache)
 	}
 
 	const bool spu_precompilation_enabled = func_list.empty() && g_cfg.core.spu_cache && g_cfg.core.llvm_precompilation;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): for a game whose first film cannot wait for it (ps5_title_quirks.h, film_decoder_ahead), the firmware's MPEG-2
+	// decoder is built with the game's own SPU code, at the first start.
+	if (spu_precompilation_enabled && build_existing_cache && ps5::quirks::film_decoder_ahead(Emu.GetTitleID()) &&
+		g_cfg.core.libraries_control.get_set().count("libvdec.sprx:lle") && g_cfg.core.spu_block_size == spu_block_size_type::safe)
+	{
+		add_firmware_spu_programs(func_list, vfs::get("/dev_flash/sys/external/libsmvd2.sprx"));
+		spu_log.always()("PS5: %u SPU programs of the firmware's film decoder are built before the game starts", func_list.size());
+	}
+#endif
 
 	if (spu_precompilation_enabled)
 	{
