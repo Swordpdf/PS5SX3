@@ -338,7 +338,7 @@ namespace rsx
 		case index_emulate:
 			ensure(writing);
 			address = m_current_job->dst;
-			range = get_index_count(static_cast<rsx::primitive_type>(m_current_job->aux_param0), m_current_job->length);
+			range = get_index_count(static_cast<rsx::primitive_type>(m_current_job->aux_param0), m_current_job->length) * get_emulated_index_size(m_current_job->length);
 			break;
 		default:
 			fmt::throw_exception("Unreachable");

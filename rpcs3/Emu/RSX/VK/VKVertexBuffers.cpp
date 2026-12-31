@@ -675,7 +675,8 @@ namespace
 		vk::data_heap& m_index_buffer_ring_info)
 	{
 		u32 index_count = get_index_count(clause.primitive, vertex_count);
-		u32 upload_size = index_count * sizeof(u16);
+		const u32 index_size = get_emulated_index_size(vertex_count);
+		u32 upload_size = index_count * index_size;
 
 #ifdef RPCS3_PLATFORM_PS5
 		VkDeviceSize offset_in_index_buffer = ps5_index_alloc<256>(m_index_buffer_ring_info, upload_size); // m64: every index ring allocation is counted
@@ -688,7 +689,7 @@ namespace
 
 		m_index_buffer_ring_info.unmap();
 		return std::make_tuple(
-			index_count, std::make_tuple(offset_in_index_buffer, VK_INDEX_TYPE_UINT16));
+			index_count, std::make_tuple(offset_in_index_buffer, index_size == sizeof(u32) ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16));
 	}
 
 	struct vertex_input_state

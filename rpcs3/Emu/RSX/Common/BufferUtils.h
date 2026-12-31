@@ -34,7 +34,13 @@ std::tuple<u32, u32, u32> write_index_array_data_to_buffer(std::span<std::byte> 
 	const std::function<bool(rsx::primitive_type)>& expands);
 
 /**
- * Write index data needed to emulate non indexed non native primitive mode.
+ * Returns the size in bytes of one index of the data needed to emulate non indexed non native primitive mode.
+ * 16 bits number the first 65535 vertices only (0xffff is left out as it can restart a primitive).
+ */
+u32 get_emulated_index_size(u32 vertex_count);
+
+/**
+ * Write index data needed to emulate non indexed non native primitive mode (u16 or u32, see get_emulated_index_size).
  */
 void write_index_array_for_non_indexed_non_native_primitive_to_buffer(char* dst, rsx::primitive_type draw_mode, unsigned count);
 
