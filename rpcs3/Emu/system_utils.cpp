@@ -184,8 +184,9 @@ namespace rpcs3::utils
 		if (!installed)
 		{
 			// RPCS3-PS5 (PS5SX3 TB9): one line that names the package and says why it did not go in. At a disc's first start it ends the boot
-			// ("Game install failed"): a disc's own package that cannot be read or written is never left out, since it can be the game's base
-			// data (3 GB for Gran Turismo 5); only one that what is installed is already past is (ps5/platform/ps5_pkg_version.h).
+			// ("Game install failed"): a disc's own package that cannot be read or written is not left out, since it can be the game's base
+			// data (3 GB for Gran Turismo 5); only one that what is installed is already past is (ps5/platform/ps5_pkg_version.h), and an extra
+			// of the disc that is another title's (ps5/platform/ps5_callbacks.cpp).
 			sys_log.error("The package %s did not install: %s", path, why_not_installed(reader[0], outcome));
 		}
 
