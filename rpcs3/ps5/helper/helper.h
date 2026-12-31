@@ -108,11 +108,13 @@
  * Version 31: the log names the console's exact firmware (helper_ps5.c ps5_helper_init).
  * Version 32: a disc's key is found under any name, in more folders and at the top of a USB drive (disc_service.h); disc-state.txt's key_any=1.
  * Its system calls tell when they failed (sys_calls.h): WS_ROOTS makes a folder that is not there, and opens one that is closed to the title.
+ * The home screen tiles, a disc's and a game's, are made wherever PS5SX3 is installed, not only from /data/homebrew (helper_title_dir). (AI-assisted)
  * A title with helper 32 replaces a running 31. */
 #define HELPER_VERSION      32
 #define HELPER_DEFAULT_ROOT "/data/homebrew/PPSA99303/rpcs3"
 #define HELPER_TITLE_ID     "PPSA99303"
 #define HELPER_TITLE_DIR    "/data/homebrew/" HELPER_TITLE_ID
+#define HELPER_TITLE_MOUNT  "/system_ex/app/" HELPER_TITLE_ID /* where the console has a homebrew title's folder, whichever one it is */
 #define HELPER_POINTER_NAME "rpcs3-location.txt" /* in the title's folder (rpcs3/ps5/filesystem/ps5_paths.h) */
 
 /* The launch block: as built, the marker and the version, the rest zeros. The title finds it by the marker in the file it sends and
@@ -178,6 +180,16 @@ enum { HP_MISSING = -1, HP_NO_POINTER = 0, HP_CONSOLE = 1, HP_DRIVE = 2 };
  * HP_CONSOLE (it says so), HP_NO_POINTER (no pointer, or one that names no drive's PS5SX3 folder), HP_MISSING (its drive is not there);
  * `out` is <title_dir>/rpcs3 for all but HP_DRIVE. `why` (may be null) says what was found, for the log. `mnt`: "/mnt" (the tests' own). */
 int helper_root_from_pointer(const char *title_dir, const char *mnt, char *out, size_t max, char *why, size_t why_max);
+/* Version 31 (AI-assisted): PS5SX3's own folder, which its home screen tiles are copies of: HELPER_TITLE_DIR, or, without an eboot.bin there,
+ * HELPER_TITLE_MOUNT. ShadowMount+ mounts a title from any of its folders there (a USB drive's homebrew folder, /data/etaHEN/games), and the
+ * title's /app0 is a view of it ("/system_ex/app/PPSA99303 on /mnt/sandbox/PPSA99303_000/app0": the mounts a helper lists). HELPER_TITLE_DIR
+ * when neither has one. Always one of the two strings of g_helper_title_dirs (the host tests set their own). */
+extern const char *g_helper_title_dirs[2];
+const char *helper_title_dir(void);
+/* Version 32 (AI-assisted): 1 for what a release of PS5SX3 has in its folder (`name`: at its top), 0 for what somebody keeps beside it. Files that cannot
+ * be linked into a tile are copied, and PS5SX3's folder on a USB drive may have the PS3 games in it (<PPSA99303>/data/PS3, seen in 1.0's reports): the
+ * tile needs none of them, and they would fill the console's storage. A new folder of a release goes into this list. */
+int helper_title_part(const char *name, int is_dir, long long size);
 /* 1 when `path` may be a disc copy folder: absolute, no empty, "." or ".." part, no '/' at its end, and under `root`, a folder of
  * <data_dir>/ (not /data itself), or a drive (<mnt>/usb0-7, ext0-9) or a folder of one. Null dirs: "/data" and "/mnt". */
 int helper_copy_dir_allowed(const char *path, const char *root, const char *data_dir, const char *mnt_dir);

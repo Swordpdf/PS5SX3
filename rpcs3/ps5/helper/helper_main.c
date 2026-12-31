@@ -224,6 +224,18 @@ static void fill_disc(dt_disc *d) {
     d->kind = disc_service_kind(&d->kind_ms); /* version 22 */
 }
 
+/* Version 32 (AI-assisted): the folder the tiles are copies of (helper_title_dir), looked for again every 2 s: a third of the consoles of
+ * PS5SX3 1.0 have PS5SX3 on a USB drive or in another folder than /data/homebrew, and none of them could get a tile. The string is never
+ * freed: the tiles' own threads may still read the one before. */
+static void tile_source(dt_config *cfg) {
+    const char *const dir = helper_title_dir();
+    if (cfg->title_dir && !strcmp(dir, cfg->title_dir)) return;
+    const int elsewhere = strcmp(dir, HELPER_TITLE_DIR) != 0;
+    if (elsewhere && mkdir(cfg->homebrew, 0777) == 0) chmod(cfg->homebrew, 0777); /* (the tiles go there: it may never have been needed) */
+    hlog("the home screen tiles are copies of %s%s", dir, elsewhere ? " (PS5SX3 is not in " HELPER_TITLE_DIR ")" : "");
+    cfg->title_dir = dir;
+}
+
 /* Version 19: the disc tile (disc_tile.h), from what the disc service says of the disc. Version 22: one turn (disc_tile_turn: the guard's
  * look, the tile's every 250 ms) after each wait on the one kqueue (app.db's events and the wake pipe). Version 23: the game tiles
  * (game_tile.h) look in the same loop every 250 ms, after the turn; their wait is part of the kqueue wait's timeout. */
@@ -234,7 +246,7 @@ static void *tile_thread(void *arg) {
     dt_config cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.homebrew = "/data/homebrew";
-    cfg.title_dir = HELPER_TITLE_DIR;
+    tile_source(&cfg);
     cfg.root = g_paths.root;
     cfg.request_file = g_paths.request_file;
     cfg.work = work;
@@ -252,7 +264,7 @@ static void *tile_thread(void *arg) {
     static dt_turn turn; /* (its dt_disc: 2 KiB, off the stack) */
     gt_config gcfg; /* version 23: the game tiles (game_tile.h): their look on this thread, in this loop (after the turn, below) */
     game_tile_config_init(&gcfg);
-    uint64_t next_game = 0;
+    uint64_t next_game = 0, next_source = plat_now_ms() + 2000;
     unsigned wait = 0, zeros = 0, floor_ms = 0;
     uint64_t zeros_t0 = plat_now_ms();
     while (!g_helper_stop) {
@@ -265,6 +277,10 @@ static void *tile_thread(void *arg) {
         }
         if (r & APPDB_WATCH_READY_DB) why |= DT_WAKE_DB;
         if (g_helper_stop) break;
+        if (wake >= next_source) {
+            tile_source(&cfg);
+            next_source = wake + 2000;
+        }
         wait = disc_tile_turn(&cfg, &turn, why, wake);
         /* version 23: the game tiles' look, every 250 ms: after the turn (the guard's look first: a write of the shell is answered before
          * theirs) and on this thread (their app.db work is the guard's one connection: tile_share.h). The turn's wait is old after it:

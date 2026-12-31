@@ -8,6 +8,7 @@
  *     drive; otherwise it says why (disc-state.txt's error) instead of copying elsewhere.
  *   - The copies: <root>/logs/disc-copies.txt, a line "<TITLE ID> <folder>" for each disc copied (or being copied): a copy that stopped
  *     goes on in its own folder, and a copy that is done is found there, whatever the setting says now.
+ *   - PS5SX3's own folder, for the home screen tiles made of it (version 31: helper_title_dir).
  * Plain POSIX: the host tests run it as it is (test-disc-helper-ps5.sh).
  *
  * Copyright (C) 2026 swordpdf
@@ -24,6 +25,25 @@
 
 const char *g_helper_data_dir;
 const char *g_helper_mnt_dir;
+const char *g_helper_title_dirs[2] = {HELPER_TITLE_DIR, HELPER_TITLE_MOUNT};
+
+const char *helper_title_dir(void) {
+    for (size_t i = 0; i < sizeof(g_helper_title_dirs) / sizeof(g_helper_title_dirs[0]); i++) {
+        char p[700];
+        struct stat st;
+        snprintf(p, sizeof(p), "%s/eboot.bin", g_helper_title_dirs[i]);
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) return g_helper_title_dirs[i];
+    }
+    return g_helper_title_dirs[0];
+}
+
+int helper_title_part(const char *name, int is_dir, long long size) {
+    static const char *const folders[] = {"Icons", "cheats", "game_configs", "game_configs_wiki", "game_patches", "licenses"};
+    if (!is_dir) return size <= (16ll << 20); /* ps5-defaults.yml, the installer, the helper: 2 MB at most */
+    for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++)
+        if (!strcmp(name, folders[i])) return 1;
+    return 0;
+}
 
 static int is_dir(const char *p) {
     struct stat st;
