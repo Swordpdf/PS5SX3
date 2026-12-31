@@ -1357,6 +1357,47 @@ bool SELFDecrypter::DecryptData()
 
 fs::file SELFDecrypter::MakeElf(bool isElf32)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the ELF is put together in memory, each part at the place its program header names. A damaged or changed file can name any place, so
+	// the memory asked for was larger than what there is, and the whole app closed (std::bad_alloc; 1.0: 2 reports of one console, whose EBOOT.BIN was
+	// an edited one). No PS3 program comes near this limit: the console has 256 MiB. Such a file does not start, as one that cannot be decrypted.
+	// (AI-assisted)
+	const auto places_fit = [this](const auto& phdrs)
+	{
+		constexpr u64 limit = 0x4000'0000;
+
+		for (const MetadataSectionHeader& hdr : meta_shdr)
+		{
+			if (hdr.type != 2)
+			{
+				continue;
+			}
+
+			if (hdr.program_idx >= phdrs.size())
+			{
+				self_log.error("The executable is damaged: a part belongs to program header %u, and there are %u", hdr.program_idx, phdrs.size());
+				return false;
+			}
+
+			const u64 offset = phdrs[hdr.program_idx].p_offset;
+			const u64 size = phdrs[hdr.program_idx].p_filesz;
+
+			if (offset > limit || size > limit)
+			{
+				self_log.error("The executable is damaged: program header %u says 0x%x bytes at 0x%x", hdr.program_idx, size, offset);
+				return false;
+			}
+		}
+
+		return true;
+	};
+
+	if (!(isElf32 ? places_fit(phdr32_arr) : places_fit(phdr64_arr)))
+	{
+		return {};
+	}
+#endif
+
 	// Create a new ELF file.
 	fs::file e = fs::make_stream<std::vector<u8>>();
 
