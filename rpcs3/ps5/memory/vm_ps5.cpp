@@ -25,6 +25,7 @@
 #include <ctime>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #ifdef __FreeBSD__
@@ -359,7 +360,15 @@ namespace
 		return true;
 	}
 
-	bool k_protect(u64 addr, u64 size, int prot)
+	// errno 13, EACCES, from sceKernelMprotect: the console does not let the title change this memory's protection. Not a shortage of memory.
+	constexpr bool is_refusal(s32 code)
+	{
+		return (static_cast<u32>(code) & 0xffffu) == 13u;
+	}
+
+	// `refused`: where the code goes when executable memory is refused. That is not logged or counted as a failure then: the caller asks again
+	// (ask_until_allowed()).
+	bool k_protect(u64 addr, u64 size, int prot, s32* refused = nullptr)
 	{
 		const u64 fp_start = ps5::frameprof::now(); // m57: the frame profiler counts and times protection changes
 		const s32 r = sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
@@ -367,6 +376,12 @@ namespace
 
 		if (r != 0)
 		{
+			if (refused && (prot & sce::prot_cpu_exec) && is_refusal(r))
+			{
+				*refused = r;
+				return false;
+			}
+
 			fail("sceKernelMprotect", addr, size, r);
 			return false;
 		}
@@ -728,7 +743,9 @@ namespace
 	// Nothing here may fail while the backend's lock is held: under -fno-exceptions, fmt::throw_exception and a
 	// failed ensure end the calling thread without unwinding, and a lock left held would stop every thread that
 	// touches memory afterwards. The public functions release the lock first, then fail.
-	bool commit_locked(state_t& s, u64 a, u64 e, utils::protection prot)
+	//
+	// `refused`: as k_protect()'s. The memory stays mapped, read-write, after a refusal: a second call only asks for the protection.
+	bool commit_locked(state_t& s, u64 a, u64 e, utils::protection prot, s32* refused = nullptr)
 	{
 		// m50 "Large Commits": which commits may be made in step with 2 MiB pages (all, those of data, or those of code).
 		const u32 mode = ps5::mem::large_commits();
@@ -740,7 +757,69 @@ namespace
 			return false;
 		}
 
-		return prot == utils::protection::rw || k_protect(a, e - a, kernel_protection(prot));
+		return prot == utils::protection::rw || k_protect(a, e - a, kernel_protection(prot), refused);
+	}
+
+	// How long to wait before each new try once the console has refused, in microseconds: 3 seconds in all.
+	constexpr u32 c_refused_waits[]{0, 100, 1'000, 5'000, 10'000, 25'000, 50'000, 100'000, 200'000, 400'000, 800'000, 1'400'000};
+
+	// Makes a protection change of [a, e), and makes it again while the console refuses to make the memory executable. `change(s32* refused)`
+	// runs with `lock` held; the waits are without it, so the other threads' memory calls go on meanwhile. False when the kernel refused to
+	// the end (logged).
+	//
+	// The refusal passes: 1.0 ended the game on the first one (C-NO-EXEC-MEM, 58% of the 1.0 crashes read on 2026-12-30, all on consoles that
+	// report firmware 14.09), and in 28 of 45 reports the same process then started a game again, with new code memory. How long one lasts is
+	// not known: each is logged with its number of tries and its time.
+	template <typename Change>
+	bool ask_until_allowed(std::unique_lock<std::mutex>& lock, u64 a, u64 e, Change&& change)
+	{
+		s32 refused = 0;
+
+		if (change(&refused))
+		{
+			return true;
+		}
+
+		if (!refused)
+		{
+			return false; // another failure, logged
+		}
+
+		static std::atomic<u32> s_times{0};
+		const u32 times = ++s_times;
+		const u64 start = now_us();
+		u32 tries = 1;
+
+		for (const u32 wait : c_refused_waits)
+		{
+			lock.unlock();
+			sceKernelUsleep(wait);
+			lock.lock();
+
+			const s32 code = std::exchange(refused, 0);
+			tries++;
+
+			if (change(&refused))
+			{
+				if (times <= 20 || times % 100 == 0)
+				{
+					ps5::log::warning("MEM", "the console did not allow 0x%llx bytes of memory to be executable at 0x%llx at first (0x%08x), and did on try %u, "
+						"%.1f ms later (time %u of this run)", static_cast<unsigned long long>(e - a), static_cast<unsigned long long>(a), static_cast<u32>(code), tries,
+						static_cast<double>(now_us() - start) / 1000, times);
+				}
+
+				return true;
+			}
+
+			if (!refused)
+			{
+				return false;
+			}
+		}
+
+		fail("sceKernelMprotect", a, e - a, refused);
+		ps5::log::error("MEM", "the console refused all %u tries in %.1f s", tries, static_cast<double>(now_us() - start) / 1e6);
+		return false;
 	}
 
 	shm_t& shm_object(state_t& s, int handle)
@@ -1699,15 +1778,15 @@ namespace utils
 		note_op(op_kind::commit, a, e, prot);
 		std::unique_lock lock(s.mtx);
 
-		if (!commit_locked(s, a, e, prot))
+		if (!ask_until_allowed(lock, a, e, [&](s32* refused) { return commit_locked(s, a, e, prot, refused); }))
 		{
 			lock.unlock();
 			const s32 code = g_last_fail_code.load();
 			const char* what = g_last_fail_what.load();
 
-			if (what && std::string_view(what) == "sceKernelMprotect" && (static_cast<u32>(code) & 0xffffu) == 13u)
+			if (what && std::string_view(what) == "sceKernelMprotect" && is_refusal(code))
 			{
-				// errno 13, EACCES: not a shortage of memory. The console does not let the title change this memory's protection.
+				// Not a shortage of memory, and it did not pass (ask_until_allowed()).
 				// PS5SX3 TB19.6: the person is told (once a run), and the reason comes first in the fatal text, the part the session's
 				// Ended line and the crash pop-up keep (C-NO-EXEC-MEM: 39 TB19.4 crashes on 2 consoles whose start-up JIT test had passed).
 				static std::atomic<bool> s_told{false};
@@ -1759,7 +1838,7 @@ namespace utils
 		std::unique_lock lock(s.mtx);
 		bool ok = k_unmap_keep_reserved(a, e - a);
 		forget_range(s, a, e);
-		ok = ok && commit_locked(s, a, e, prot);
+		ok = ok && ask_until_allowed(lock, a, e, [&](s32* refused) { return commit_locked(s, a, e, prot, refused); });
 		lock.unlock();
 
 		if (!ok)
@@ -1815,7 +1894,7 @@ namespace utils
 		std::unique_lock lock(s.mtx);
 
 		// On Linux a protection change makes reserved memory usable; here that needs a commit.
-		const bool ok = map_missing(s, a, e) && k_protect(a, e - a, kernel_protection(prot));
+		const bool ok = ask_until_allowed(lock, a, e, [&](s32* refused) { return map_missing(s, a, e) && k_protect(a, e - a, kernel_protection(prot), refused); });
 		lock.unlock();
 
 		if (!ok)
