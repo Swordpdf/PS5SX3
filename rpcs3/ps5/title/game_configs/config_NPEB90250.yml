@@ -1,6 +1,6 @@
 # Blur (demo NPEB90250; BLES00759, BLUS30295, BLJM60244 and demo NPUB90428 get the same file). Shipped with the title: the launcher writes
 # these into the game's custom configuration, with the options chosen for the game over them (a configuration file the person wrote
-# themselves replaces all of it). None of it is required.
+# themselves replaces all of it, but Write Color Buffers).
 # PS5SX3 TB19.2: Read Color Buffers and Handle RSX Memory Tiling are off again (TB18 to TB19.1 turned them on; in TB19 testers reported
 # heavy flashing, bad enough to worry about photosensitivity). In 473 of 485 Blur boots of the reports the game binds tiled regions in
 # main memory (sys_rsx package 0x300) that its SPUs read and write: 32-bit surfaces of 1280x720 and 640x360 (its post-processing). With
@@ -16,6 +16,12 @@
 # from these surfaces. Turn them on again only with upstream's tile bank and shader-read detiling fixes in the tree.
 # Kept from the wiki layer: Write Color Buffers (the game hangs at a black screen without it) and SPU XFloat Accuracy Accurate (the wiki:
 # the sound cuts out and the game crashes in its audio without it). Frame generation: Auto leaves it off for Blur (ps5-defaults.yml).
+# After 1.0 (AI-assisted): Write Color Buffers is required ("# required"): it stays when the game's "Recommended settings" switch is off, and
+# goes over a configuration file of the person's own (shelf_merge.h); an Off chosen on the options sheet still wins. At its third picture Blur
+# waits for something it drew to arrive in its memory, and only this setting puts it there. In 1.0's reports 19 sessions on 12 consoles ran
+# without it and none got past that picture (13 of them, on 7 consoles, had the switch off); 268 of the 439 with it got into play. SPU XFloat
+# Accuracy stays recommended only: one session ran with this setting and without that one, for three minutes.
 Video:
+  Write Color Buffers: true  # required
   Read Color Buffers: false
   Handle RSX Memory Tiling: false
