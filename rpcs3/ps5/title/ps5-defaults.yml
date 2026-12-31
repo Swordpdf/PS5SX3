@@ -201,6 +201,16 @@ PS5:
   # BCUS99245, the downloads NPEA00457 and NPUA80908): A Crack in Time's engine; on the owner's PS5 Pro at 4K the box-smash save's
   # worst second 50.6/50.8 fps without it against 54.8/54.9 with it (BCES01908; the others untested).
   Multithreaded RSX Games: "BCUS98127 BCES00052 NPUA80965 NPEA00452 BCJS30014 BCUS98124 BCES00511 BCES00748 NPEA00453 NPUA80966 NPUA80145 BCES00301 BCAS20052 NPEA00088 NPEA00106 NPJA00033 BCES01908 BCES01949 BCUS99245 NPEA00457 NPUA80908"
+  # The RSX thread's fast paths that every game gets (AI-assisted, 2026-12-31; ps5/video/ps5_rsx_fast.h says what each word does): fifo (a
+  # command word is read from the copy the thread already has; nothing with RSX FIFO Fetch Accuracy Fast), dynstate (a value the driver already
+  # has is not set again) and views (a texture's last view is remembered). RPCS3's own work with fewer instructions: the same words, values and
+  # views. Measured on the test console on 2026-10-05, with the same picture: inFamous's rooftop 32.10 -> 30.68 ms a frame (+4.6% fps, noise
+  # 0.08 ms); GTA IV's frame as before. It was decided for every game that day, but in the test console's own ps5.yml, and a release has none:
+  # up to 1.0 only the games with steps of their own below had any. Other games are not measured; where another thread or the GPU is the limit
+  # nothing changes. The other words stay with the games they were measured in.
+  # A game whose steps below name RSX Fast Paths runs with that list instead. Your own key in ps5.yml replaces this one: "none" for RPCS3's
+  # own paths. Each boot says so in the PS5 log ("[RSX] RSX Fast Paths: ..."), and "[RSX] fast paths (...) so far" counts what they did.
+  RSX Fast Paths: "fifo dynstate views"
   # PS5SX3 TB19.6: when the renderer runs out of video memory (an allocation the driver refuses, VK_ERROR_OUT_OF_DEVICE_MEMORY or, on the
   # PS5, VK_ERROR_INITIALIZATION_FAILED), the title gives back what it can and tries again before it stops the game: unused textures and
   # render targets (RPCS3's own), the descriptor pools of pipelines idle for half a second, and frame generation's images: frame generation

@@ -3381,6 +3381,7 @@ namespace
 		touch_switch dump_touch{std::chrono::hours(24), std::chrono::milliseconds(u64{s_memdump_seconds} * 1000)};
 		auto freeze_report_at = std::chrono::steady_clock::now() + 10s;
 		u32 fast_clock_checks = 0; // m61
+		u32 fast_path_checks = 0;
 		usz next_timed_dump = 0; // m45
 		const std::string title_id = Emu.GetTitleID();
 
@@ -3723,6 +3724,13 @@ namespace
 						if (const std::string clock = ps5::fastclock::check(); !clock.empty() && (clock.find("anchor moved") != umax || fast_clock_checks++ % 6 == 0))
 						{
 							ps5::log::info("CLOCK", "%s", clock.c_str());
+						}
+
+						// PS5SX3 (AI-assisted, 2026-12-31): what the RSX thread's fast paths did so far, after a minute and then every ten: most games are
+						// closed without the line at the end (below), and only these counts say which of the words act in a game.
+						if (const u32 mask = ps5::rsxfast::g_mask.load(); mask && fast_path_checks++ % 60 == 5)
+						{
+							ps5::log::info("RSX", "fast paths (%s) so far: %s", ps5::rsxfast::text(mask).c_str(), ps5::rsxfast::stats_text().c_str());
 						}
 					}
 

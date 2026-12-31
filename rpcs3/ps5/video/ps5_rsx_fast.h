@@ -5,6 +5,9 @@
 // ps5.yml, PS5 section:
 //   RSX Fast Paths: "dynstate views"   the names below, separated by spaces or commas; "all" for every one; "" or "none": RPCS3's own paths
 //
+//   Without the key a game gets what the title ships (title/ps5-defaults.yml): the list of its own Title Steps, else, for every game,
+//   fifo dynstate views. (AI-assisted)
+//
 //   fifo      RSX FIFO Fetch Accuracy's atomic mode reads each command word through an out-of-line function that returns a pair; the words
 //             of a window it has already copied are read inline instead (the copy, the reservation checks and the refill are unchanged).
 //   dynstate  VKGSRender::update_draw_state sets the blend constants, the stencil masks and references and the line width again before
