@@ -68,6 +68,11 @@ namespace ps5::rsxmem
 		// rsx_busy = 1 - idle / wall over each row: the RSX thread's CPU (cpu_rsx) is a full core while it yields or spins on nothing.
 		std::atomic<std::uint64_t> rsx_idle_us{0};
 		std::atomic<std::uint64_t> rsx_idle_since_us{0};
+		// PS5SX3 (AI-assisted, 2026-12-31): the page locks of render targets the RSX thread carried out while it waited for the game, the waits that
+		// had any, and those in which the game then read such a page (rsx::thread::ps5_idle_page_locks).
+		std::atomic<std::uint64_t> idle_locks{0};
+		std::atomic<std::uint64_t> idle_lock_waits{0};
+		std::atomic<std::uint64_t> idle_lock_reads{0};
 		std::atomic<std::uint64_t> vk_bytes{0};         // all of RPCS3's Vulkan memory (vk::vmm, every memory type), at the last flip asked
 		std::atomic<std::uint64_t> tex_bytes{0};        // ... of it the texture cache's pool
 		std::atomic<std::uint64_t> rtt_bytes{0};        // ... and the surface store's (render targets, depth buffers)

@@ -175,6 +175,22 @@ namespace rsx
 		mm_flush_mprotect_queue_internal(g_deferred_mprotect_queue.size());
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	u32 mm_flush_waiting()
+	{
+		std::lock_guard lock(g_mprotect_queue_lock);
+
+		const u32 count = g_deferred_mprotect_queue.size();
+
+		if (count)
+		{
+			mm_flush_mprotect_queue_internal(count);
+		}
+
+		return count;
+	}
+#endif
+
 	void mm_flush(u32 vm_address)
 	{
 		std::lock_guard lock(g_mprotect_queue_lock);

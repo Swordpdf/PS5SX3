@@ -50,4 +50,7 @@ namespace rsx
 	void mm_flush(const rsx::simple_array<utils::address_range64>& ranges);
 	void mm_flush_partial(u64 tag);
 	void mm_flush();
+#ifdef RPCS3_PLATFORM_PS5
+	u32 mm_flush_waiting(); // PS5SX3: mm_flush() that returns how many protections were waiting (RSXThread.cpp, ps5_idle_page_locks)
+#endif
 }

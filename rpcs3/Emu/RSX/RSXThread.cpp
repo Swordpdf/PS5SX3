@@ -3167,6 +3167,36 @@ namespace rsx
 			c.rsx_idle_since_us.store(performance_counters.FIFO_idle_timestamp, std::memory_order_relaxed);
 		}
 	}
+
+	// PS5SX3 (AI-assisted, 2026-12-31): Blur and James Bond 007: Blood Stone stood still for good, at their third picture or in play. With Write
+	// Color/Depth Buffers the pages of a bound target are closed, so that a read of the game faults and gets what was drawn there; but that lock
+	// is only queued (Host/MM.cpp) until the next submit, label or flip. These games mark the end of their drawing in a 1x1 target and poll it,
+	// with nothing behind it in the FIFO. When the RSX was late (new shaders), the game's first look came before the new mark was drawn: the
+	// page, still closed since an earlier mark, gave it the old one and was opened; the new mark's lock stayed in the queue, and the game read
+	// the old mark for ever. Opening the home menu ended it, because the menu's picture makes a submit. So once the RSX has waited for the game
+	// a moment, the queued locks are carried out: what the game waits for may be behind them. Upstream RPCS3 has the same hole (2026-12).
+	void thread::ps5_idle_page_locks(u64 wait_began, u64 waited_us)
+	{
+		// Without these two options no page of a bound target is closed, and no report shows this stop. A short gap between two parts of a frame
+		// is left alone: one mprotect for several locks costs less than one each.
+		if (waited_us < 200 || !(g_cfg.video.write_color_buffers || g_cfg.video.write_depth_buffer))
+		{
+			return;
+		}
+
+		// Multithreaded RSX: not while the offloader still copies from guest memory. Asked again at the next look.
+		if (g_cfg.video.multithreaded_rsx && !g_fxo->get<rsx::dma_manager>().idle())
+		{
+			return;
+		}
+
+		if (const u32 count = rsx::mm_flush_waiting())
+		{
+			ps5::rsxmem::g_counters.idle_locks.fetch_add(count, std::memory_order_relaxed);
+			ps5::rsxmem::g_counters.idle_lock_waits.fetch_add(1, std::memory_order_relaxed);
+			ps5_idle_locks_wait = wait_began;
+		}
+	}
 #endif
 
 	// RPCS3-PS5 (PS5SX3 TB13): the RSX has had nothing to do for idle_us while the game runs. Once per idle stretch: the FIFO's

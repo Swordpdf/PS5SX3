@@ -958,6 +958,7 @@ namespace rsx
 						ps5_report_long_empty_fifo(idle_us);
 					}
 
+					ps5_idle_page_locks(performance_counters.FIFO_idle_timestamp, idle_us); // PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp
 					ps5_rsx_idle(idle_us);
 #else
 					std::this_thread::yield();
@@ -997,6 +998,13 @@ namespace rsx
 						ps5_publish_idle(true); // PS5SX3 TB19: rsx_busy (a jump-to-self stretch begins)
 #endif
 					}
+#ifdef RPCS3_PLATFORM_PS5
+					else
+					{
+						// PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp
+						ps5_idle_page_locks(performance_counters.FIFO_idle_timestamp, get_system_time() - performance_counters.FIFO_idle_timestamp);
+					}
+#endif
 
 					performance_counters.state = FIFO::state::spinning;
 				}

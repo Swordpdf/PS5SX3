@@ -209,6 +209,9 @@ namespace rsx
 				}
 
 				RSX(ctx)->on_semaphore_acquire_wait();
+#ifdef RPCS3_PLATFORM_PS5
+				RSX(ctx)->ps5_idle_page_locks(wait_began, get_system_time() - wait_began); // PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp
+#endif
 
 				// Wait until the value changes or until 100us pass.
 #ifdef RPCS3_PLATFORM_PS5

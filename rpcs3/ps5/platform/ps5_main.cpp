@@ -3921,6 +3921,14 @@ namespace
 			ps5::log::info("RSX", "vertex copies so far: %s", ps5::rsxfast::vertex_text().c_str());
 		}
 
+		// PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp, ps5_idle_page_locks. The last number is the times a game would have read old memory, and
+		// stood still if it waited for what was drawn (Blur, James Bond 007: Blood Stone).
+		if (const auto& c = ps5::rsxmem::g_counters; target.game && c.idle_locks.load())
+		{
+			ps5::log::info("RSX", "page locks carried out while the RSX waited for the game, so far: %llu in %llu waits; the game then read such a page in %llu of them",
+				static_cast<unsigned long long>(c.idle_locks.load()), static_cast<unsigned long long>(c.idle_lock_waits.load()), static_cast<unsigned long long>(c.idle_lock_reads.load()));
+		}
+
 		// ps5sx3-tod-rsx round 6: the texture cache's readbacks (ps5/video/ps5_rsx_fast.h).
 		if (const std::string readbacks = target.game ? ps5::rsxfast::readback_text() : std::string(); !readbacks.empty())
 		{

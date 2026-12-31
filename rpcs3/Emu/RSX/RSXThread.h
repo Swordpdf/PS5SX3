@@ -248,6 +248,11 @@ namespace rsx
 		u64 ps5_idle_carry = 0;
 		void ps5_publish_idle(bool idle_now);
 
+		// PS5SX3 (AI-assisted, 2026-12-31): the RSX has waited for the game for waited_us (since wait_began): the page locks that are only queued
+		// so far are carried out (RSXThread.cpp). ps5_idle_locks_wait: the wait_began of the last wait that had any.
+		u64 ps5_idle_locks_wait = 0;
+		void ps5_idle_page_locks(u64 wait_began, u64 waited_us);
+
 		// 2026-11-20 RSX Fast Paths "aaflat": the current framebuffer layout is a 4x square AA target bound as its 2x2 sample grid
 		// (get_framebuffer_layout); the viewport, scissor, window position, point size and line width follow it.
 		bool ps5_aaflat_active = false;

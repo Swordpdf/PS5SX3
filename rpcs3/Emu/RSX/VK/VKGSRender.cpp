@@ -14,6 +14,7 @@ void ps5_layout_reset();      // VKDraw.cpp (m67)
 #include "ps5/video/ps5_vkq.h"
 #include "ps5/video/ps5_latency.h"
 #include "ps5/video/ps5_rsx_fast.h"
+#include "ps5/video/ps5_rsx_memory.h"
 #include "ps5/platform/ps5_title_quirks.h" // TB23: base_instance_draw
 #include "ps5/logging/ps5_log.h"
 #include "Emu/System.h"
@@ -1882,6 +1883,15 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 	}
 	else if (m_flush_requests.pending())
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): the game read a page whose lock was carried out in this same wait (RSXThread.cpp, ps5_idle_page_locks)
+		if (ps5_idle_locks_wait == performance_counters.FIFO_idle_timestamp && ps5_idle_locks_wait && state != rsx::FIFO::state::running)
+		{
+			ps5::rsxmem::g_counters.idle_lock_reads.fetch_add(1, std::memory_order_relaxed);
+			ps5_idle_locks_wait = 0;
+		}
+#endif
+
 		if (m_flush_queue_mutex.try_lock())
 		{
 			// TODO: Determine if a hard sync is necessary
