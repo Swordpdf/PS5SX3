@@ -74,6 +74,11 @@
  *     the setting, unless the person chose to play the disc from the drive this time; a copy that stopped is taken up only when the disc
  *     is to be copied. "again" copies it anew into its hidden .partial, and the finished copy is replaced only once the new one is done.
  *     disc-state.txt says mode=play|copy, copied=1 and choice_at=.
+ *   - Version 32: an encrypted disc's key is found under any name, not only <Title> (<ID>).dkey, .key and <ID>.dkey: every .dkey and .key file
+ *     (.dkey.txt and .key.txt too) of the games folder, of the title's game folders (config/disc-game-folders.txt), of RPCS3's folder for keys
+ *     (<root>/data/redump) and at the top of the drives (/mnt/usb0-7, /mnt/ext0-9), and in the folders there that are named after keys, is
+ *     tried on the first 16 bytes of the disc's EBOOT.BIN. A key that is not the disc's, or not a key, no longer ends it: the disc goes on by
+ *     itself once one fits. The drive is asked nothing while it waits, as before. disc-state.txt says key_any=1.
  *
  * Copyright (C) 2026 swordpdf
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -155,6 +160,14 @@ typedef struct disc_service {
     int prof_seen[PLAT_MAX_DRIVES];
     char both_said[80];       /* "discs in two drives" said for these two (the log) */
     drive_speed speed;        /* version 17: the PS5's own drive's speed level and reads for the disc in it (drive_speed.h) */
+    /* Version 32: the disc's key under any name (disc_service.c any_key) */
+    uint8_t exe_head[16];     /* the first 16 bytes of the disc's EBOOT.BIN, encrypted: a key is tried on them */
+    int exe_head_read;        /* ... they are (0: a key is only looked for under the disc's own names) */
+    char key_found[1200];     /* the key file that fits ("": none found so) */
+    uint64_t keys_sum;        /* the key files tried on this disc, none of which fits: their names, sizes and times */
+    uint64_t keys_since_ms, keys_at_ms; /* since when the disc waits, and when the folders are looked through again */
+    uint64_t named_mark;      /* the files under the disc's own names when it was looked at last ... */
+    uint64_t named_seen;      /* ... and at the last look for them (a file still being written changes from one look to the next) */
     /* PS5SX3 TB19 (version 26): an external drive whose GET CONFIGURATION names no profile (disc_service.c ext_media) */
     char media_said[320];     /* what its last look at the media found, as logged (logged again when it changes) */
     char started_pass[32];    /* the drive sent START UNIT for "initializing command required" (once until its disc goes) */

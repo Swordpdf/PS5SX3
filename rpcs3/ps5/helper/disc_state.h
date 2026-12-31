@@ -31,6 +31,8 @@
  *   needed=...  free=...             (no_space: bytes; version 13, choose: what a copy would need and the free bytes where it would go)
  *   total=...                        (version 13, choose: the size of the disc's files, what a copy reads)
  *   ask=1                            (version 13, needs_key: the person is asked how to play the disc once its key is there)
+ *   key_any=1                        (version 32, needs_key and a key error: a key file under any name is taken, in the games folder, the
+ *                                     title's game folders or at the top of a drive, and the disc goes on by itself when one fits)
  *   key_used=BCES00569.dkey          (version 13, choose: the key file found and checked for an encrypted disc; left out for a plain one)
  *   detail=...                       (for the log: errno, the file)
  *   drive=usb  drive_name=PIONEER BD-RW BDR-XD07 1.00   (version 16: the disc is in an external (USB) drive, and its name; left out
@@ -85,6 +87,7 @@ typedef struct disc_status {
     int play;         /* version 12: ready to be played from the drive (launch=@disc, source=disc) */
     char slow[16];    /* copying (TB15.1): why the copy goes through the mount (slow=), "" when it does not */
     int asking;       /* version 13 (TB15.2): needs_key, and then the person is asked (ask=1) */
+    int key_any;      /* version 32: a key under any name is looked for (key_any=1) */
     char drive[8];    /* version 16: "usb" when the disc is in an external drive ("": the PS5's own) */
     char drive_name[48]; /* ... and its name (INQUIRY) */
     /* TB18.1 */

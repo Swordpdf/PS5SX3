@@ -91,6 +91,7 @@ int disc_state_write(const char *path, const disc_status *st, int64_t now) {
                     (unsigned long long)st->free_bytes);
         if (st->state == DS_CHOOSE && st->key_used[0]) put(f, "key_used", st->key_used); /* version 13: the key found (encrypted) */
         if (st->state == DS_NEEDS_KEY && st->asking) fputs("ask=1\n", f);
+        if (st->key_any && (st->state == DS_NEEDS_KEY || (st->state == DS_ERROR && !strncmp(st->error, "key_", 4)))) fputs("key_any=1\n", f); /* version 32 */
         if (st->state == DS_ERROR) {
             put(f, "error", st->error);
             if (st->needed) fprintf(f, "needed=%llu\nfree=%llu\n", (unsigned long long)st->needed, (unsigned long long)st->free_bytes);

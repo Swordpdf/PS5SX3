@@ -10781,7 +10781,7 @@ namespace shelf
 				"The disc is being copied to the console: it can be played when the copy is done.");
 			break;
 		case disc_view::state::needs_key:
-			text = localize("This disc needs its disc key") + formats(language()).colon + m_disc.key_name;
+			text = localize("This disc needs its disc key") + formats(language()).colon + (m_disc.key_any ? m_disc.folder : m_disc.key_name);
 			break;
 		default:
 			text = disc_error_text();
@@ -11149,6 +11149,16 @@ namespace shelf
 			break;
 		}
 		case disc_view::state::needs_key:
+			if (m_disc.key_any)
+			{
+				// (AI-assisted, helper 32) what a disc key is, and where to put it: any name does. Under it the disc's title and ID, which the key's
+				// game and region have to be.
+				para("A PS3 disc is encrypted and needs its disc key: a small .dkey file, which Redump lists for each game and region. Put it in the games folder or at the top of a USB drive, under any name. It is found by itself; the disc can stay in.");
+				whole(m_disc.folder);
+				whole(localize("Folder") + colon + m_disc.games_dir);
+				break;
+			}
+
 			para(m_disc.asking ? "Put its disc key in the games folder under one of these names. Then choose to play it from the disc or copy it; the disc can stay in." :
 				m_disc.play_chosen ? "Put its disc key in the games folder under one of these names. The game can be played from the disc when the file is there; the disc can stay in." :
 				"Put its disc key in the games folder under one of these names. The copy starts by itself when the file is there; the disc can stay in.");
@@ -11164,7 +11174,8 @@ namespace shelf
 			}
 			else if (e == disc_error::key_wrong)
 			{
-				para("Check that the disc key file is this disc's (the same game and region), then put the disc in again.");
+				para(m_disc.key_any ? "Check that the disc key file is this disc's (the same game and region). Once the right one is there, the disc goes on by itself." :
+					"Check that the disc key file is this disc's (the same game and region), then put the disc in again.");
 				whole(m_disc.key_name);
 			}
 			else if (e == disc_error::key_unreadable)

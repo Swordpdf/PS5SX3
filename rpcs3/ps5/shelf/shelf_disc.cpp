@@ -128,6 +128,7 @@ namespace shelf
 			else if (key == "updated") v.updated = to_i64(value);
 			else if (key == "source") v.from_disc = value == "disc"; // PS5SX3 TB15
 			else if (key == "ask") v.asking = value == "1";          // PS5SX3 TB15.2
+			else if (key == "key_any") v.key_any = value == "1";     // (helper 32)
 			else if (key == "key_used") v.key_used = value;          // PS5SX3 TB15.2
 			else if (key == "drive") v.drive = value;                // PS5SX3 TB16.5 (helper 16)
 			else if (key == "drive_name") v.drive_name = value;

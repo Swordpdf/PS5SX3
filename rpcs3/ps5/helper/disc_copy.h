@@ -154,12 +154,16 @@ int read_small_file(const char *path, uint8_t *buf, size_t max, size_t *got);
 int sfo_get(const uint8_t *b, size_t n, const char *key, char *out, size_t max);
 /* A game's name for a folder: ": " -> " - ", no / \ : * ? " < > | or control characters, no dots or spaces at the start or the end. */
 void clean_name(const char *in, char *out, size_t max);
-/* A disc key file: 32 hexadecimal characters (spaces and line breaks around them allowed), or the key's 16 bytes. 1 when it is one. */
+/* A disc key file: 32 hexadecimal digits (disc_copy.c has what may be around and between them), or the key's 16 bytes. 1 when it is one. */
 int read_disc_key(const char *path, uint8_t key[16]);
+/* Version 32: what a file that is not one holds, for the log. */
+void disc_key_look(const char *path, char *out, size_t max);
 /* The first bytes of a game's executable on the disc's mount: 1 when they are neither a SELF nor an ELF (the disc is encrypted), 0 when
  * they are, -1 when it cannot be read. */
 int disc_executable_encrypted(const char *disc_root);
 /* The same for a copy (a folder of the games folder): 1 encrypted, 0 readable, -1 not there. */
 int copy_executable_encrypted(const char *folder);
+/* Version 32: the first 16 bytes of the game's executable on the disc's mount, which a key is tried on. 1 when they were read. */
+int disc_executable_head(const char *disc_root, uint8_t head[16]);
 
 #endif

@@ -63,6 +63,9 @@ namespace shelf
 		// PS5SX3 TB15.2 (helper 13)
 		std::string key_used;     // choose: the key file the helper found and checked (key_used=; empty for a plain disc)
 		bool asking = false;      // the helper's ask=1 (needs_key): once the key is there, the person is asked (not copied by itself)
+		// (AI-assisted, helper 32) the helper's key_any=1 (needs_key, key_wrong, key_unreadable): a key file under any name is taken, at the top of a
+		// USB drive too, and the disc goes on by itself once one opens it
+		bool key_any = false;
 		// PS5SX3 TB16.5 (helper 16)
 		std::string drive;        // "usb": the disc is in an external (USB) drive (drive=; empty: the PS5's own, or an older helper)
 		std::string drive_name;   // ... its name (drive_name=: vendor, model, revision)
