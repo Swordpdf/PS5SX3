@@ -85,6 +85,7 @@
 #include <set>
 #include <cstdio>
 #include <cstdlib>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <thread>
 
@@ -3696,6 +3697,40 @@ namespace ps5::launcher
 			}
 		}
 
+		// The launcher ends, and the title with it. After 1.0: what still works in the background is told at once (all of it looks at
+		// exit_requested()). It was told one after the other, as the program's parts go, and each was waited for: a look for updates held the title for
+		// seconds with no picture, and a scan that waited behind it even began to install a package. All 12 of 1.0's reports with such a wait end in
+		// it: the person closed the title. What does not hear it (RPCN's sign-in at a server that does not answer, the walk over the game data) is left
+		// behind after a moment; a deletion, a move of the game data and a change of an installed game's files (game_files_change) are still waited for.
+		// (AI-assisted)
+		void leave(const program& app)
+		{
+			ps5::platform::request_exit();
+
+			if (any_game_running() || app.uninstall.deleting() || app.caches.clearing() || app.gd.busy())
+			{
+				return;
+			}
+
+			pthread_t thread{};
+
+			if (::pthread_create(&thread, nullptr, [](void*) -> void*
+			{
+				std::this_thread::sleep_for(5s);
+
+				while (game_files_change::any())
+				{
+					std::this_thread::sleep_for(100ms);
+				}
+
+				ps5::log::warning("LAUNCHER", "the title leaves without what still works in the background (the \"is too sleepy\" lines name it)");
+				ps5::platform::exit_title(0);
+			}, nullptr) == 0)
+			{
+				::pthread_detach(thread);
+			}
+		}
+
 		session_result run_session(display& disp, program& app)
 		{
 			session_result result;
@@ -5662,6 +5697,7 @@ namespace ps5::launcher
 
 		save_state(app, true);
 		ps5::log::stage("launcher: done");
+		leave(app);
 		return true;
 	}
 }

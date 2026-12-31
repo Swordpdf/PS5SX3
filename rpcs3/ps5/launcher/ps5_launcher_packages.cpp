@@ -25,6 +25,7 @@
 #include "ps5/platform/ps5_pkg_disc_data.h"
 #include "ps5/platform/ps5_pkg_split.h"
 #include "ps5/platform/ps5_pkg_version.h"
+#include "ps5/platform/ps5_platform.h"
 #include "ps5/platform/ps5_updates.h"
 #include "ps5/shelf/shelf_library.h"
 #include "ps5/shelf/shelf_uninstall.h"
@@ -1361,9 +1362,15 @@ namespace ps5::launcher
 			}
 		}
 
-		// The licences first: a PSN game installs without its licence, but it starts only with it.
+		// The licences first: a PSN game installs without its licence, but it starts only with it. (So a game's start waits for all of them; the
+		// title's end does not: a collection of thousands takes half a minute.)
 		for (const found_file& f : licence_files)
 		{
+			if (ps5::platform::exit_requested())
+			{
+				break;
+			}
+
 			bool copied = false;
 			std::string error;
 
@@ -1591,6 +1598,7 @@ namespace ps5::launcher
 			};
 
 			// PS5SX3 TB15.3: an update's file list recorded first, for Game version (ps5_launcher_versions.h)
+			const game_files_change change(t.info.kind == "Update" || (t.info.title_id.size() == 9 && fs::is_file(rpcs3::utils::get_hdd0_game_dir() + t.info.title_id + "/PARAM.SFO")));
 			const version_note note = t.info.kind == "Update" ? versions_before_update(t.info.title_id, t.file.path, {}) : version_note{};
 			const ps5::pkg::result r = ps5::pkg::install(t.file.path, opt);
 			versions_after_update(note, r.ok && !r.skipped);

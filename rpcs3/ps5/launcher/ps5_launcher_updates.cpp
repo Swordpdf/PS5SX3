@@ -502,6 +502,7 @@ namespace ps5::launcher
 				};
 
 				// PS5SX3 TB15.3: its file list recorded first (and the game's own files it writes over kept), for Game version
+				const game_files_change change;
 				const version_note note = versions_before_update(id, path, versions_of(list));
 				const ps5::pkg::result r = ps5::pkg::install(path, opt);
 				versions_after_update(note, r.ok);

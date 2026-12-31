@@ -822,6 +822,7 @@ namespace ps5::launcher
 			return res;
 		}
 
+		const game_files_change change; // (its downloads end within a moment of a stop)
 		const shelf::version_plan plan = shelf::plan_version(facts, row);
 		const auto start = std::chrono::steady_clock::now();
 		std::string install_list;

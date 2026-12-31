@@ -200,6 +200,23 @@ namespace ps5::launcher
 	// written), and `slowed` follows the install's (ps5::pkg::options::writes).
 	void show_writes(package_progress& progress, const ps5::pkg::write_state& writes);
 
+	// While one is held, files of an installed game are written over or moved (an update, a package for a game that is there, Game version): the title
+	// does not end in between, or the game would be left half changed (leave() in ps5_launcher.cpp). A new game's folder needs none: a cut install
+	// is told by its record, and the next one takes the folder over. (AI-assisted)
+	class game_files_change
+	{
+	public:
+		explicit game_files_change(bool held = true) : m_held(held) { s_count += m_held; }
+		~game_files_change() { s_count -= m_held; }
+		game_files_change(const game_files_change&) = delete;
+		game_files_change& operator=(const game_files_change&) = delete;
+		static bool any() { return s_count.load() != 0; }
+
+	private:
+		static inline std::atomic<int> s_count{0};
+		const bool m_held;
+	};
+
 	struct package_pass
 	{
 		size_t found = 0;      // packages found, installed before or not
