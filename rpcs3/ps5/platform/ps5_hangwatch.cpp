@@ -121,6 +121,8 @@ namespace
 			ps5::log::flush();
 		}
 	}
+	std::function<u64()> g_compile_progress; // set_compile_progress
+	std::function<int()> g_held_up; // set_held_up
 	std::function<u64()> g_frames;
 	std::function<bool()> g_running;
 	std::function<void(u64, unsigned)> g_stall_hook; // PS5SX3 TB19.2 (set_stall_hook)
@@ -276,6 +278,19 @@ namespace
 		unsigned since_first = 0;
 		bool tested = false;
 
+		// RPCS3-PS5 (AI-assisted): a game that loads a library or another of its programs for the first time stands still while RPCS3 compiles it:
+		// 54 of 1.0's freeze reports (46 consoles; FIFA World Cup 14, Portal 2 9) hold no other stop. The stop ends with the compiler, so its
+		// seconds do not count, unless the compiler finishes nothing for three minutes (one module of Burnout Crash takes 115 to 128 s).
+		// The compiler is not always what the game waits for: in 45 of 47 such stops threads of the game were ready to run, and the thread
+		// that loaded the library kept their turn (sys_prx.cpp, sys_overlay.cpp). So the line says how many threads get none.
+		constexpr unsigned c_compiler_stuck_s = 180;
+		unsigned quiet = 0;          // the seconds of `still` that count
+		u64 compiled = 0;            // g_compile_progress' last answer
+		unsigned compiled_still = 0; // for how many seconds it has been the same
+		unsigned compiled_first = 0; // for how many seconds something has been compiled for a game without a picture yet
+		bool compiler_said = false;  // this stop has its line that the game waits for the compiler
+		unsigned long long compiler_since = 0; // the wait of the last such line began then (uptime, ms); 0 once its end is in the log
+
 		bool lock_reported = false;
 
 		for (;;)
@@ -300,6 +315,28 @@ namespace
 
 			const bool running = g_running && g_running();
 			const u64 frames = g_frames ? g_frames() : 0;
+
+			const u64 progress = g_compile_progress ? g_compile_progress() : 0;
+			compiled_still = progress && progress == compiled ? compiled_still + 1 : 0;
+			compiled = progress;
+			const bool compiling = progress && compiled_still < c_compiler_stuck_s;
+
+			// A game that is compiled before its first picture does not run yet (702 of 1.0's reports, 551 consoles, end after 30 s or more of it)
+			compiled_first = compiling && !frames ? compiled_first + 1 : 0;
+
+			if (compiled_first == g_seconds)
+			{
+				compiler_since = ps5::log::uptime_ms() - compiled_first * 1000ull;
+				hlog("the game waits for RPCS3's compiler (no picture yet): no freeze, so no snapshot");
+			}
+
+			// The end is written only when the game starts or goes on. A wait without one ended with the game, and the report says so (lg_report.c).
+			if (compiler_since && running && (frames ? frames > last : !progress))
+			{
+				const unsigned long long waited = (ps5::log::uptime_ms() - compiler_since) / 1000;
+				compiler_since = 0;
+				hlog("RPCS3's compiler is waited for no more: the game %s after %llu s", frames ? "goes on" : "starts", waited);
+			}
 
 			if (g_test_seconds && !tested && running && frames)
 			{
@@ -342,7 +379,31 @@ namespace
 				continue;
 			}
 
-			if (++still >= g_seconds && !reported)
+			if (++still == 1)
+			{
+				quiet = 0;
+				compiler_said = false;
+			}
+
+			quiet = compiling ? 0 : quiet + 1;
+
+			if (compiling && still >= g_seconds && !reported && !compiler_said)
+			{
+				compiler_said = true;
+				compiler_since = ps5::log::uptime_ms() - still * 1000ull;
+				const int held_up = g_held_up ? g_held_up() : -1;
+				char turns[80] = "";
+
+				if (held_up >= 0)
+				{
+					std::snprintf(turns, sizeof(turns), "; %d of its threads are ready but get no turn", held_up);
+				}
+
+				hlog("the game waits for RPCS3's compiler (no new frame for %u s, %llu so far%s): no freeze, so no snapshot", still,
+					static_cast<unsigned long long>(frames), turns);
+			}
+
+			if (quiet >= g_seconds && !reported)
 			{
 				reported = true;
 				char why[128];
@@ -362,6 +423,16 @@ namespace
 
 namespace ps5::hangwatch
 {
+	void set_compile_progress(std::function<std::uint64_t()> progress)
+	{
+		g_compile_progress = std::move(progress);
+	}
+
+	void set_held_up(std::function<int()> count)
+	{
+		g_held_up = std::move(count);
+	}
+
 	void set_stall_hook(std::function<void(std::uint64_t frames, unsigned still)> hook)
 	{
 		g_stall_hook = std::move(hook);

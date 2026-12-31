@@ -656,6 +656,30 @@ static void value_after(const lg_buf* b, const char* key, const char* stops, cha
 	out[n] = 0;
 }
 
+// RPCS3-PS5 (AI-assisted): what the run still waited for when it ended: the rest of the last line with `begins`, or "" when a line with `ends`,
+// the game's start in place or another game's follows it.
+static void waited_at_end(const lg_buf* b, const char* begins, const char* ends, char* out, size_t size)
+{
+	const char* last = NULL;
+	out[0] = 0;
+
+	for (const char* p = b->p; p && (p = lg_find_line(p, (size_t)(b->p + b->len - p), begins)); p++)
+	{
+		last = p;
+	}
+
+	if (last)
+	{
+		const size_t at = (size_t)(last - b->p);
+		const lg_buf from = {.p = b->p + at, .len = b->len - at};
+
+		if (!contains(&from, ends) && !contains(&from, "[GAME] the game started again in place") && !contains(&from, " booted: "))
+		{
+			value_after(&from, begins, "", out, size);
+		}
+	}
+}
+
 // The console's exact firmware ("14.42"): the title's own line of this session, else the last one of the PS5SX3 Helper's log. "" when
 // neither has one. (The "system software" number is rounded: platform/ps5_console_fw.h.)
 static void exact_firmware(const lg_buf* b, char* out, size_t size)
@@ -1012,6 +1036,18 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 	if (boot.found)
 	{
 		classify_cause(b, end, info->cause, sizeof(info->cause));
+	}
+
+	if (boot.found && rank < 2)
+	{
+		// RPCS3-PS5 (AI-assisted): the player saw a picture that stood still, or none yet, and left (ps5_hangwatch.cpp: no freeze)
+		char waited[100];
+		waited_at_end(b, "[HANG] the game waits for RPCS3's compiler ", "[HANG] RPCS3's compiler is waited for no more", waited, sizeof(waited));
+
+		if (waited[0])
+		{
+			snprintf(info->cause, sizeof(info->cause), "compiler: closed while the game waited for RPCS3's compiler %.*s", (int)strcspn(waited, ":"), waited);
+		}
 	}
 
 	snprintf(info->end, sizeof(info->end), "%s%s", end, note && note[0] ? "+note" : "");

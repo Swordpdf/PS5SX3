@@ -2349,6 +2349,29 @@ ppu_thread* lv2_obj::get_running_ppu(u32 index)
 }
 
 #ifdef RPCS3_PLATFORM_PS5
+s32 lv2_obj::ps5_threads_without_turn()
+{
+	// Not waited for: the one who asks looks at a game that stands still, maybe because of this very mutex
+	if (!g_mutex.try_lock_shared())
+	{
+		return -1;
+	}
+
+	s32 count = 0;
+
+	for (auto target = atomic_storage<ppu_thread*>::load(g_ppu); target; target = atomic_storage<ppu_thread*>::load(target->next_ppu))
+	{
+		// A thread that was asked for its turn and has not answered yet (ack_suspend) still has it
+		if (target->state & cpu_flag::suspend && !target->ack_suspend)
+		{
+			count++;
+		}
+	}
+
+	g_mutex.unlock_shared();
+	return count;
+}
+
 u32 lv2_obj::ps5_run_queue(u32* ids, u32 max)
 {
 	// Under the scheduler's mutex (shared): a thread cannot leave the queue and be destroyed while it is read

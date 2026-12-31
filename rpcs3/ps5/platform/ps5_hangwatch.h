@@ -35,6 +35,15 @@ namespace ps5::hangwatch
 	// The snapshot now (also a stall's): the [HANG] lines, headed by `why`.
 	void snapshot(const char* why);
 
+	// RPCS3-PS5 (AI-assisted): how far RPCS3 is with compiling code for the game: 0 when it compiles nothing, else a number that grows with
+	// every file and module it finishes. While it grows, a game without new frames gets no snapshot, only a line, and another one when the game
+	// goes on. Called from the watch's thread once a second. Set it before start(); may be empty.
+	void set_compile_progress(std::function<std::uint64_t()> progress);
+
+	// RPCS3-PS5 (AI-assisted): how many of the game's threads are ready to run but get no turn, for that line (negative: not known now). It must
+	// not wait for a lock. Set it before start(); may be empty.
+	void set_held_up(std::function<int()> count);
+
 	// PS5SX3 TB19.2: called from the watch's thread once a second while a running game flips no frame (`frames` flipped so far, `still`
 	// seconds without a new one), after that second's snapshot if there was one. Set it before start(); may be empty.
 	void set_stall_hook(std::function<void(std::uint64_t frames, unsigned still)> hook);

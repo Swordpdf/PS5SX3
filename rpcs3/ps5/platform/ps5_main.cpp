@@ -129,6 +129,7 @@ u64 ps5_set_fast_system_time(bool on);
 #include "Emu/system_progress.hpp"
 #include "Emu/system_utils.hpp"
 #include "Emu/Memory/vm.h"
+#include "Emu/Cell/lv2/sys_sync.h" // lv2_obj::ps5_threads_without_turn (AI-assisted)
 #include "Emu/RSX/RSXThread.h"
 #include "Emu/VFS.h"
 #include "Utilities/File.h"
@@ -2049,6 +2050,14 @@ namespace
 		}
 
 		return out;
+	}
+
+	// RPCS3-PS5 (AI-assisted): how many files and modules RPCS3 has compiled of those it compiles now, plus 1; 0 when it compiles nothing.
+	u64 compile_progress()
+	{
+		const u32 files_done = g_progr_fdone.load();
+		const u32 modules_done = g_progr_pdone.load();
+		return files_done < g_progr_ftotal.load() || modules_done < g_progr_ptotal.load() ? u64{1} + files_done + modules_done : 0;
 	}
 
 	// A game on the Null renderer draws nothing, so how it goes is told in notifications: that it booted, when it
@@ -4677,6 +4686,8 @@ int main(int argc, char** argv)
 	ps5::framedump::configure(frontend.frame_dump);
 	ps5::frameprof::configure(frontend.frame_profile);
 	ps5::sessionlog::configure(frontend.session_log); // m79 (also closes the last start's session if it had no end)
+	ps5::hangwatch::set_compile_progress(compile_progress); // a game that waits for RPCS3's compiler is not frozen (AI-assisted)
+	ps5::hangwatch::set_held_up(lv2_obj::ps5_threads_without_turn);
 
 	// PS5SX3 TB19.2: for a game ps5_title_quirks.h lists (Blur) whose frames stop: at 6 s and 30 s the home menu's system commands without
 	// the menu (a tester's in-play freeze ended whenever he opened the menu), and when the stop is right after its start, a restart once at

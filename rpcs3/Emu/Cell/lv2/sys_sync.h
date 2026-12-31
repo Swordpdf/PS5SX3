@@ -460,6 +460,10 @@ public:
 	static ppu_thread* get_running_ppu(u32 index);
 
 #ifdef RPCS3_PLATFORM_PS5
+	// The hang watch (rpcs3/ps5/platform/ps5_hangwatch.h, AI-assisted): how many PPU threads are ready to run but have no turn; -1 when the
+	// scheduler is busy just now.
+	static s32 ps5_threads_without_turn();
+
 	// The PS5 profiler (rpcs3/ps5/platform/ps5_sampler.cpp): the ids of the PPU threads in the scheduler's queue, in
 	// queue order (the first g_cfg.core.ppu_threads of them may run), up to max. Returns how many were stored.
 	static u32 ps5_run_queue(u32* ids, u32 max);
