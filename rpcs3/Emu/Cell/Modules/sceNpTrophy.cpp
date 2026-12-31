@@ -16,6 +16,7 @@
 #include "sceNpTrophy.h"
 #include "cellSysutil.h"
 #include "Emu/NP/np_handler.h"
+#include "Emu/NP/np_helpers.h"
 
 #include "Utilities/StrUtil.h"
 
@@ -47,7 +48,7 @@ struct trophy_context_t
 	SAVESTATE_INIT_POS(42);
 
 	std::string trp_name;
-	SceNpCommunicationId comm_id{};   // set at CreateContext, not serialized
+	SceNpCommunicationId comm_id{};   // set at CreateContext, not serialized (made from trp_name again)
 	std::unique_ptr<TROPUSRLoader> tropusr;
 	bool read_only = false;
 
@@ -56,6 +57,12 @@ struct trophy_context_t
 	trophy_context_t(utils::serial& ar)
 		: trp_name(ar.pop<std::string>())
 	{
+		// Without it, the first trophy after loading the state ended the game for a player who is signed in to RPCN
+		if (const auto id = np::string_to_communication_id(trp_name))
+		{
+			comm_id = *id;
+		}
+
 		std::string trophy_path = vfs::get(Emu.GetDir() + "TROPDIR/" + trp_name + "/TROPHY.TRP");
 		fs::file trp_stream(trophy_path);
 

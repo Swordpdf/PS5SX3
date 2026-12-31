@@ -1849,6 +1849,13 @@ namespace np
 		if (!is_psn_active || g_cfg.net.psn_status != np_psn_status::psn_rpcn)
 			return;
 
+		// The trophy itself is already unlocked and saved: a set RPCN cannot know must not end the game
+		if (!np::validate_communication_id(communication_id))
+		{
+			rpcn_log.error("Trophy %d is not sent to RPCN: the trophy set has no valid communication id", trophy_id);
+			return;
+		}
+
 		std::lock_guard lock(mutex_rpcn);
 		if (!rpcn || !rpcn->is_authentified())
 			return;
@@ -1860,7 +1867,7 @@ namespace np
 		const SceNpCommunicationId& communication_id,
 		const std::vector<std::pair<s32, s64>>& local_unlocked)
 	{
-		if (!is_psn_active || g_cfg.net.psn_status != np_psn_status::psn_rpcn)
+		if (!is_psn_active || g_cfg.net.psn_status != np_psn_status::psn_rpcn || !np::validate_communication_id(communication_id))
 			return {};
 
 		std::lock_guard lock(mutex_rpcn);
