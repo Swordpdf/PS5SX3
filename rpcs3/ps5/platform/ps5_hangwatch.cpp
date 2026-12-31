@@ -41,6 +41,7 @@ namespace
 	constexpr unsigned c_max = 512;       // threads looked at
 	constexpr unsigned c_ret = 8;         // return addresses kept per thread
 	constexpr unsigned c_scan_words = 192; // stack words above RSP searched for them (fewer when the stack's top is nearer)
+	constexpr unsigned c_first_frame_s = 60; // a game that has run so long without its first frame is looked at (watch_main)
 
 	struct record
 	{
@@ -275,6 +276,8 @@ namespace
 		u64 last = 0;
 		unsigned still = 0;
 		unsigned zero_still = 0; // PS5SX3 TB23: seconds of a run that has flipped no frame yet (for the stall hook)
+		unsigned zero_quiet = 0; // of these, the ones in which nothing was compiled
+		bool zero_reported = false;
 		bool reported = false;
 		unsigned since_first = 0;
 		bool tested = false;
@@ -354,7 +357,7 @@ namespace
 
 			if (!running || frames == 0 || frames != last)
 			{
-				if (reported && running && frames != last)
+				if ((reported || zero_reported) && running && frames != last)
 				{
 					hlog("frames again (%llu flipped) after the stall", static_cast<unsigned long long>(frames));
 				}
@@ -363,18 +366,34 @@ namespace
 				still = 0;
 				reported = false;
 
-				// PS5SX3 TB23: a run with no frame yet: its seconds go to the stall hook too (frames 0; ps5_title_quirks.h start_stall_restart
-				// restarts only a restarted start, after 90 s); no snapshot of its own here (a first start compiles that long)
 				if (running && frames == 0)
 				{
+					// RPCS3-PS5 (AI-assisted): a game that never shows its first picture was not looked at. In 1.0's reports 276 starts on 146
+					// consoles ran for a minute or more without one (81 games, 55 times Blur), and 202 of them were filed like games somebody
+					// had simply closed. A first start compiles for minutes: such seconds do not count. Of 31,999 starts that did show a
+					// picture, 99.9 % needed at most 57 s besides.
+					if (!compiling && ++zero_quiet == c_first_frame_s)
+					{
+						zero_reported = true;
+						char why[128];
+						std::snprintf(why, sizeof(why), "no frame flipped for %u s (the game runs; 0 frames so far)", zero_quiet);
+						ps5::hangwatch::snapshot(why);
+					}
+
+					// PS5SX3 TB23: a run with no frame yet: its seconds go to the stall hook too (frames 0; ps5_title_quirks.h start_stall_restart
+					// restarts only a restarted start, after 90 s)
+					zero_still++;
+
 					if (g_stall_hook)
 					{
-						g_stall_hook(0, ++zero_still);
+						g_stall_hook(0, zero_still);
 					}
 				}
 				else
 				{
 					zero_still = 0;
+					zero_quiet = 0;
+					zero_reported = false;
 				}
 
 				continue;
