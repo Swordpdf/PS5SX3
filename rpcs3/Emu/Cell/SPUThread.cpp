@@ -33,6 +33,9 @@
 #include "util/vm.hpp"
 
 #ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): the texts that a program's registers point to, for the crash dump (spu_thread::dump_regs)
+#include "ps5/platform/ps5_spu_text.h"
+
 // RPCS3-PS5 (m35): fast returns (ps5.yml "SPU Fast Returns") use the stack mirror in Safe mode too (rpcs3/ps5/platform/ps5_spu_prof.h).
 extern bool ps5_spu_fast_returns();
 
@@ -946,11 +949,28 @@ void spu_thread::dump_regs(std::string& ret, std::any& /*custom_data*/) const
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): the words of the check with which a program stopped itself, mostly in r4 to r6
+		if (const std::string text = ps5::sputext::at(ls, i3); !text.empty())
+		{
+			fmt::append(ret, " -> \"%s\"", text);
+		}
+		else
+#endif
 		if (i3 >= 0x80 && is_exec_code(i3, { ls, SPU_LS_SIZE }))
 		{
 			dis_asm.disasm(i3);
 			fmt::append(ret, " -> %s", dis_asm.last_opcode);
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		else if (i3 >= 0x80 && i3 <= SPU_LS_SIZE - 16 && i3 % 8 == 0)
+		{
+			// Data. God of War: Ascension's sound program takes an address from its table of buffers, and it is two sound samples: how much of
+			// the table is overwritten?
+			const auto data = _ptr<u32>(i3);
+			fmt::append(ret, " -> [%08x %08x %08x %08x]", data[0], data[1], data[2], data[3]);
+		}
+#endif
 
 		if (std::any_of(std::begin(array), std::end(array), [](f64 v){ return v != 0; }))
 		{
@@ -1030,6 +1050,48 @@ void spu_thread::dump_regs(std::string& ret, std::any& /*custom_data*/) const
 		fmt::append(ret, "[0x%02x] %08x %08x %08x %08x\n", i * sizeof(lsa_saved[0])
 			, lsa_saved[i + 0], lsa_saved[i + 1], lsa_saved[i + 2], lsa_saved[i + 3]);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): what main memory has now at the place of the last transfer. Need for Speed ProStreet's jobs stop at
+	// data that is 0xEE all over: if the right data is there by now, the job started before it was written; if it is 0xEE there too, the
+	// game had already given the memory back.
+	const u32 last_cmd = mfc_regs_saved.cmd & ~(MFC_BARRIER_MASK | MFC_FENCE_MASK);
+	const u32 last_lsa = mfc_regs_saved.lsa & 0x3fff0;
+	const u32 last_size = mfc_regs_saved.size & 0x7ff0;
+
+	if ((last_cmd == MFC_GET_CMD || last_cmd == MFC_PUT_CMD) && last_size && last_lsa + last_size <= SPU_LS_SIZE &&
+		vm::check_addr(mfc_regs_saved.eal, vm::page_readable, last_size))
+	{
+		const auto mem = vm::get_super_ptr<u32>(mfc_regs_saved.eal);
+		const bool is_same = std::memcmp(mem, ls + last_lsa, last_size) == 0;
+
+		fmt::append(ret, "\nMain memory now, at 0x%08x (the last transfer, 0x%x bytes): %s in the local storage\n"
+			, mfc_regs_saved.eal, last_size, is_same ? "the same as" : "not what is");
+
+		for (u32 i = 0; i < std::min<u32>(last_size, 32) / 4; i += 4)
+		{
+			fmt::append(ret, "[0x%02x] %08x %08x %08x %08x\n", i * 4, mem[i + 0], mem[i + 1], mem[i + 2], mem[i + 3]);
+		}
+	}
+
+	// The program jumped to a place without code, so the code around PC (cpu_thread::dump_all) says nothing. LR is where the last call returns
+	// to, and the wrong jump is mostly not far from there (Hitman: Absolution: to address 0, on two consoles with the same registers).
+	const u32 last_pc = saved_pc & 0x3fffc;
+	const u32 last_lr = gpr_saved[0]._u32[3];
+
+	if (last_lr % 4 == 0 && last_lr < SPU_LS_SIZE && last_lr != last_pc && !is_exec_code(last_pc, { ls, SPU_LS_SIZE }) &&
+		is_exec_code(last_lr, { ls, SPU_LS_SIZE }))
+	{
+		dis_asm.change_mode(cpu_disasm_mode::interpreter);
+		ret += "\nCode around LR:\n";
+
+		for (u32 i = last_lr - std::min<u32>(last_lr, 24 * 4), end = std::min<u32>(last_lr + 40 * 4, SPU_LS_SIZE); i < end; i += 4)
+		{
+			dis_asm.disasm(i);
+			fmt::append(ret, "%s\n", dis_asm.last_opcode);
+		}
+	}
+#endif
 }
 
 std::string spu_thread::dump_callstack() const
