@@ -21,8 +21,13 @@ extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release
 
 LOG_CHANNEL(sys_overlay);
 
-static error_code overlay_load_module(ppu_thread& /*for wait flag reminder*/, vm::ptr<u32> ovlmid, const std::string& vpath, u64 /*flags*/, vm::ptr<u32> entry, fs::file src = {}, s64 file_offset = 0)
+static error_code overlay_load_module([[maybe_unused]] ppu_thread& ppu /*for wait flag reminder*/, vm::ptr<u32> ovlmid, const std::string& vpath, u64 /*flags*/, vm::ptr<u32> entry, fs::file src = {}, s64 file_offset = 0)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): the other threads run on while the overlay is read, linked and compiled (as prx_load_module(), sys_prx.cpp)
+	lv2_obj::sleep(ppu);
+#endif
+
 	if (!src)
 	{
 		auto [fs_error, ppath, path, lv2_file, type] = lv2_file::open(vpath, 0, 0);
@@ -70,6 +75,10 @@ static error_code overlay_load_module(ppu_thread& /*for wait flag reminder*/, vm
 	ppu_initialize(*ovlm);
 
 	sys_overlay.success("Loaded overlay: \"%s\" (id=0x%x)", vpath, idm::last_id());
+
+#ifdef RPCS3_PLATFORM_PS5
+	ppu.check_state();
+#endif
 
 	*ovlmid = idm::last_id<lv2_overlay>();
 	*entry  = ovlm->entry;

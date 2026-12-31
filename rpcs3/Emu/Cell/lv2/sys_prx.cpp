@@ -268,6 +268,18 @@ static error_code prx_load_module(const std::string& vpath, u64 flags, vm::ptr<s
 		return hle_load();
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): from here on the file is read, decrypted, linked and, if it is new, compiled: 0.05 s to minutes. The thread gives
+	// its place to the others meanwhile, as in sys_fs_open(). It kept it before, and when a third thread was woken this one was asked to make room
+	// for it (ack_suspend) and could not answer before the end of the load: until then the scheduler woke no thread at all, and the interrupt
+	// thread and the flip thread missed the RSX's events. Test Drive Unlimited 2 stood still for good after that (two flips handled at once: the
+	// second signal went to a thread that had not come back to its wait yet). On a PS3 the others run on during a load.
+	if (ppu_thread* const ppu = cpu_thread::get_current<ppu_thread>())
+	{
+		lv2_obj::sleep(*ppu);
+	}
+#endif
+
 	if (!src)
 	{
 		auto [fs_error, ppath, path0, lv2_file, type] = lv2_file::open(vpath, 0, 0);
@@ -515,6 +527,10 @@ static error_code prx_load_module_list(ppu_thread& ppu, s32 count, vm::cpptr<cha
 	for (s32 i = 0; i < count; ++i)
 	{
 		const auto result = prx_load_module(path_list[i].get_ptr(), flags, pOpt);
+
+#ifdef RPCS3_PLATFORM_PS5
+		ppu.check_state(); // its turn back before it writes to the game's memory (prx_load_module() gave it away)
+#endif
 
 		if (result < 0)
 		{
