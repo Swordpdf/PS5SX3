@@ -1577,10 +1577,19 @@ std::pair<CellError, std::string> translate_to_str(vm::cptr<char> ptr, bool is_p
 		return {CELL_EFAULT, std::move(path)};
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): vm::read_string reads on to the end of the page, so a longer path passed the check for exactly this length. The PS3
+	// refuses it: a game that goes down into the same folder again and again ends there, and not at the end of its stack. The log gets both ends of the path.
+	if (path.size() >= max_length)
+	{
+		return {CELL_ENAMETOOLONG, path.substr(0, 160) + " ... " + path.substr(path.size() - 60)};
+	}
+#else
 	if (path.size() == max_length)
 	{
 		return {CELL_ENAMETOOLONG, {}};
 	}
+#endif
 
 	if (is_path && !path.starts_with("/"sv))
 	{
