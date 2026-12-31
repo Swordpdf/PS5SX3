@@ -3735,6 +3735,14 @@ void thread_ctrl::set_name(std::string name)
 
 	sig_log.fatal("Thread terminated due to fatal error: %s", reason);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: the error names the check that failed, not who asked for it (a fault has its own report, with its stack)
+	if (!reason.starts_with("Segfault "))
+	{
+		ps5::log::report_fatal_callers();
+	}
+#endif
+
 	logs::listener::sync_all();
 
 	if (IsDebuggerPresent())

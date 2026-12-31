@@ -808,6 +808,33 @@ namespace ps5::log
 		ps5::mem::log_report("at the thread fault", first);
 	}
 
+	void report_fatal_callers()
+	{
+		static std::atomic<unsigned> s_reports{0};
+
+		if (s_reports.fetch_add(1) >= 4)
+		{
+			return;
+		}
+
+		backtrace_state state;
+		_Unwind_Backtrace(collect_frame, &state);
+
+		// Written as fatal lines, not with line(): "[RPCS3-PS5][CRASH]" makes a run a crash (session_logger/lg_report.c), and a thread can end
+		// this way while the player closes the game. "[CRASH] ctx#" is what the tools that read the reports take a stack from.
+		char out[400];
+		std::snprintf(out, sizeof(out), "[RPCS3-PS5][SIG][FATAL][CRASH] callers of the fatal error: thread \"%s\" (id %llu), %llu ms after the start "
+			"(tools/ps5/symbolize-crash.py names the addresses; _start = 0x%llx here)", thread_ctrl::get_name().c_str(),
+			static_cast<unsigned long long>(thread_ctrl::get_tid()), ps5::log::uptime_ms(), reinterpret_cast<unsigned long long>(&_start));
+		ps5::log::raw(out);
+
+		for (int i = 0; i < state.count; i++)
+		{
+			std::snprintf(out, sizeof(out), "[RPCS3-PS5][SIG][FATAL][CRASH] ctx#%d 0x%llx", i, state.frames[i]);
+			ps5::log::raw(out);
+		}
+	}
+
 	void attach_crash_reporter()
 	{
 		// RPCS3's static initialisation sets its own terminate handler before main; this replaces it.
