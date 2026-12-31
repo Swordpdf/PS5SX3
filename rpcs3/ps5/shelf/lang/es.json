@@ -982,7 +982,7 @@
   "uninstall_progress": "%s de %s",
   "uninstall_done": "%s eliminado: %s liberados.",
   "problem_licence": "Juego de PSN sin su licencia: coloca %s en una unidad USB (o en la carpeta de juegos) y elige Buscar juegos",
-  "start_firmware": "El juego necesita el firmware de PS3 %s o posterior, y está instalado el %s: coloca un PS3UPDAT.PUP más reciente en la carpeta Archivos de RPCS3 (Ajustes, Acerca de) y reinicia RPCS3",
+  "start_firmware": "El juego necesita el firmware de PS3 %s o posterior, y está instalado el %s: coloca PS3UPDAT.PUP (4.92 o posterior) en una unidad USB (o en la carpeta de juegos) y elige Buscar juegos",
   "problem_licence_wrong": "Juego de PSN cuya licencia %s no lo desbloquea (de otra copia, o dañada): coloca el .rap de este juego en una unidad USB (o en la carpeta de juegos) y elige Buscar juegos",
   "update_current": "PS5SX3 está actualizado (%s).",
   "update_available": "%s está disponible: ¿instalarla ahora?",

@@ -835,6 +835,8 @@ namespace ps5::launcher
 	// in (Scan for games installs a PUP found on a USB drive, at its top, in PS3/UPDATE/ or in PKG/, or in the games folder; 4.92 is the version
 	// RPCS3 asks for, and Sony's latest is newer).
 	const char* const k_no_firmware = "This game needs the PS3 firmware, which is not installed: put PS3UPDAT.PUP (4.92 or newer) on a USB drive (or in the games folder) and choose Scan for games";
+	// An installed firmware older than this one is replaced by a newer PUP found there (install_new_packages).
+	constexpr double k_firmware_wanted = 4.92;
 
 	void show_writes(package_progress& progress, const ps5::pkg::write_state& writes)
 	{
@@ -1300,19 +1302,34 @@ namespace ps5::launcher
 
 		// The firmware first, when there is none: games need it (without it RPCS3's on-screen fonts are missing and a game ends at its
 		// first frame). A PUP is only read when it is needed: checking one reads all of its 200 MB.
+		// And when an old one is installed and a newer PUP is there: a disc's own PS3_UPDATE/PS3UPDAT.PUP (1.02 to 4.31) had gone in as the
+		// only one around, and no later one ever took its place, so RPCS3 refused every game that needs more ("Firmware is too old": 161
+		// starts on 46 consoles in 1.0). Which one is newer their headers say; one that did not install is not tried again in this run.
+		// (AI-assisted)
 		std::string firmware_line;
+		const double firmware_now = firmware_installed() ? ps5::updates::version_number(ps5::firmware::installed_version()) : -1.0;
 
-		if (!pups.empty() && !firmware_installed() && !stop())
+		if (!pups.empty() && firmware_now < k_firmware_wanted && !stop())
 		{
-			std::string best, best_version;
+			std::string best, best_version, best_failed;
 
 			for (const found_file& f : pups)
 			{
+				const std::string failed = "pup-failed|" + f.path + "|" + std::to_string(f.size) + "|" + std::to_string(f.mtime);
+
+				if (firmware_now >= 0.0 && (told.contains(failed) ||
+					ps5::updates::version_number(ps5::firmware::pup_version_unchecked(f.path)) <= firmware_now))
+				{
+					continue;
+				}
+
 				std::string error;
 				const std::string version = ps5::firmware::pup_version(f.path, &error);
 
 				if (version.empty())
 				{
+					told.insert(failed);
+
 					if (told.insert("pup|" + f.path + "|" + error).second)
 					{
 						ps5::log::warning("FW", "%s is not a usable PS3 firmware file: %s (%s)", f.path.c_str(), error.c_str(), ps5::firmware::look_of(f.path).c_str());
@@ -1329,6 +1346,7 @@ namespace ps5::launcher
 				{
 					best = f.path;
 					best_version = version;
+					best_failed = failed;
 				}
 			}
 
@@ -1336,6 +1354,12 @@ namespace ps5::launcher
 
 			if (!best.empty())
 			{
+				if (firmware_now >= 0.0)
+				{
+					ps5::log::info("FW", "PS3 firmware %s is installed and %s holds %s: it is installed over it", ps5::firmware::installed_version().c_str(),
+						best.c_str(), best_version.c_str());
+				}
+
 				package_progress progress;
 				progress.active = true;
 				progress.index = 1;
@@ -1356,8 +1380,14 @@ namespace ps5::launcher
 				};
 
 				std::string error;
-				firmware_line = ps5::firmware::install_from(best, opt, &error) ? "Installed PS3 firmware " + best_version :
-					"The PS3 firmware did not install: " + error;
+				const bool installed = ps5::firmware::install_from(best, opt, &error);
+				firmware_line = installed ? "Installed PS3 firmware " + best_version : "The PS3 firmware did not install: " + error;
+
+				if (!installed)
+				{
+					told.insert(best_failed);
+				}
+
 				report(package_progress{});
 			}
 		}

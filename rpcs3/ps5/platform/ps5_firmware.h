@@ -48,6 +48,9 @@ namespace ps5::firmware
 	// <root>/PS3UPDAT.PUP.install-started
 	std::string pup_guard_path();
 
+	// The version a PUP names, read from its header and file table alone (its 200 MB are not checked), or empty. (AI-assisted)
+	std::string pup_version_unchecked(const std::string& path);
+
 	// ---- the firmware's libraries (the launcher's per-game "Firmware libraries") ----
 	//
 	// RPCS3 runs the libraries of dev_flash/sys/external as its own built-in versions (HLE) unless it is told to load the firmware's code

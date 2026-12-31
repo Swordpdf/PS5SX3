@@ -3286,11 +3286,11 @@ namespace
 
 			if (!failure.log.empty())
 			{
-				// (The firmware: <root>/PS3UPDAT.PUP is installed at a start when it is another version than the installed one; the launcher
-				// installs one from a USB drive or the games folder only while there is none, ps5_launcher_packages.cpp.)
+				// (The firmware: <root>/PS3UPDAT.PUP is installed at a start when it is newer than the installed one; the launcher
+				// installs one from a USB drive or the games folder when it is newer than an installed one before 4.92, ps5_launcher_packages.cpp.)
 				ps5::log::error("BOOT", "%s%s", failure.log.c_str(), kind != shelf::start_error::firmware_too_old ? "" :
-					fmt::format(": a PS3UPDAT.PUP of that version or newer at %s is installed at the next start (one on a USB drive or in the games folder "
-						"only while no firmware is installed)", ps5::firmware::pup_path()).c_str());
+					fmt::format(": a PS3UPDAT.PUP of that version or newer on a USB drive or in the games folder is installed at the launcher's next look for "
+						"games, one at %s at the next start", ps5::firmware::pup_path()).c_str());
 			}
 
 			if (target.game)

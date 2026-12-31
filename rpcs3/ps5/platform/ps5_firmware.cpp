@@ -1,8 +1,8 @@
 // RPCS3-PS5: installs the PS3 firmware from a PUP, without Qt.
 //
 // <root>/PS3UPDAT.PUP (the PS3 system update file; the user provides it) is installed into dev_flash at start-up
-// when no firmware is installed or the installed version is another one; the launcher also installs a PUP it finds on
-// a USB drive or in the games folder when no firmware is installed or the PUP's is newer (ps5_launcher_packages.cpp). The steps are those of the desktop
+// when no firmware is installed or the installed version is an older one; the launcher also installs a PUP it finds on
+// a USB drive or in the games folder when no firmware is installed, or one older than 4.92 and the PUP's is newer (ps5_launcher_packages.cpp). The steps are those of the desktop
 // frontend's main_window::HandlePupInstallation, without its dialogs: check the PUP (header, sizes, hashes), read
 // its version, and for each dev_flash_* package of its update_files.tar decrypt the package and extract the TAR
 // inside into /dev_flash. Progress and errors go to the PS5 log. The PUP is left where it is; the next start finds
@@ -261,6 +261,38 @@ namespace ps5::firmware
 		return pup_path() + ".install-started";
 	}
 
+	std::string pup_version_unchecked(const std::string& path)
+	{
+		const fs::file file(path);
+		PUPHeader header{};
+
+		if (!file || !file.read(header) || header.magic != "SCEUF\0\0\0"_u64)
+		{
+			return {};
+		}
+
+		// (a PUP has some ten files; its version, "4.92" and a line break, is file 0x100)
+		for (u64 i = 0; i < std::min<u64>(header.file_count, 64); i++)
+		{
+			PUPFileEntry entry{};
+
+			if (!file.read(entry))
+			{
+				return {};
+			}
+
+			if (entry.entry_id == 0x100u)
+			{
+				std::string version(static_cast<usz>(std::min<u64>(entry.data_length, 16)), '\0');
+				version.resize(static_cast<usz>(file.read_at(entry.data_offset, version.data(), version.size())));
+				version.erase(std::min(version.size(), version.find_first_not_of("0123456789.")));
+				return version;
+			}
+		}
+
+		return {};
+	}
+
 	// PS5SX3 TB16.2: one tester's console died 0.9 s into every start, inside this installation's hash check of the PUP (sha1_process),
 	// with the main thread sent to a return address that was one of the hash's own words. The registers were those of an mmap system call
 	// that the title never made (rdi 0, rsi 0x8000, rdx 3, rcx 0x1002, r8 -1, r9 0; rax the new 32 KiB mapping) and the trace trap after
@@ -276,6 +308,15 @@ namespace ps5::firmware
 
 		if (!fs::get_stat(path, st) || st.is_directory)
 		{
+			return true;
+		}
+
+		// One older than the installed firmware is left alone: the launcher installs a newer one from a USB drive (ps5_launcher_packages.cpp),
+		// and the two would take turns at every start. (AI-assisted)
+		if (const std::string named = pup_version_unchecked(path), installed = installed_version(); !named.empty() &&
+			libraries_status() == libraries_state::ready && ps5::updates::version_number(named) < ps5::updates::version_number(installed))
+		{
+			ps5::log::info("FW", "%s holds PS3 firmware %s, which is older than the installed one (%s): left alone", path.c_str(), named.c_str(), installed.c_str());
 			return true;
 		}
 
