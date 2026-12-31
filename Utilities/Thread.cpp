@@ -1573,6 +1573,9 @@ static bool ps5_release_neighbour(void*, u64 host_page, bool is_write)
 
 	return rsx::g_access_violation_handler(static_cast<u32>(guest), is_write);
 }
+
+// RPCS3-PS5: Emu/Cell/PPUThread.cpp (AI-assisted)
+std::string dump_ppu_fault_place(u64 rip);
 #endif
 
 bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t* context) noexcept
@@ -2407,6 +2410,12 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 	// Do not log any further access violations in this case.
 	if (g_tls_access_violation_recovered != addr)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		if (const std::string place = is_exec ? std::string() : dump_ppu_fault_place(RIP(context)); !place.empty())
+		{
+			vm_log.notice("\n%s", place);
+		}
+#endif
 		vm_log.notice("\n%s", dump_useful_thread_info());
 #ifdef RPCS3_PLATFORM_PS5
 		if (const std::string callers = dump_ppu_callers(); !callers.empty())

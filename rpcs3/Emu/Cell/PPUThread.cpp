@@ -1384,6 +1384,94 @@ std::array<u32, 2> op_branch_targets(u32 pc, ppu_opcode_t op)
 	return res;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the place in the game's code that used a bad address, for the crash dump (Utilities/Thread.cpp handle_access_violation). The dump's
+// CIA does not name it: compiled code stores CIA at returns, indirect branches and system calls only, so the instruction can be a good way
+// behind it, or in a function called from there. In 1.0 it was nowhere in the dump in 253 of 516 reports of a small address. Each compiled
+// function is the game's code from one entry point (a function, a return address, a branch's target) to the next, and the table the branches
+// use has all of them: the one that starts closest before `rip` is the one that ran. It writes its registers back when it ends, so the
+// dump's registers are those from before it. (AI-assisted)
+std::string dump_ppu_fault_place(u64 rip)
+{
+	if (!cpu_thread::get_current<ppu_thread>() || g_cfg.core.ppu_decoder != ppu_decoder_type::llvm)
+	{
+		return {};
+	}
+
+	constexpr u64 max_size = 0x10000; // (further away it is not that function's code)
+	constexpr u32 code_before = 12 * 4;
+	constexpr u32 max_code = 96 * 4;
+
+	const u64 not_compiled = reinterpret_cast<u64>(ppu_recompiler_fallback_ghc);
+	u64 start = 0, next = rip + max_size;
+	u32 first = 0;
+
+	for (u64 page = 0; page < 0x1'0000'0000; page += 4096)
+	{
+		if (!vm::check_addr(page, vm::page_executable))
+		{
+			continue;
+		}
+
+		for (u32 addr = static_cast<u32>(page), i = 0; i < 4096 / 4; i++, addr += 4)
+		{
+			const u64 func = reinterpret_cast<u64>(ppu_read(addr));
+
+			if (func == not_compiled)
+			{
+				continue;
+			}
+
+			if (func > rip)
+			{
+				next = std::min(next, func);
+			}
+			else if (func > start)
+			{
+				start = func;
+				first = addr;
+			}
+		}
+	}
+
+	if (!start || rip - start >= max_size)
+	{
+		return {};
+	}
+
+	// (the machine code's operands show which of the lines it is: the base, the offset and the size of the access)
+	std::string ret = fmt::format("Where it failed:\n================\nCompiled code of 0x%08x, 0x%x of 0x%x:", first, rip - start, next - start);
+
+	for (u64 at = rip; at < std::min(rip + 16, next); at++)
+	{
+		fmt::append(ret, " %02x", *reinterpret_cast<const u8*>(at));
+	}
+
+	ret += "\nOne of the lines with > failed; the registers are as they were before the first of them:\n";
+
+	u32 end = first + 4;
+
+	while (end - first < max_code && vm::check_addr(end, vm::page_executable) && reinterpret_cast<u64>(ppu_read(end)) == not_compiled)
+	{
+		end += 4;
+	}
+
+	PPUDisAsm dis_asm(cpu_disasm_mode::interpreter, vm::g_sudo_addr);
+
+	for (u32 pc = first - std::min(first, code_before); pc < end; pc += 4)
+	{
+		if (dis_asm.disasm(pc))
+		{
+			ret += pc < first ? "  " : "> ";
+			ret += dis_asm.last_opcode;
+			ret += '\n';
+		}
+	}
+
+	return ret;
+}
+#endif
+
 void ppu_thread::dump_regs(std::string& ret, std::any& custom_data) const
 {
 	const system_state emu_state = Emu.GetStatus(false);
