@@ -5011,6 +5011,10 @@ extern void ppu_precompile(std::vector<std::string>& dir_queue, std::vector<ppu_
 
 					if (!ppu_load_exec(obj, true, path))
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 (AI-assisted, 2026-12-31): without this a refused program left the running game without its SPU cache
+						g_fxo->get<spu_cache>() = std::move(current_cache);
+#endif
 						// Abort
 						exec_err = elf_error::header_type;
 						break;
