@@ -195,6 +195,18 @@ namespace rsx
 		u32 last_label_get_before = 0;
 		u64 ps5_empty_fifo_reported = 0; // the FIFO_idle_timestamp of the idle stretch already reported (0: none)
 		void ps5_report_long_empty_fifo(u64 idle_us);
+#ifdef RPCS3_PLATFORM_PS5
+
+		// PS5SX3 (AI-assisted, 2026-12-31): for ps5_report_fifo_error: the value the last NV406E semaphore acquire wanted, the one that was there,
+		// when it began and when restore_point was noted (TSC); how many errors were reported and when the last one was.
+		u32 ps5_sema_wanted = 0;
+		u32 ps5_sema_found = 0;
+		u64 ps5_sema_tsc = 0;
+		u64 ps5_restore_tsc = 0;
+		u32 ps5_fifo_errors_told = 0;
+		u64 ps5_fifo_error_told_at = 0;
+		void ps5_report_fifo_error(const std::source_location& src_loc, bool given_up);
+#endif
 
 		atomic_t<u32> external_interrupt_lock{ 0 };
 		atomic_t<bool> external_interrupt_ack{ false };

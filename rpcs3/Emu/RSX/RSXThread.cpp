@@ -61,6 +61,7 @@ extern std::vector<std::string> ps5_spu_dump_lines();
 #include "ps5/platform/ps5_poll_dump.h"
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_title_quirks.h"
+#include "ps5/video/ps5_fifo_words.h"
 #include "ps5/video/ps5_latency.h"
 #include "ps5/video/ps5_rsx_fast.h"
 #include "ps5/video/ps5_rsx_memory.h"
@@ -1345,6 +1346,9 @@ namespace rsx
 				// before, for the games without g_fifo_get_read_pointer
 				restore_point = fifo_ctrl->get_is_read_pointer() ? fifo_ctrl->get_pos() : +ctrl->get;
 				saved_fifo_ret = fifo_ret_addr;
+#ifdef RPCS3_PLATFORM_PS5
+				ps5_restore_tsc = utils::get_tsc(); // PS5SX3 (AI-assisted, 2026-12-31): for ps5_report_fifo_error
+#endif
 				sync_point_request.release(false);
 			}
 
@@ -3442,6 +3446,99 @@ namespace rsx
 		return pair;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): what the FIFO looked like at an error, before recover_fifo() goes back: at the first error of a series
+	// (the first 6 of a run, then one a minute) and when the FIFO is given up. 1.0's reports had 85 "Dead FIFO" crashes in 42 games and only the
+	// place and the word of each, which cannot tell the causes apart: a list the game wrote over before the RSX was through with it (words read
+	// ahead that are not the same in memory any more; an acquire that waited longer than the game's jobs need), a jump into the middle of a
+	// command (the words around the jump), or a list that is wrong and stays so (the same words at the first error and at the end).
+	void thread::ps5_report_fifo_error(const std::source_location& src_loc, bool given_up)
+	{
+		if (!ctrl || !fifo_ctrl)
+		{
+			return;
+		}
+
+		const auto now = [this](u32 io, u32& word)
+		{
+			const u32 addr = fifo_ctrl->translate_address(io);
+
+			if (addr == umax || !vm::check_addr(addr, vm::page_readable, 4))
+			{
+				return false;
+			}
+
+			word = vm::read32(addr);
+			return true;
+		};
+
+		const auto read = [this](u32 io, u32& word) { return fifo_ctrl->cached_u32(io, word); };
+
+		const u64 tsc = utils::get_tsc(), ticks = utils::get_tsc_freq() / 1'000'000;
+		const auto us_ago = [&](u64 since) -> u64 { return ticks && since && tsc > since ? (tsc - since) / ticks : 0; };
+
+		const u32 pos = fifo_ctrl->get_pos();
+		const std::string_view file = src_loc.file_name();
+
+		rsx_log.error("PS5: the FIFO broke (%s, %s:%u) at 0x%x, last command 0x%x: GET 0x%x, PUT 0x%x, REF 0x%x; code from 0x%x, last jump at 0x%x, return address 0x%x",
+			given_up ? "given up" : "first of a series", file.substr(file.find_last_of('/') + 1), src_loc.line(), pos, get_fifo_cmd(), +ctrl->get, +ctrl->put, +ctrl->ref,
+			last_known_code_start, last_code_jump, fifo_ret_addr);
+
+		rsx_log.error("PS5: it goes back to 0x%x (return address 0x%x), noted %llu us ago; the last semaphore acquire at 0x%x on 0x%x wanted 0x%x, found 0x%x, %llu us ago; "
+			"the last label 0x%x = 0x%x by the command at 0x%x; the last flip %llu us ago", restore_point, saved_fifo_ret, us_ago(ps5_restore_tsc), last_sema_cmd, last_sema_addr,
+			ps5_sema_wanted, ps5_sema_found, us_ago(ps5_sema_tsc), last_label_addr, last_label_value, last_label_fifo_pos,
+			last_host_flip_timestamp ? get_system_time() - last_host_flip_timestamp : u64{0});
+
+		// The words the Atomic FIFO has read ahead (Fast: none) against the memory now.
+		u32 words = 0, changed = 0, first_changed = 0;
+
+		for (u32 io = pos & -128, end = io + 1024; io < end; io += 4)
+		{
+			if (u32 old, word; read(io, old))
+			{
+				words++;
+
+				if (now(io, word) && word != old && !changed++)
+				{
+					first_changed = io;
+				}
+			}
+		}
+
+		rsx_log.error("PS5: %u of the %u words read ahead from 0x%x on are not the same in memory now, the first at 0x%x", changed, words, pos & -128, first_changed);
+
+		// The labels a game may use begin with 64: frame and job counters.
+		if (label_addr && vm::check_addr(label_addr + 0x400, vm::page_readable, 0x100))
+		{
+			std::string labels;
+
+			for (u32 i = 64; i < 80; i++)
+			{
+				fmt::append(labels, " %x", vm::read32(label_addr + i * 0x10));
+			}
+
+			rsx_log.error("PS5: labels 64 to 79:%s", labels);
+		}
+
+		// 16 words around each place that matters, once.
+		std::vector<u32> shown;
+
+		for (const auto& [name, place] : std::initializer_list<std::pair<const char*, u32>>{
+			{"the error", pos}, {"the last jump", last_code_jump}, {"the code's start", last_known_code_start}, {"the place it goes back to", restore_point}})
+		{
+			const u32 from = std::max<u32>(place & ~3, 0x20) - 0x20;
+
+			if (std::any_of(shown.begin(), shown.end(), [&](u32 x) { return place - x < 0x3c; }))
+			{
+				continue;
+			}
+
+			shown.push_back(from);
+			rsx_log.error("PS5: words from 0x%x, %s: %s", from, name, ps5::fifowords::text(from, 16, place & ~3, now, read));
+		}
+	}
+#endif
+
 	void thread::recover_fifo(std::source_location src_loc)
 	{
 		bool kill_itself = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::as_ps3;
@@ -3484,6 +3581,17 @@ namespace rsx
 			// Erase the last command from history, keep the size of the queue the same
 			recovered_fifo_cmds_history.pop();
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		const bool ps5_new_series = recovered_fifo_cmds_history.empty() || current_time - recovered_fifo_cmds_history.back().timestamp >= 1'000'000;
+
+		if (kill_itself || (ps5_new_series && (ps5_fifo_errors_told < 6 || current_time - ps5_fifo_error_told_at >= 60'000'000)))
+		{
+			ps5_fifo_errors_told++;
+			ps5_fifo_error_told_at = current_time;
+			ps5_report_fifo_error(src_loc, kill_itself);
+		}
+#endif
 
 		if (kill_itself)
 		{

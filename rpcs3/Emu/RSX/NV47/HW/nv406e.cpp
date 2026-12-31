@@ -70,6 +70,11 @@ namespace rsx
 
 			RSX(ctx)->last_sema_cmd = RSX(ctx)->fifo_ctrl->get_pos() - 4;
 			RSX(ctx)->last_sema_addr = addr;
+#ifdef RPCS3_PLATFORM_PS5
+			RSX(ctx)->ps5_sema_wanted = arg; // PS5SX3 (AI-assisted, 2026-12-31): for ps5_report_fifo_error (RSXThread.cpp)
+			RSX(ctx)->ps5_sema_found = sema;
+			RSX(ctx)->ps5_sema_tsc = utils::get_tsc();
+#endif
 
 			// Upstream RPCS3 #19606 no longer flushes the FIFO here (flush_fifo: GET = the execution position, and the read-ahead
 			// dropped): in the Atomic FIFO modes GET stays at the end of the block read, which some games wait for (GET == PUT) before
