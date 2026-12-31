@@ -90,6 +90,12 @@ namespace ps5::log
 	std::string forget_rpcs3_fatal_at_stop();
 	unsigned long long rpcs3_runs_stopped();
 
+	// PS5SX3 (AI-assisted, 2026-12-31): the game was asked to exit (the home menu's Exit Game and Restart Game: Emulator::GracefulShutdown) and
+	// ends itself now. A fatal error from here to the stop is its clean-up failing: a game's thread still reads memory that another one has
+	// given back, say. The person is leaving anyway, so it stays in both logs, but rpcs3_first_fatal() does not have it: no crash message, no
+	// five seconds of a still picture before the shelf is back, no crash in the report.
+	void rpcs3_exit_requested();
+
 	// What killed the title when RPCS3 says nothing (ps5_crash.cpp): std::terminate with the exception's type and what(),
 	// and SIGABRT, SIGBUS, SIGFPE and SIGTRAP, each with the calling stack as addresses (tools/ps5/symbolize-crash.py). A trace
 	// trap (the single-step flag left on by a debugger that let go of the title) is not fatal: it is skipped and logged.

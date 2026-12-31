@@ -3660,6 +3660,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
 
 	sys_log.notice("The game was requested to exit. Waiting for its reaction...");
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): a crash from here on is the game's clean-up failing (ps5_log.h)
+	ps5::log::rpcs3_exit_requested();
+#endif
+
 	auto perform_kill = [read_counter, allow_autoexit, this, info = old_emu_id]()
 	{
 		bool read_sysutil_signal = false;
@@ -3708,6 +3713,16 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
 			{
 				return true;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): one of its threads crashed while the game ended itself. That froze the others, so it never ends
+			// by itself: not the rest of the 6 s of waiting.
+			if (GetStatus(false) == system_state::frozen)
+			{
+				sys_log.notice("The game crashed while it was closing. Terminating it now.");
+				return true;
+			}
+#endif
 
 			if (read_sysutil_signal && kill_timeout_ms - elapsed_ms <= 1'500)
 			{

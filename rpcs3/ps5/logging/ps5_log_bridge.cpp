@@ -30,6 +30,7 @@ namespace
 	std::mutex s_fatal_mutex;
 	std::string s_first_fatal;
 	unsigned long long s_runs_stopped = 0; // TB15.3: on_stop's count (ps5_log.h, forget_rpcs3_fatal_at_stop)
+	bool s_exit_requested = false; // the game ends itself (ps5_log.h, rpcs3_exit_requested), until the stop
 
 	// boot.log takes this many error lines of one channel a second (RPCS3.log takes more of each kind: util/logs.cpp). The serial port
 	// used to hold them to about 100 to 300; boot.log has no size limit while a run lasts. (AI-assisted)
@@ -54,18 +55,26 @@ namespace
 			const bool config_only = lvl == logs::level::fatal && (only_a_file("Failed to access global config") || only_a_file("Failed to apply global config") ||
 				only_a_file("Failed to load patch file") || only_a_file("Failed to load patch config file"));
 
+			bool while_closing = false;
+
 			if (lvl == logs::level::fatal && !config_only)
 			{
 				// The first one only, as its first line: what died, in a form a notification can hold.
 				std::lock_guard lock(s_fatal_mutex);
+				while_closing = s_exit_requested;
 
-				if (s_first_fatal.empty())
+				if (s_first_fatal.empty() && !while_closing)
 				{
 					// (a crash report starts with a line break)
 					std::string_view first = text.substr(std::min(text.find_first_not_of(" \r\n"), text.size()));
 					first = first.substr(0, first.find('\n')).substr(0, 110);
 					s_first_fatal = fmt::format("[%s] %s", msg->name && *msg->name ? msg->name : "RPCS3", first);
 				}
+			}
+
+			if (while_closing)
+			{
+				ps5::log::raw("[RPCS3-PS5][GAME] the game was asked to exit, and its clean-up failed: the error that follows does not count as a crash");
 			}
 
 			switch (lvl)
@@ -127,12 +136,14 @@ namespace ps5::log
 	{
 		std::lock_guard lock(s_fatal_mutex);
 		s_first_fatal.clear();
+		s_exit_requested = false; // (a new start: a game that ended by itself just as it was asked to)
 	}
 
 	std::string forget_rpcs3_fatal_at_stop()
 	{
 		std::lock_guard lock(s_fatal_mutex);
 		s_runs_stopped++;
+		s_exit_requested = false;
 		std::string fatal = std::move(s_first_fatal);
 		s_first_fatal.clear();
 		return fatal;
@@ -142,6 +153,12 @@ namespace ps5::log
 	{
 		std::lock_guard lock(s_fatal_mutex);
 		return s_runs_stopped;
+	}
+
+	void rpcs3_exit_requested()
+	{
+		std::lock_guard lock(s_fatal_mutex);
+		s_exit_requested = true;
 	}
 
 	// Adds the klog listener to RPCS3's logger (once).
