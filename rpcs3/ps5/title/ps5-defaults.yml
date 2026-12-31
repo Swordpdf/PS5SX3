@@ -216,6 +216,14 @@ PS5:
   # one, never an earlier one. The clock was 1.2% of the RSX thread in God of War: Ascension's heavy spot; how much of that goes is not
   # measured. Read at the start only: no step or test mode changes it. false in your ps5.yml: the divisions.
   Fast System Time: true
+  # The monotonic clock from the CPU's time stamp counter instead of a call into the kernel (AI-assisted, 2026-12-31; ps5/platform/
+  # ps5_fast_clock.h): 27 ns a read on the test console instead of 796. The graphics driver reads it for every query and fence, the title for
+  # its waits. Measured on 2026-10-05: inFamous 30.30 -> 30.16 ms a frame, at the edge of what that run could show; GTA IV's frame as before.
+  # Decided for every game that day, like the fast paths above, but in the test console's own ps5.yml: in 1.0 only GTA IV and the Ratchet &
+  # Clank Future games had it (Title Steps below). While a game runs it is compared with the kernel's clock every 10 s and put right ("[CLOCK]
+  # fast clock" in the PS5 log): of 5,987 comparisons on 60 consoles 98% were within 1 us, the worst 221 us, after an hour of rest mode. false
+  # in your ps5.yml: the kernel's clock.
+  Fast Clock: true
   # PS5SX3 TB19.6: when the renderer runs out of video memory (an allocation the driver refuses, VK_ERROR_OUT_OF_DEVICE_MEMORY or, on the
   # PS5, VK_ERROR_INITIALIZATION_FAILED), the title gives back what it can and tries again before it stops the game: unused textures and
   # render targets (RPCS3's own), the descriptor pools of pipelines idle for half a second, and frame generation's images: frame generation
