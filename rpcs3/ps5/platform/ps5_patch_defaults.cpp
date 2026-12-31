@@ -141,9 +141,9 @@ namespace
 	}
 
 	// RPCS3's setting "Video/Vblank Rate" (the sections a pairing may name are Video and Core, the keys the policy's `fps: settings` lists).
-	cfg::_base* find_setting(const std::string& section, const std::string& key)
+	cfg::_base* find_setting(const std::string& section, const std::string& key, cfg_root& root = g_cfg)
 	{
-		cfg::node* node = section == "Video" ? static_cast<cfg::node*>(&g_cfg.video) : section == "Core" ? static_cast<cfg::node*>(&g_cfg.core) : nullptr;
+		cfg::node* node = section == "Video" ? static_cast<cfg::node*>(&root.video) : section == "Core" ? static_cast<cfg::node*>(&root.core) : nullptr;
 
 		if (!node)
 		{
@@ -692,6 +692,14 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		else
 		{
 			line += before + " -> " + s.value;
+
+			// PS5SX3 (AI-assisted): the in-game menu compares with g_backup_cfg, what the game started with, and this is part of it. Without it the
+			// menu's Discard took the patch's setting away (Vblank Rate 60 again: 30 fps until the game's next start), and its Save wrote it into the
+			// game's file as the person's own change, where it stays when the patch is turned off (57 of 77 reports of 1.0 with such a save).
+			if (cfg::_base* start = find_setting(s.section, s.key, g_backup_cfg))
+			{
+				start->from_string(s.value);
+			}
 		}
 
 		words += (words.empty() ? "" : "; ") + line;

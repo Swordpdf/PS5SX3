@@ -141,6 +141,7 @@ namespace ps5::latency
 		if (ntsc && !was)
 		{
 			g_cfg.video.vblank_ntsc.set(true);
+			g_backup_cfg.video.vblank_ntsc.set(true); // (AI-assisted) not a change of the person's: the in-game menu offered to save or discard it, and Discard set it back
 			ps5::log::info("GS", "vblank: the display is %.3f Hz: RPCS3's vblank follows it (Vblank NTSC Fixup on: %d Hz * 1000/1001 = %.3f Hz), and so do its 30, 60 and "
 				"120 fps frame limits; a producer at exactly %d would fill the display's FIFO queue (ps5.yml Match Display Refresh: false keeps it)", display_hz, rate,
 				ntsc_limit(rate), rate);
