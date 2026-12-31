@@ -533,13 +533,14 @@ namespace ps5::launcher
 			std::vector<std::string> roots = drives();
 			roots.insert(roots.begin(), "/data");
 
-			// (AI-assisted) The last three are README.md's folder for games, /data/homebrew/PPSA99303/rpcs3/games/: a title that runs from another
+			// (AI-assisted) The last four are README.md's folder for games, /data/homebrew/PPSA99303/rpcs3/games/: a title that runs from another
 			// place keeps its data in /data/rpcs3 (ps5_paths.cpp) and games_dir() with it, so whoever followed README.md found an empty library;
-			// the same one where an older /data/rpcs3 that took its place set it aside; and on a drive that has PS5SX3 under data/, as /data has.
+			// the same one where an older /data/rpcs3 that took its place set it aside; on a drive that has PS5SX3 under data/, as /data has; and
+			// next to eboot.bin, where some put it.
 			for (const std::string& root : roots)
 			{
 				for (const char* name : {"PS3ISO", "GAMES", "ps3", "PS3", "homebrew/PPSA99303/rpcs3/games", "homebrew/PPSA99303/rpcs3-before-move/games",
-					"data/homebrew/PPSA99303/rpcs3/games"})
+					"data/homebrew/PPSA99303/rpcs3/games", "homebrew/PPSA99303/games"})
 				{
 					candidates.emplace_back(root + "/" + name + "/", source::usual);
 				}
@@ -592,17 +593,77 @@ namespace ps5::launcher
 		return shelf::unique_folders(out, folder_views(), dropped);
 	}
 
-	std::vector<std::string> drive_tops(const std::vector<std::string>& folders)
+	std::vector<std::string> top_folders(const std::vector<std::string>& folders)
 	{
-		std::vector<std::string> out;
+		std::vector<std::string> out = {"/data/homebrew/"};
 
 		for (const std::string& drive : drives())
 		{
-			const std::string top = drive + "/";
-
-			if (fs::is_dir(top) && std::find(folders.begin(), folders.end(), top) == folders.end())
+			for (const char* name : {"/", "/homebrew/", "/data/homebrew/", "/PS5SX3/"})
 			{
-				out.push_back(top);
+				out.push_back(drive + name);
+			}
+		}
+
+		std::erase_if(out, [&](const std::string& folder)
+		{
+			return !fs::is_dir(folder) || std::find(folders.begin(), folders.end(), folder) != folders.end();
+		});
+
+		return out;
+	}
+
+	std::vector<std::string> ps3_folders(const std::vector<std::string>& folders)
+	{
+		const auto lower = [](std::string text)
+		{
+			std::transform(text.begin(), text.end(), text.begin(), [](char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+			return text;
+		};
+
+		std::vector<std::string> out;
+		std::set<std::string> known; // (in small letters: most drives take "ps3" and "PS3" for one folder)
+
+		for (const std::string& folder : folders)
+		{
+			known.insert(lower(folder));
+		}
+
+		const auto add = [&](const std::string& folder)
+		{
+			// (not a game's own folder, "Gran Turismo 5 [PS3]": it is found as one)
+			if (!fs::is_file(folder + "PS3_GAME/PARAM.SFO") && !fs::is_file(folder + "PARAM.SFO") && known.insert(lower(folder)).second)
+			{
+				out.push_back(folder);
+			}
+		};
+
+		for (const std::string& drive : drives())
+		{
+			for (const auto& entry : fs::dir(drive))
+			{
+				if (!entry.is_directory || entry.name.empty() || entry.name[0] == '.')
+				{
+					continue;
+				}
+
+				const std::string name = lower(entry.name);
+				const std::string folder = drive + "/" + entry.name + "/";
+
+				if (name.find("ps3") != std::string::npos || name.find("playstation 3") != std::string::npos)
+				{
+					add(folder);
+				}
+				else if (name == "roms" || name == "emulation" || name == "rpcs3")
+				{
+					for (const auto& below : fs::dir(folder))
+					{
+						if (below.is_directory && lower(below.name) == (name == "rpcs3" ? "games" : "ps3"))
+						{
+							add(folder + below.name + "/");
+						}
+					}
+				}
 			}
 		}
 
@@ -675,8 +736,14 @@ namespace ps5::launcher
 		shelf::scan_config cfg;
 		std::vector<std::string> dropped;
 		cfg.game_dirs = game_folders(s, &dropped);
-		cfg.top_dirs = drive_tops(cfg.game_dirs);
+		cfg.top_dirs = top_folders(cfg.game_dirs);
 		cfg.views = folder_views();
+
+		for (const std::string& folder : ps3_folders(cfg.game_dirs))
+		{
+			ps5::log::info("SHELF", "%s is named after the PS3: looked through for games too", folder.c_str());
+			cfg.game_dirs.push_back(folder);
+		}
 
 		for (const std::string& note : dropped)
 		{
