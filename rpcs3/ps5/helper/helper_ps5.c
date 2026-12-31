@@ -727,6 +727,11 @@ void ps5_helper_init(void) {
     char comm[32] = {0};
     ps5_proc_name(getpid(), comm, sizeof(comm));
     hlog("process name: sceKernelSetProcessName = 0x%08x, now '%s'", (unsigned)rc, comm);
+    /* version 31: the exact firmware (a title's sceKernelGetSystemSwVersion is rounded: 14.09 for more than one 14.x). The session report
+     * reads the version after "console firmware " (session_logger/lg_report.c). */
+    const uint32_t fw = kernel_get_fw_version();
+    if (fw >> 24) hlog("console firmware %x.%02x (the payload SDK's kernel_get_fw_version 0x%08x)", (unsigned)(fw >> 24), (unsigned)((fw >> 16) & 0xff), (unsigned)fw);
+    else hlog("console firmware unknown (the payload SDK's kernel_get_fw_version 0x%08x)", (unsigned)fw);
     load_lnc();
 }
 

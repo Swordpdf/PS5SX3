@@ -55,6 +55,7 @@
 #include "ps5/platform/ps5_sce.h"
 #include "ps5/platform/ps5_sleep_probe.h"
 #include "ps5/platform/ps5_env_probe.h"
+#include "ps5/platform/ps5_console_fw.h" // the exact firmware, for the logs
 #include "ps5/platform/ps5_spu_compile.h"
 #include "ps5/platform/ps5_memtools.h"
 #include "ps5/platform/ps5_cheats_runtime.h"
@@ -4278,6 +4279,7 @@ int main(int argc, char** argv)
 	ps5::log::info("PS5", "system software %s, TSC %llu Hz, main thread on CPU %d, affinity 0x%llx", sw.text,
 		static_cast<unsigned long long>(sceKernelGetTscFrequency()), sceKernelGetCurrentCpu(),
 		static_cast<unsigned long long>(ps5::thread::get_affinity()));
+	const std::string console_firmware = ps5::console_fw::log_it(); // (sw.text is rounded: 14.09 for more than one 14.x)
 
 	// TB15.3: RPCS3's thread-count heuristics (utils::get_thread_count) count the CPUs the title has, not the console's 16 (sysinfo.hpp)
 	if (const u64 affinity = ps5::thread::get_affinity(); affinity)
@@ -4383,7 +4385,7 @@ int main(int argc, char** argv)
 		sys.text = utils::get_system_info();
 
 		logs::stored_message os{sys_log.always()};
-		os.text = fmt::format("PS5 system software %s", sw.text);
+		os.text = fmt::format("PS5 system software %s, console firmware %s", sw.text, console_firmware);
 
 		logs::stored_message time{sys_log.always()};
 		time.text = fmt::format("Current Time: %s", std::chrono::system_clock::now());

@@ -104,8 +104,9 @@
  * before, a TB19.3 tester's /mnt/usb1 fell back to <root>/games). A title with helper 28 replaces a running 27.
  * Version 29 (TB19.8): an encrypted disc's copy is decrypted as it is read (disc_service.c decrypt_as_read; flag disc_decrypt_after: not),
  * with no second pass over the copy (GT5 EU: 668 s) and no room for its largest file once more; the decryption logs its speed every
- * 256 MiB. A title with helper 29 replaces a running 28. */
-#define HELPER_VERSION      30
+ * 256 MiB. A title with helper 29 replaces a running 28.
+ * Version 31: the log names the console's exact firmware (helper_ps5.c ps5_helper_init). */
+#define HELPER_VERSION      31
 #define HELPER_DEFAULT_ROOT "/data/homebrew/PPSA99303/rpcs3"
 #define HELPER_TITLE_ID     "PPSA99303"
 #define HELPER_TITLE_DIR    "/data/homebrew/" HELPER_TITLE_ID

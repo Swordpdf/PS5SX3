@@ -201,6 +201,7 @@ set(_ps5_title_sources
     platform/ps5_localized_strings.cpp
     platform/ps5_frontend_globals.cpp
     platform/ps5_sleep_probe.cpp
+    platform/ps5_console_fw.cpp
     platform/ps5_env_probe.cpp
     platform/ps5_hostprof.cpp
     platform/ps5_hangwatch.cpp
@@ -340,6 +341,7 @@ if(NOT RPCS3_PS5_HOST)
         get_filename_component(_ps5_elf_sdk_default "${PS5_PAYLOAD_SDK_CACHED}/../ps5-payload-sdk-1442" ABSOLUTE)
     endif()
     set(PS5_PAYLOAD_ELF_SDK "${_ps5_elf_sdk_default}" CACHE PATH "the payload SDK the payload ELFs (toast relay, helper) are linked with")
+    # (a newer one: platform/ps5_console_fw.cpp's newest_known too)
     set(PS5_PAYLOAD_ELF_FW "14.42" CACHE STRING "the newest firmware the payload ELFs' start-up code must know (check-loader-elf.py --fw)")
     if(NOT EXISTS "${PS5_PAYLOAD_ELF_SDK}/bin/prospero-clang" OR NOT EXISTS "${PS5_PAYLOAD_ELF_SDK}/target/lib/crt1.o")
         message(FATAL_ERROR "No payload-ELF SDK in PS5_PAYLOAD_ELF_SDK (${PS5_PAYLOAD_ELF_SDK}): run tools/ps5/setup-toolchain.sh --only payload-sdk")
