@@ -18,6 +18,7 @@
 #include "util/fnv_hash.hpp"
 
 #ifdef RPCS3_PLATFORM_PS5
+#include "Emu/RSX/Program/ProgramStateCache.h"
 #include "ps5/filesystem/ps5_cache_full.h"
 #endif
 
@@ -444,6 +445,13 @@ namespace rsx
 			fp.texcoord_control_mask = data.fp_texcoord_control;
 			fp.two_sided_lighting = !!(data.fp_lighting_flags & 0x1);
 			fp.mrt_buffers_count = data.fp_mrt_count;
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: as rsx::thread does for the program it draws with. An entry an earlier version saved with leftovers in the state of inputs
+			// the program does not read is the entry of the same shader without them, and is loaded once (AI-assisted).
+			using fp_utils = program_hash_util::fragment_program_utils;
+			fp_utils::clear_unreferenced_input_state(fp, fp_utils::get_referenced_inputs_mask(fp));
+#endif
 
 			return result;
 		}

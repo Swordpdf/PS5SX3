@@ -61,6 +61,10 @@ namespace program_hash_util
 			bool has_pack_instructions;
 			bool has_branch_instructions;
 			bool is_nop_shader;           // Does this affect Z-pass testing???
+
+#ifdef RPCS3_PLATFORM_PS5
+			u16 referenced_inputs_mask;   // See get_referenced_inputs_mask
+#endif
 		};
 
 		/**
@@ -74,6 +78,28 @@ namespace program_hash_util
 		static fragment_program_metadata analyse_fragment_program(const void* ptr);
 
 		static usz get_fragment_program_ucode_hash(const RSXFragmentProgram &program);
+
+#ifdef RPCS3_PLATFORM_PS5
+		/**
+		* returns the input attributes an instruction, or a whole program, can read (bit N: OPDEST::src_attr_reg_num N, so 1 and 2 are the
+		* colors and 4 to 13 are TEX0 to TEX9)
+		*/
+		static u16 get_referenced_inputs_mask(v128 inst);
+
+		static u16 get_referenced_inputs_mask(const RSXFragmentProgram& program);
+
+		/**
+		* PS5SX3: clears the state of the inputs a program does not read, so that it does not tell two programs apart (AI-assisted).
+		*
+		* A fragment program is found again by its microcode and its state. The state holds the TEX_COORD_CONTROL and point sprite bits of all
+		* ten texture coordinates and the two-sided lighting switch, but the PS3's binding code sets TEX_COORD_CONTROL only for the coordinates
+		* the program reads (as PSL1GHT's rsxLoadFragmentProgramLocation does); the others keep what an earlier program left there. The
+		* decompiler asks for these bits only when it translates a read of that coordinate (FragmentProgramDecompiler::GetSRC), and for the
+		* two-sided lighting only when COL0 or COL1 is read. So other leftovers gave the very same shader once more: decompiled and compiled
+		* again on the graphics thread, and its objects missing until the "new" pipeline was there.
+		*/
+		static void clear_unreferenced_input_state(RSXFragmentProgram& program, u16 referenced_inputs_mask);
+#endif
 	};
 
 	struct fragment_program_storage_hash

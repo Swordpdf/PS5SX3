@@ -2337,6 +2337,16 @@ namespace rsx
 		return expected_ctrl;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	void thread::update_fragment_program_input_state()
+	{
+		current_fragment_program.texcoord_control_mask = m_texcoord_control_mask;
+		current_fragment_program.two_sided_lighting = m_two_sided_lighting;
+
+		program_hash_util::fragment_program_utils::clear_unreferenced_input_state(current_fragment_program, current_fp_metadata.referenced_inputs_mask);
+	}
+#endif
+
 	void thread::prefetch_fragment_program()
 	{
 		if (!m_graphics_state.test(rsx::pipeline_state::fragment_program_ucode_dirty))
@@ -2361,6 +2371,11 @@ namespace rsx
 		current_fragment_program.total_length = current_fp_metadata.program_ucode_length + current_fp_metadata.program_start_offset;
 		current_fragment_program.texture_state.import(current_fp_texture_state, current_fp_metadata.referenced_textures_mask);
 		current_fragment_program.valid = true;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// A program bound without a change of its state skips get_current_fragment_program, and it can read inputs the last one did not
+		update_fragment_program_input_state();
+#endif
 
 		if (!m_graphics_state.test(rsx::pipeline_state::fragment_program_state_dirty))
 		{
@@ -2561,6 +2576,12 @@ namespace rsx
 			// Set high word of the control mask to store point sprite control
 			current_fragment_program.texcoord_control_mask |= u32(REGS(m_ctx)->point_sprite_control_mask()) << 16;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		m_texcoord_control_mask = current_fragment_program.texcoord_control_mask;
+		m_two_sided_lighting = current_fragment_program.two_sided_lighting;
+		update_fragment_program_input_state();
+#endif
 
 		if (REGS(m_ctx)->alpha_test_enabled())
 		{

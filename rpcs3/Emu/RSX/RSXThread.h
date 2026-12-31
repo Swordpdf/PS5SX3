@@ -308,6 +308,15 @@ namespace rsx
 
 		program_cache_hint_t m_program_cache_hint;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the input state as the registers have it; current_fragment_program keeps the part its program reads (AI-assisted)
+		u32 m_texcoord_control_mask = 0;
+		bool m_two_sided_lighting = false;
+
+		// Applies the input state to the current program (fragment_program_utils::clear_unreferenced_input_state)
+		void update_fragment_program_input_state();
+#endif
+
 		// Runs shader prefetch and resolves pipeline status flags
 		void analyse_current_rsx_pipeline();
 
