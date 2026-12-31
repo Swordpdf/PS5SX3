@@ -42,6 +42,7 @@
 #include "ps5/launcher/ps5_launcher_switches.h" // PS5SX3 TB19: Dedicated PPU core
 #include "ps5/platform/ps5_game_options.h" // PS5SX3 TB19: Multithreaded RSX (ps5::mtrsx)
 #include "ps5/platform/ps5_platform.h"
+#include "ps5/platform/ps5_own_files.h"
 #include "ps5/platform/ps5_yml_defaults.h"
 #include "ps5/platform/ps5_yml_retire.h"
 #include "ps5/platform/ps5_firmware.h"
@@ -2266,6 +2267,12 @@ namespace
 			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 182)));
 		}
 
+		// The same for a crash right after the game did not find one of its own files (ps5_own_files.h): which one, and what to do. (AI-assisted)
+		void file_missing(const std::string& path)
+		{
+			say(fmt::format("RPCS3 %s: the game's file %s is missing: copy or install the game again", m_name, ascii(ps5::ownfiles::shown(path), 90)));
+		}
+
 		void finish(double secs, bool ended, bool died)
 		{
 			say(fmt::format("RPCS3 %s: %s after %.0f s, %llu frames", m_name, ended ? "ended" : died ? "stopped on a fatal error" : "stopped", secs,
@@ -3834,7 +3841,21 @@ namespace
 						fatal_frames = progress.frames();
 						ps5::log::error("GAME", "RPCS3 logged a fatal error after %.1f s: %s", std::chrono::duration<double>(now - start).count(), fatal.c_str());
 						ps5::sessionlog::event("RPCS3 logged a fatal error: %s", fatal.c_str()); // m79
-						progress.fatal(fatal);
+
+						// PS5SX3 (AI-assisted, 2026-12-31): a crash because the copy lacks a file (ps5_own_files.h): the file's name says more than an address.
+						const std::string missing = fatal.find("Access violation") != std::string::npos ? ps5::ownfiles::g_watch.just_missed(now) : std::string();
+
+						if (missing.empty())
+						{
+							progress.fatal(fatal);
+						}
+						else
+						{
+							ps5::log::error("GAME", "right before that it looked for a file of its own that is not there: %s (most likely the copy is not complete, or not all "
+								"packages of the game are installed)", missing.c_str());
+							ps5::sessionlog::event("not found right before the fatal error: %s", missing.c_str());
+							progress.file_missing(missing);
+						}
 					}
 				}
 				else if (now - fatal_time >= 5s && progress.frames() == fatal_frames)

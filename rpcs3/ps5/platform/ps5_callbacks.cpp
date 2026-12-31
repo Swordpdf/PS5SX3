@@ -12,6 +12,7 @@
 #include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_own_files.h"
 #include "ps5/platform/ps5_trophies.h"
 #include "ps5/platform/ps5_hangwatch.h"
 #include "ps5/platform/ps5_sessionlog.h"
@@ -498,7 +499,7 @@ namespace ps5::platform
 				ps5::log::info("GAME", "the run that stopped had a fatal error (%s): a run that boots next starts without it", fatal.c_str());
 			}
 		};
-		g_emu_callbacks.on_ready = []() {};
+		g_emu_callbacks.on_ready = []() { ps5::ownfiles::g_watch.start(!Emu.DeserialManager()); }; // (AI-assisted)
 
 		// PS5SX3 TB13: RPCS3's stop watchdog calls this when the emulation threads have not all stopped about 10 s after they were signalled
 		// (`seconds`: 25 when something asked it to wait longer). It was a fatal error that ended the title; most of those threads were slow,

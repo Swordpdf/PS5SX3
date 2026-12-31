@@ -29,6 +29,7 @@ LOG_CHANNEL(sys_fs);
 #include "ps5/filesystem/ps5_case_fallback.h"
 #include "ps5/filesystem/ps5_plain_sdata.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_own_files.h"
 #include "ps5/platform/ps5_fdlimit.h"
 #include "ps5/filesystem/ps5_pooled_file.h"
 #include "ps5/platform/ps5_gowa_debug.h"
@@ -149,6 +150,19 @@ namespace
 		return plain_size;
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): whether `vpath` (host path `local_path`) is one of the running game's own files while they are watched
+	// (ps5/platform/ps5_own_files.h): its disc's when the disc is a folder, not an image or the drive ("/vfsv0_..."), or the installed game's when
+	// there is no disc.
+	bool ps5_own_file(std::string_view vpath, std::string_view local_path)
+	{
+		if (!ps5::ownfiles::g_watch.on() || local_path.starts_with("/vfsv0_"))
+		{
+			return false;
+		}
+
+		return vpath.starts_with("/dev_bdvd/") || (Emu.GetDir().starts_with("/dev_hdd0/game/") && vpath.starts_with(Emu.GetDir()) && vfs::get("/dev_bdvd/").empty());
+	}
+
 	// PS5SX3 TB15: after a miss (ENOENT) on a game's read path, the host path of the file whose name differs only in case, or empty
 	// (ps5/filesystem/ps5_case_fallback.h). Never for a file being created. Each file is logged once.
 	std::string ps5_case_fallback(std::string_view vpath, const std::string& local_path)
@@ -222,6 +236,11 @@ namespace
 			{
 				sys_fs.warning("PS5: case fallback: '%s' matches more than one name at '%s': left as not found", vpath, r.path);
 				ps5::log::warning("VFS", "case fallback: %s matches more than one name at %s: left as not found", std::string(vpath).c_str(), r.path.c_str());
+			}
+
+			if (ps5_own_file(vpath, local_path))
+			{
+				ps5::ownfiles::g_watch.missed(vpath);
 			}
 
 			return {};
@@ -1999,6 +2018,11 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 		if (ps5::gowa_debug::on()) [[unlikely]]
 		{
 			ps5::gowa_debug::on_fs_open(ppu, vpath, id, flags);
+		}
+
+		if (ps5_own_file(vpath, real))
+		{
+			ps5::ownfiles::g_watch.opened(vpath);
 		}
 #endif
 
