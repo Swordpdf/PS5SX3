@@ -8,6 +8,8 @@
 //   guest SPU    a line a thread: what it waits for or where it goes in the next milliseconds, its reservation (did the data change?),
 //                mailboxes, MFC, the SPURS workload or task it runs
 //   guest SPURS  a line an instance: which workloads want SPUs and which have some
+//   guest GPU    whether the graphics chip has finished the command buffers it was given. In 123 freezes of 1.0 RPCS3 waits for the chip, for a
+//                free picture or for a submit to the driver, and nothing says whether the chip is stuck or the program
 //
 // Made for the moment of a freeze: no allocation, no wait for a lock (the id table's is tried: a freeze can be a deadlock on it), RPCS3's
 // objects are only looked at while that lock is held, the game's memory only through the kernel, which reports an error where a read of
@@ -43,12 +45,16 @@
 #include <shared_mutex>
 #include <thread>
 
+// VKCommandStream.cpp: asks g_chip's next question. Takes no lock and does not wait; false when there is nobody to ask (no Vulkan renderer).
+extern bool ps5_ask_graphics_chip();
+
 namespace ps5::gueststate::detail
 {
 	constexpr u32 c_max_ppu = 128;
 	constexpr u32 c_max_spu = 48;
 	constexpr u32 c_max_spurs = 4;
 	constexpr u32 c_looks = 8; // at where an SPU is, a millisecond apart
+	constexpr u32 c_chip_ms = 600; // for the graphics chip's answer (0.2 s of them pass between its two looks)
 
 	struct ppu_copy
 	{
@@ -678,6 +684,28 @@ namespace ps5::gueststate::detail
 		add_spurs(out, s);
 		line(out.c_str());
 	}
+
+	inline void write_chip(void (*line)(const char*))
+	{
+		for (u32 ms = 0; g_chip.answered != g_chip.asked && ms < c_chip_ms; ms++)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+
+		text out;
+		out.add("  guest GPU: ");
+
+		if (g_chip.answered == g_chip.asked)
+		{
+			add_chip(out, g_chip);
+		}
+		else
+		{
+			out.add("no answer within %.1f s: the thread that asks the driver (Vulkan Driver Manager) does not come back either", c_chip_ms / 1000.);
+		}
+
+		line(out.c_str());
+	}
 }
 
 namespace ps5::gueststate
@@ -718,6 +746,7 @@ namespace ps5::gueststate
 		copy_rsx(reader);
 		idm::select<named_thread<ppu_thread>>([](u32, named_thread<ppu_thread>& ppu) { copy_ppu(ppu); }, idm::unlocked);
 		idm::select<named_thread<spu_thread>>([&](u32, named_thread<spu_thread>& spu) { copy_spu(reader, spu); }, idm::unlocked);
+		const bool asked = ps5_ask_graphics_chip();
 
 		for (u32 i = 0; i < c_looks && g_spus; i++)
 		{
@@ -749,6 +778,11 @@ namespace ps5::gueststate
 			text out;
 			out.add("  guest: not listed: %u SPU threads of groups that do not run, %u threads too many", g_resting_spus, g_left_out);
 			line(out.c_str());
+		}
+
+		if (asked)
+		{
+			write_chip(line);
 		}
 	}
 }

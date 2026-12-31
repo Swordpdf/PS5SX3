@@ -13,6 +13,11 @@
 #include "Emu/RSX/RSXThread.h"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "VKGSRender.h"
+#include "ps5/platform/ps5_guest_state_text.h"
+#endif
+
 namespace vk
 {
 	// global submit guard to prevent race condition on queue submit
@@ -87,6 +92,44 @@ namespace vk
 		queue_submit_impl(*packet);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): has the graphics chip finished what it was given? The hang watch asks when a game's picture stops
+	// (ps5/platform/ps5_guest_state.h). The driver is asked here, because it may not answer while another thread's submit does not come back.
+	static void ps5_answer_hang_watch()
+	{
+		ps5::gueststate::chip_question& chip = ps5::gueststate::g_chip;
+		const u32 question = chip.asked;
+
+		if (question == chip.answered)
+		{
+			return;
+		}
+
+		if (const auto render = dynamic_cast<VKGSRender*>(rsx::get_current_renderer()))
+		{
+			for (u32 look = 0; look < 2; look++)
+			{
+				chip.drawing[look] = render->ps5_drawing_work();
+				chip.copying[look] = render->ps5_copying_work();
+
+				if (look == 0 && (chip.drawing[0].unfinished || chip.copying[0].unfinished))
+				{
+					thread_ctrl::wait_for(200'000);
+				}
+			}
+
+			chip.answered = question;
+		}
+	}
+
+	void driver_manager_t::ps5_ask()
+	{
+		ps5::gueststate::g_chip.asked++;
+		m_wake_event++;
+		m_wake_event.notify_one();
+	}
+#endif
+
 	void driver_manager_t::operator()()
 	{
 		while (thread_ctrl::state() != thread_state::aborting)
@@ -103,6 +146,9 @@ namespace vk
 				m_completed_signal.notify_all();
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_answer_hang_watch();
+#endif
 			thread_ctrl::wait_on(m_wake_event, wake_token);
 		}
 	}
@@ -147,3 +193,17 @@ namespace vk
 		}
 	}
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+bool ps5_ask_graphics_chip()
+{
+	const auto manager = g_fxo->try_get<vk::driver_manager_thread>();
+
+	if (manager)
+	{
+		manager->ps5_ask();
+	}
+
+	return manager != nullptr;
+}
+#endif

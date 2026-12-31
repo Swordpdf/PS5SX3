@@ -329,6 +329,12 @@ public:
 	// Misc
 	bool is_current_program_interpreted() const override;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): how far the graphics chip is with the command buffers it was given, for the hang watch (VKCommandStream.cpp)
+	ps5::gueststate::chip_work ps5_drawing_work() { return m_primary_cb_list.ps5_look(); }
+	ps5::gueststate::chip_work ps5_copying_work() { return m_secondary_cb_list.ps5_look(); }
+#endif
+
 protected:
 	void clear_surface(u32 mask) override;
 	void begin() override;

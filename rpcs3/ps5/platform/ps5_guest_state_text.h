@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -485,5 +486,85 @@ namespace ps5::gueststate
 		}
 
 		out.add("; with nothing to do 0x%08x", idle);
+	}
+
+	// How far the graphics chip is with a command buffer, as its fence says.
+	enum class buffer_state : u8
+	{
+		unused,
+		not_given,  // it waits for the thread that submits, or the driver's submit has not come back with it
+		unfinished,
+		finished,   // and RPCS3 has not noticed yet
+	};
+
+	struct chip_work
+	{
+		u32 not_given = 0;
+		u32 unfinished = 0;
+		u32 finished = 0;
+		u32 oldest = 0; // the oldest unfinished one: how many were begun after it
+	};
+
+	// `state(i)`: of the i-th last begun of `count` command buffers.
+	template <typename F>
+	chip_work look_at_buffers(u32 count, F&& state)
+	{
+		chip_work work;
+
+		for (u32 i = 0; i < count; i++)
+		{
+			switch (state(i))
+			{
+			case buffer_state::unused:
+				break;
+			case buffer_state::not_given:
+				work.not_given++;
+				break;
+			case buffer_state::unfinished:
+				work.unfinished++;
+				work.oldest = i;
+				break;
+			case buffer_state::finished:
+				work.finished++;
+				break;
+			}
+		}
+
+		return work;
+	}
+
+	// The hang watch's question to the graphics chip, and the answer. RPCS3's thread for finished command buffers (vk::driver_manager_t) asks the
+	// driver: a call into the driver may not come back while another thread's submit does not, and the watch has to go on.
+	struct chip_question
+	{
+		std::atomic<u32> asked{0};    // the number of the last question ...
+		std::atomic<u32> answered{0}; // ... and of the last one that was answered; what is below belongs to it
+		chip_work drawing[2];         // at once and, when something was unfinished, 0.2 s later
+		chip_work copying[2];
+	};
+
+	inline chip_question g_chip;
+
+	inline void add_chip_work(text& out, const char* what, const chip_work& work)
+	{
+		out.add("%s %u not finished by the chip", what, work.unfinished);
+
+		if (work.unfinished)
+		{
+			out.add(" (%u begun after the oldest of them)", work.oldest);
+		}
+
+		out.add(", %u finished, %u not given to it", work.finished, work.not_given);
+	}
+
+	inline void add_chip(text& out, const chip_question& chip)
+	{
+		add_chip_work(out, "command buffers: drawing", chip.drawing[0]);
+		add_chip_work(out, "; copying", chip.copying[0]);
+
+		if (chip.drawing[0].unfinished || chip.copying[0].unfinished)
+		{
+			out.add("; 0.2 s later %u (%u) and %u (%u) not finished", chip.drawing[1].unfinished, chip.drawing[1].oldest, chip.copying[1].unfinished, chip.copying[1].oldest);
+		}
 	}
 }

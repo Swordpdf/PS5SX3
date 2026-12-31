@@ -56,6 +56,11 @@ namespace vk
 		void notify_completed(u64 eid);
 		void drain();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the hang watch has a question (ps5::gueststate::g_chip). Takes no lock.
+		void ps5_ask();
+#endif
+
 	private:
 		atomic_t<u64> m_eid_ctr = 0ull;
 		atomic_t<u64> m_last_completed_eid = 0ull;
