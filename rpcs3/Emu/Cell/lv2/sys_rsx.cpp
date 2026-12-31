@@ -632,7 +632,25 @@ void sys_rsx_ps5_deliver_event(u32 queue_id, u64& data1, u64 data2, u64& data3, 
 
 	if (user_cmd)
 	{
-		driverInfo.userCmdParam = static_cast<u32>(data3);
+		u32 number = static_cast<u32>(data3);
+
+		if (ps5::quirks::numbered_user_commands(Emu.GetTitleID()))
+		{
+			// PS5SX3 (AI-assisted): Portal 2: a VBLANK's handler may have read this label already, so never a number behind it
+			if (const u32 newer = ps5::quirks::user_command_number(number, ps5_user_command_label(*render)); newer != number)
+			{
+				static atomic_t<u64> s_newer{0};
+
+				if (const u64 n = ++s_newer; (n & (n - 1)) == 0)
+				{
+					sys_rsx.warning("PS5: user command 0x%x reaches its handler as 0x%x, the RSX is that far already (%llu so far)", number, newer, n);
+				}
+
+				number = newer;
+			}
+		}
+
+		driverInfo.userCmdParam = number;
 		data3 = 0;
 	}
 }

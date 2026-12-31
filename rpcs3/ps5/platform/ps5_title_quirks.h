@@ -185,6 +185,17 @@ namespace ps5::quirks
 		return number - label - 1 < k_user_command_label_span && since_us < k_user_command_label_wait_us;
 	}
 
+	// PS5SX3 (AI-assisted): the number the handler of user command `number` gets while the label holds `label`: the label's once that is further (at
+	// most 32, the size of the event queue). The handler stops the game with a trap when its number is behind the last frame finished, and a
+	// VBLANK served while the command's event still waited has finished frames up to a later label: 2 crashes on 2 consoles in 1.0 (command 0xef2
+	// after frame 0xef3, 0x4f4 after 0x4f5). Possible since TB17.1, which hands over each command's own number and no longer makes the RSX wait
+	// for the handler (Test Drive Unlimited 2 needs that). The next command then brings a number that is finished already. The handler lets that
+	// pass, and a PS3 gives it such numbers too: from a VBLANK served just before the command.
+	constexpr unsigned user_command_number(unsigned number, unsigned label)
+	{
+		return label - number <= k_user_command_label_span ? label : number;
+	}
+
 	// PS5SX3 TB19.2: games restarted once by themselves when their frames stop right after the start (Blur's first start: its frames stop
 	// for good after 3 when the SPU cache is empty, on every console since TB17.2 (27 of 27 such starts in the reports TB17.2-TB19), while
 	// a start with the cache that run leaves behind goes through: TB18-TB19's second starts built 3600-4300 new SPU programs and played).
