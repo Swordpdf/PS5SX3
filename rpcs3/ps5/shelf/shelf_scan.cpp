@@ -149,6 +149,11 @@ namespace shelf
 		// PS5SX3 (AI-assisted, 2026-12-31): a PSN game of which only the update is installed (shelf_library.h, base_game_file).
 		constexpr const char* k_problem_update_only = "Only this game's update is installed, not the game itself: install the game's own package (.pkg) too";
 
+		// (AI-assisted) A game's folder a file manager on the console is still copying: its name ends in this until the copy is done, and is another
+		// one then. With 1.0 games were started from such a folder on 12 consoles: 8 times it was gone by then, 3 times the game lacked files.
+		constexpr std::string_view k_copying = ".ava-part";
+		constexpr const char* k_problem_copying = "The copy of this game is not finished: once it is, choose Scan for games";
+
 		// A found game (a candidate that read as one), with what identifies the state of its files.
 		struct found
 		{
@@ -1007,6 +1012,12 @@ namespace shelf
 				return {};
 			}
 
+			if (with_slash(c.path).find(std::string(k_copying) + "/") != std::string::npos)
+			{
+				why = fmt::format("%s is still being copied (its name ends in %s until that is done)", c.path, k_copying);
+				return k_problem_copying;
+			}
+
 			const std::string disc = disc_folder_of(c);
 			const std::string boot = c.kind == "Installed" ? c.boot_path : boot_file_of_folder(c.path);
 			// (PS5SX3 TB18.1: an installed PS1 Classic's ISO.BIN.EDAT is looked at for its licence; another .EDAT is not)
@@ -1835,6 +1846,8 @@ namespace shelf
 	}
 
 	const char* const k_problem_image_without_key = k_problem_no_key;
+	const char* const k_problem_drive_gone = "This game's drive is not connected: connect it, and its games are in the list again";
+	const char* const k_problem_files_gone = "This game's files are no longer there: they were moved, renamed or deleted";
 
 	bool image_program_reads(const std::string& path)
 	{

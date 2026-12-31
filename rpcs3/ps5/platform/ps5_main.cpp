@@ -3131,7 +3131,12 @@ namespace
 				ps5::platform::notify("RPCS3: game not found: " + ascii(target.path));
 			}
 
-			return {"not found", false};
+			// (AI-assisted) What the launcher tells the person ("not found" alone gave no reason): the list of games was made before the drive was
+			// taken off, half of the 74 such starts with 1.0, or before the game's folder was moved, renamed or deleted.
+			const std::string drive = ps5::hdd0::drive_of(target.path);
+			const bool drive_gone = !drive.empty() && !ps5::hdd0::mounted(drive);
+			ps5::log::info("BOOT", "%s", drive_gone ? (drive + ": no drive is connected there").c_str() : "it was moved, renamed or deleted since the last look for games");
+			return {"not found", false, false, false, 0.0, false, drive_gone ? shelf::k_problem_drive_gone : shelf::k_problem_files_gone};
 		}
 
 		// PS5SX3 TB19: the previous game's dedicated PPU core, if it did not end through the end of this function

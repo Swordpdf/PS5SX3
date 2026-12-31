@@ -118,6 +118,10 @@ namespace shelf
 	extern const char* const k_problem_image_without_key;
 	bool image_program_reads(const std::string& path);
 
+	// What the start of a game says that is not there any more: the drive it was on is not connected, or its files were moved. (AI-assisted)
+	extern const char* const k_problem_drive_gone;
+	extern const char* const k_problem_files_gone;
+
 	// PS5SX3 TB18.10: the languages a game lists in its PARAM.SFO (`path` as RPCS3 is given it: a disc image, a game's folder, its
 	// USRDIR/EBOOT.BIN), for shelf::for_game_languages: bit n for a TITLE_%02d n that is not empty, in the game's PARAM.SFO or in its update's
 	// (dev_hdd0/game/<ID>, for a disc game). nullopt when there is no PARAM.SFO to read (an image that does not open, a path gone).
