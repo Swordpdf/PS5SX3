@@ -943,6 +943,32 @@ bool iso_file_decryption::init(const std::string& path, iso_archive* archive)
 	// Ensure the region count is a proper value
 	if (region_count < 1 || region_count > 127) // It's non-PS3ISO
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// An image made of a PS3 game's folder with an ordinary tool has no region table (its first sectors are empty), and nothing in it is
+		// encrypted: it reads as it is. (1.0: images with the serials of 36 PS3 games in their names on 62 consoles, taken for no game; on eleven
+		// of these consoles the same game ran later from a folder.) Any other is another console's: what is at its top says whose. (AI-assisted)
+		if (archive && archive->retrieve("PS3_GAME/PARAM.SFO"))
+		{
+			iso_log.warning("init: no region table (region_count=%lu), and a PS3 game in it: read as it is: '%s'", region_count, path);
+			return true;
+		}
+
+		if (archive)
+		{
+			std::string top;
+
+			for (u32 i = 0; const auto& child : archive->root().children)
+			{
+				if (child && child->metadata.name != "." && child->metadata.name != ".." && i++ < 6)
+				{
+					top += (top.empty() ? "" : ", ") + child->metadata.name;
+				}
+			}
+
+			iso_log.error("init: no PS3 disc's image (region_count=%lu; at its top: %s): '%s'", region_count, top, path);
+			return false;
+		}
+#endif
 		iso_log.error("init: Failed to read region information (region_count=%lu): '%s'", region_count, path);
 		return false;
 	}
@@ -1594,7 +1620,23 @@ iso_archive::iso_archive(const std::string& path)
 
 	if (!is_iso_file(*file))
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// What it is instead, for the log: its first bytes and those at 32 KiB ("BEA01": an image with a UDF file system alone). Images named
+		// after two PS3 games are among them (1.0: twelve consoles). (AI-assisted)
+		std::array<u8, 8> first{};
+		std::array<u8, 8> volume{};
+
+		if (*file)
+		{
+			file->read_at(0, first.data(), first.size());
+			file->read_at(ISO_DESCRIPTORS_OFFSET, volume.data(), volume.size());
+		}
+
+		iso_log.error("iso_archive: Failed to recognize ISO file: '%s' (%llu bytes; it starts with %s, at 32 KiB with %s)", path, *file ? file->size() : 0,
+			fmt::buf_to_hexstring(first.data(), first.size()), fmt::buf_to_hexstring(volume.data(), volume.size()));
+#else
 		iso_log.error("iso_archive: Failed to recognize ISO file: '%s'", path);
+#endif
 		invalidate();
 		return;
 	}

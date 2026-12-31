@@ -1098,11 +1098,13 @@ namespace shelf
 				// TB9: an encrypted image that lists as a game (PARAM.SFO and the pictures are in its unencrypted regions) but cannot start: its
 				// EBOOT.BIN does not read without a key that fits. TB8: 18 starts on 11 consoles ended "did not boot: Invalid file or folder",
 				// and only then said why; the game says it in the list now, and the start says it instead of trying.
+				// (An image without a region table: made of files that were still encrypted, which no key decrypts any more. AI-assisted)
 				if (eboot_reads(archive, folder) == 0)
 				{
-					g.problem = key_problem(c.path);
+					g.problem = archive.decryption() && !archive.decryption()->has_regions() ? std::string(k_problem_encrypted_folder) : key_problem(c.path);
 					ps5::log::info("SHELF", "%s: encrypted, and %s: it is listed with the reason, and not started", c.path.c_str(), g.problem == k_problem_bad_key ?
-						"no .dkey or .key file found decrypts it (the ISO log line of find_key names those tried)" :
+						"no .dkey or .key file found decrypts it (the ISO log line of find_key names those tried)" : g.problem == k_problem_encrypted_folder ?
+						"made of files copied out of a disc image without decrypting it" :
 						"no .dkey or .key file next to it, above it or in RPCS3's redump key folder");
 				}
 			}

@@ -96,6 +96,7 @@ public:
 	const std::string& key_rule() const { return m_key_rule; }
 
 	iso_encryption_type get_enc_type() const { return m_enc_type; }
+	bool has_regions() const { return !m_region_info.empty(); } // PS5SX3: false for an image without a PS3 disc's region table
 
 	bool init(const std::string& path, iso_archive* archive = nullptr);
 	bool decrypt(u64 offset, const std::span<u8> buffer, const std::string& name);
