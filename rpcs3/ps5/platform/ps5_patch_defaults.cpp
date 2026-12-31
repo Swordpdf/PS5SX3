@@ -12,6 +12,7 @@
 #include "ps5/platform/ps5_rpcs3_db_fetch.h"
 
 #include "ps5/filesystem/ps5_paths.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/launcher/ps5_launcher_framegen.h"
 #ifdef HAVE_VULKAN
@@ -91,8 +92,9 @@ namespace
 	// PS5SX3 (AI-assisted): the title's patch database cannot be read, so the game starts without any patch of the title's (60 fps ones, and the ones a game
 	// needs). 1.0 told nobody: 54 reports from 30 consoles. Two consoles' copies of PS5SX3 lack files. The other 28 have PS5SX3 on a USB drive or in another
 	// folder than /data/homebrew, and the settings per game were gone too, mostly for that run only. What takes the files away is not known: the log says at
-	// each start what is still there and the error of what is not. The person is told once a run.
-	std::string say_unreadable(const std::string& path)
+	// each start what is still there and the error of what is not. `kept`: the game gets what the launcher kept of it (ps5_title_files.h); else the person is
+	// told, once a run.
+	std::string say_unreadable(const std::string& path, bool kept)
 	{
 		const auto error_of = [](const std::string& p)
 		{
@@ -107,12 +109,13 @@ namespace
 		const std::string dir = ps5::paths::executable_dir();
 		const int patches = error_of(path), program = error_of(dir + "eboot.bin");
 		const std::string why = words(patches);
-		ps5::log::warning("PAT", "the title's own patches cannot be read, the game starts without them: %s: %s; %sgame_configs: %s; %seboot.bin: %s; %s: %s", path.c_str(),
-			why.c_str(), dir.c_str(), words(error_of(dir + "game_configs")).c_str(), dir.c_str(), words(program).c_str(), dir.c_str(), words(error_of(dir)).c_str());
+		ps5::log::warning("PAT", "the title's own patches cannot be read, the game starts %s: %s: %s; %sgame_configs: %s; %seboot.bin: %s; %s: %s",
+			kept ? "with the ones kept in memory" : "without them", path.c_str(), why.c_str(), dir.c_str(), words(error_of(dir + "game_configs")).c_str(), dir.c_str(),
+			words(program).c_str(), dir.c_str(), words(error_of(dir)).c_str());
 
 		static std::atomic<bool> s_told = false;
 
-		if (!s_told.exchange(true))
+		if (!kept && !s_told.exchange(true))
 		{
 			const bool incomplete = patches == ENOENT && !program; // PS5SX3's program is there and the file is not: not all of its folder was copied
 			ps5::toast::rich_toast t;
@@ -122,7 +125,7 @@ namespace
 			ps5::toast::post(std::move(t));
 		}
 
-		return why;
+		return why + (kept ? ", the ones kept in memory are used" : "");
 	}
 
 	size_t count_patches(const patch_engine::patch_map& map)
@@ -162,7 +165,7 @@ namespace
 	// and the rows for every game, as parse() keeps them. They go after the database list's rows.
 	std::vector<ps5::patchdefaults::row> own_rows_for(const std::string& serial)
 	{
-		fs::file file(ps5::patchdefaults::own_list_file());
+		const fs::file file = ps5::titlefiles::open(ps5::patchdefaults::own_list_file());
 
 		if (!file || file.size() > (1u << 20))
 		{
@@ -175,7 +178,7 @@ namespace
 	ps5::patchdefaults::game_patches read_list_for(const std::string& serial)
 	{
 		ps5::patchdefaults::game_patches out;
-		fs::file file(ps5::patchdefaults::list_file());
+		const fs::file file = ps5::titlefiles::open(ps5::patchdefaults::list_file());
 
 		if (!file || file.size() > (16u << 20))
 		{
@@ -425,7 +428,7 @@ void ps5_patch_defaults_fill(patch_engine::patch_map& config_map)
 		s_boot = boot_state{};
 		s_boot.serial = serial;
 		const std::string path = ps5::patchdefaults::list_file();
-		fs::file file(path);
+		const fs::file file = ps5::titlefiles::open(path);
 
 		if (file && file.size() <= (16u << 20))
 		{
@@ -810,18 +813,18 @@ bool ps5_patch_borrow(const std::string& hash, const std::string& description)
 void ps5_append_shipped_patches(patch_engine::patch_map& map)
 {
 	const std::string path = ps5::patchdefaults::patch_file();
-
-	if (!fs::is_file(path))
-	{
-		const std::string why = say_unreadable(path);
-		std::lock_guard lock(s_mutex);
-		s_unreadable = why;
-		return;
-	}
+	const fs::file database = ps5::titlefiles::open(path);
+	const std::string unreadable = database && fs::is_file(path) ? std::string() : say_unreadable(path, !!database);
 
 	{
 		std::lock_guard lock(s_mutex);
-		s_unreadable.clear();
+		s_unreadable = unreadable;
+
+		if (!database)
+		{
+			return;
+		}
+
 		s_boot.shipped_duplicates = 0;
 		s_boot.shipped_replaced = 0;
 		s_boot.downloaded_duplicates = 0;
@@ -843,15 +846,15 @@ void ps5_append_shipped_patches(patch_engine::patch_map& map)
 
 	const size_t before = count_patches(map);
 	const auto start = std::chrono::steady_clock::now();
-	const bool ok = patch_engine::load(map, path);
+	const bool ok = patch_engine::load(map, path, database.to_string());
 	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 	const size_t after = count_patches(map);
 
 	// PS5SX3's own patches (the ones RPCS3's database does not have, game_patches/ps5sx3_patches.yml), after the database. A few: logged as
 	// RPCS3 logs any patch file.
 	const std::string own = ps5::patchdefaults::own_patch_file();
-	const bool own_there = fs::is_file(own);
-	const bool own_ok = !own_there || patch_engine::load(map, own);
+	const fs::file own_file = ps5::titlefiles::open(own);
+	const bool own_ok = !own_file || patch_engine::load(map, own, own_file.to_string());
 	const size_t own_added = count_patches(map) - after;
 
 	std::lock_guard lock(s_mutex);
@@ -861,7 +864,7 @@ void ps5_append_shipped_patches(patch_engine::patch_map& map)
 	ps5::log::info("PAT", "shipped patch database %s: %zu patch(es) added, %zu already in your own patch files (yours are kept), %zu newer than yours (used instead), %lld ms%s",
 		path.c_str(), s_boot.shipped_added, s_boot.shipped_duplicates, s_boot.shipped_replaced, ms, ok ? "" : "; the file has errors (see RPCS3.log)");
 
-	if (own_there)
+	if (own_file)
 	{
 		ps5::log::info("PAT", "PS5SX3's own patches %s: %zu patch(es) added%s", own.c_str(), own_added, own_ok ? "" : "; the file has errors (see RPCS3.log)");
 	}

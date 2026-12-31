@@ -19,6 +19,7 @@
 #include "ps5/shelf/shelf_versions.h"
 #include "ps5_launcher_switches.h"
 
+#include <atomic>
 #include <functional>
 #include <optional>
 #include <set>
@@ -137,6 +138,13 @@ namespace ps5::launcher
 	// What RPCS3's config database recommends for known games (/app0/game_configs_wiki/, from rpcs3/ps5/title/game_configs_wiki; the folder
 	// is not there when it was taken out of the title: then none of it is used).
 	std::string game_configs_wiki_dir();
+
+	// PS5SX3 (AI-assisted): with the title on a USB drive or in another folder than its usual one, its folder can go away while it runs
+	// (ps5_title_files.h): its patch files, and its settings for these games, are kept in memory while they can be read. Nothing is kept when the
+	// title runs from its usual folder. The scan's job keeps the patches and the settings of the library's games (until `cancel` says stop); the
+	// disc in the drive and a game that starts have theirs kept too.
+	void keep_title_patches();
+	void keep_title_settings(const std::vector<std::string>& title_ids, const std::atomic<bool>* cancel = nullptr);
 
 	// boot.txt's "shelf-scan" line: scans twice (the second scan must find everything remembered) and logs every game found
 	// with what the launcher would show, so a console's library can be checked without the interface. Returns a line for

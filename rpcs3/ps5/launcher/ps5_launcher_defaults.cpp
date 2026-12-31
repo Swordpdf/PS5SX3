@@ -13,6 +13,7 @@
 #include "ps5_launcher.h"
 
 #include "ps5/filesystem/ps5_paths.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_game_options.h"
 #include "ps5/platform/ps5_platform.h"
@@ -42,7 +43,7 @@ namespace ps5::launcher
 		// The file as a YAML map, or an undefined node (a missing, odd or big file).
 		bool load_map(const std::string& path, YAML::Node& out)
 		{
-			fs::file file(path);
+			const fs::file file = ps5::titlefiles::open(path);
 
 			if (!file || file.size() > (4u << 20))
 			{
@@ -73,7 +74,7 @@ namespace ps5::launcher
 		{
 			if (!game.title_id.empty())
 			{
-				if (const fs::file file(with_slash(game_configs_dir()) + "config_" + game.title_id + ".yml"); file && file.size() <= (4u << 20))
+				if (const fs::file file = ps5::titlefiles::open(with_slash(game_configs_dir()) + "config_" + game.title_id + ".yml"); file && file.size() <= (4u << 20))
 				{
 					return shelf::required_from_shipped(file.to_string(), chosen);
 				}

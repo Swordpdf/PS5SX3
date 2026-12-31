@@ -18,6 +18,7 @@
 #include "ps5_launcher_versions.h"
 
 #include "ps5/filesystem/ps5_paths.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_firmware.h"
 #include "ps5/platform/ps5_pkg.h"
@@ -890,7 +891,7 @@ namespace ps5::launcher
 		// then in `entries`. RPCS3 takes a key without a list (a null) as no key, and so does this.
 		bool read_library_list(const std::string& path, std::vector<std::string>& entries)
 		{
-			fs::file file(path);
+			const fs::file file = ps5::titlefiles::open(path);
 
 			if (!file || file.size() > (4u << 20))
 			{

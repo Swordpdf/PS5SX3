@@ -2964,6 +2964,14 @@ namespace ps5::launcher
 						}
 					}
 
+					std::vector<std::string> ids;
+
+					for (const shelf::game_entry& g : games)
+					{
+						ids.push_back(g.title_id);
+					}
+
+					keep_title_settings(ids, &ctx.cancel);
 					return games;
 				};
 
@@ -3050,6 +3058,7 @@ namespace ps5::launcher
 				};
 
 				std::set<std::string> changed;
+				keep_title_patches(); // (first: packages can take minutes)
 
 				if (packages)
 				{
@@ -3711,6 +3720,11 @@ namespace ps5::launcher
 						now.error.empty() ? "" : ", ", now.error.c_str(), now.st == shelf::disc_view::state::ready ? fmt::format(", %s", now.launch).c_str() : "",
 						now.st == shelf::disc_view::state::ready ? (now.game >= 0 ? " (in the library)" : " (not in the library yet)") : "",
 						now.mode.empty() ? "" : fmt::format("; this time: %s%s", now.mode == "play" ? "from the disc" : "copy", now.copied ? ", a finished copy there" : "").c_str());
+
+					if (!now.id.empty())
+					{
+						keep_title_settings({now.id}); // (its game may not be in the library)
+					}
 				}
 
 				ui.set_disc(now);
@@ -5353,6 +5367,8 @@ namespace ps5::launcher
 				continue;
 			}
 #endif
+
+			keep_title_settings({game.title_id}); // (the scan that was just stopped may not have come to it)
 
 			// What is known to help the game (the recommended settings) is decided first, from the files as they are before anything is written, and
 			// told to the three that use it: the game's custom configuration, the patch engine (the patches and the settings of the frame-rate

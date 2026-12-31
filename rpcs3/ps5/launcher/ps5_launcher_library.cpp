@@ -9,6 +9,7 @@
 #include "ps5_launcher_trophies.h"
 
 #include "ps5/filesystem/ps5_paths.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_rpcs3_db_fetch.h"
 #include "ps5/platform/ps5_trophies.h"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <ctime>
 #include <set>
 
@@ -448,8 +450,56 @@ namespace ps5::launcher
 			return ps5::rpcs3db::downloaded_configs_dir();
 		}
 
-		const std::string dir = ps5::paths::executable_dir() + "game_configs_wiki/";
-		return fs::is_dir(dir) ? dir : std::string{};
+		return ps5::paths::executable_dir() + "game_configs_wiki/";
+	}
+
+	void keep_title_patches()
+	{
+		if (!ps5::paths::title_folder().empty())
+		{
+			return;
+		}
+
+		namespace pd = ps5::patchdefaults;
+		size_t kept = 0;
+
+		for (const std::string& path : {pd::list_file(), pd::own_list_file(), pd::own_patch_file(), pd::patch_file()})
+		{
+			kept += ps5::titlefiles::keep(path);
+		}
+
+		ps5::log::info("LAUNCHER", "the title's own files kept in memory (it does not run from its usual folder): %zu of 4 patch files", kept);
+	}
+
+	void keep_title_settings(const std::vector<std::string>& title_ids, const std::atomic<bool>* cancel)
+	{
+		if (!ps5::paths::title_folder().empty())
+		{
+			return;
+		}
+
+		const auto start = std::chrono::steady_clock::now();
+		size_t games = 0;
+		size_t kept = 0;
+
+		for (const std::string& id : title_ids)
+		{
+			if (cancel && cancel->load())
+			{
+				break; // (a game is started, which waits for this)
+			}
+
+			if (!id.empty())
+			{
+				const std::string name = "config_" + id + ".yml";
+				games++;
+				kept += ps5::titlefiles::keep(game_configs_dir() + name);
+				kept += ps5::titlefiles::keep(ps5::paths::executable_dir() + "game_configs_wiki/" + name);
+			}
+		}
+
+		ps5::log::info("LAUNCHER", "the title's own files kept in memory: %zu with the settings of %zu game(s), in %.2f s", kept, games,
+			std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 	}
 
 	namespace
