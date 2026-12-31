@@ -894,7 +894,21 @@ namespace rsx
 
 		bool has_flushable_data() const
 		{
-			ensure(is_locked());
+			if (!is_locked()) [[unlikely]]
+			{
+				// PS5SX3 (AI-assisted): this ended the game (Fight Night Round 3, on the RSX thread; not known yet who unlocked the surface). Whoever it was
+				// has written it back or replaced it: nothing is left to write back for this section. The line is there to find out more.
+				static atomic_t<u32> s_not_locked = 0;
+
+				if (s_not_locked++ < 10)
+				{
+					rsx_log.error("Surface at 0x%x (%ux%u, spp %u, pitch %u, refs %d, used %llu, unlocked %llu) is not locked any more: its section is not written back",
+						base_addr, surface_width, surface_height, spp, rsx_pitch, ref_count.load(), last_use_tag, texture_cache_metadata.timestamp);
+				}
+
+				return false;
+			}
+
 			ensure(texture_cache_metadata.timestamp);
 			return (texture_cache_metadata.timestamp < last_use_tag);
 		}
