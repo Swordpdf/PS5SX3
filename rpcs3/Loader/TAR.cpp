@@ -363,6 +363,14 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 								}
 
 								filedata_read_pos++;
+
+#ifdef RPCS3_PLATFORM_PS5
+								// PS5SX3 (AI-assisted): let go of what is copied. This thread alone reads the archive until it is joined, and never goes
+								// back in it. Without this the whole file stayed in file_data's one buffer, which doubles as it grows: for a game cache of
+								// 1.5 GB or more in a savestate the next step was a single block of 2944 MiB. After a long run the console often has no
+								// such piece any more (std::bad_alloc in this thread); right after a start it mostly has, and the same savestate loads.
+								file_data->breathe();
+#endif
 							}
 						});
 					}
