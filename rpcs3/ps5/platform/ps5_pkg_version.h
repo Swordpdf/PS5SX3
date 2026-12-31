@@ -330,6 +330,15 @@ namespace ps5::pkg
 		return content_type == 0x05 && category == "HG" && patch && version_number(version, number) && number > 1.0;
 	}
 
+	// Whether a downloaded game's own package (`id` at `version`), installed just now, went in over what a marker stands for: a newer version of the
+	// same title, its update. The folder holds the older files then, while the marker went on saying that the update is installed: it never came
+	// back, and the launcher fetched it again at every start for nothing (1.0: Grand Theft Auto IV, NPUB30702). (AI-assisted)
+	inline bool went_over_update(const std::string& id, const std::string& version, const std::string& marker_id, const std::string& marker_version)
+	{
+		double mine = 0, theirs = 0;
+		return !id.empty() && id == marker_id && version_number(version, mine) && version_number(marker_version, theirs) && theirs > mine;
+	}
+
 	// PS5SX3 TB18: the order the launcher's pass installs the packages it found in (ps5/launcher/ps5_launcher_packages.cpp): by title, then
 	// by kind (a licence, a game before its updates, the updates, then the DLC), the updates oldest first (an update may need the one before
 	// it installed), and of two updates at one version the bigger first. The name decided that last step until TB17, and a re-signed copy of an

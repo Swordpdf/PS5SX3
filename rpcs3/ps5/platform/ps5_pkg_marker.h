@@ -56,6 +56,13 @@ namespace ps5::pkg::marker
 		return lines.empty() ? std::string() : std::string(lines[0]);
 	}
 
+	// The second line: the version it was installed at. (AI-assisted)
+	inline std::string version(std::string_view text)
+	{
+		const std::vector<std::string_view> lines = lines_of(text);
+		return lines.size() < 2 ? std::string() : std::string(lines[1]);
+	}
+
 	// The package files the marker names: its "package <digest> <path>" lines' paths and its "installed from <path>, <seconds> s" line's (each
 	// once, in the marker's order).
 	inline std::vector<std::string> files(std::string_view text)

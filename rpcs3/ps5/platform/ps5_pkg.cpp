@@ -990,6 +990,29 @@ namespace ps5::pkg
 			}
 		}
 
+		// (AI-assisted) A downloaded game's own package went in over its update: that update is not there any more, and the next look for packages (or
+		// for updates) puts it back. Not when Game version asked for this version.
+		if (!opt.again && package.kind == "Game" && package.category == "HG" && !psn_game_update(package.content_type, package.category, package.patch, package.version))
+		{
+			for (const auto& entry : fs::dir(marker_dir()))
+			{
+				if (entry.is_directory || !entry.name.ends_with(".installed"))
+				{
+					continue;
+				}
+
+				const std::string file = marker_dir() + entry.name;
+				const fs::file f(file);
+				const std::string text = f ? f.to_string() : std::string();
+
+				if (went_over_update(package.title_id, package.version, ps5::pkg::marker::title_id(text), ps5::pkg::marker::version(text)) && fs::remove_file(file))
+				{
+					ps5::log::info("PKG", "%s: it went in over its update %s, which installs again at the next look for packages", label.c_str(),
+						ps5::pkg::marker::version(text).c_str());
+				}
+			}
+		}
+
 		end_record(ps5::pkg::start::ending::installed);
 		ps5::log::info("PKG", "%s installed in %.1f s%s", label.c_str(), seconds, boot_hint.c_str());
 
