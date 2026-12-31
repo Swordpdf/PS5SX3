@@ -671,6 +671,12 @@ namespace ps5::launcher
 				}
 			}
 
+			// After 1.0: the disc in the drive says no version: the mark of its first start names it (AI-assisted)
+			if (f.base_version.empty())
+			{
+				f.base_version = disc_started_version(id);
+			}
+
 			if (sfo.there && sfo.category == "GD" && (f.base_version.empty() || shelf::version_value(sfo.app_ver) > shelf::version_value(f.base_version) + 1e-9))
 			{
 				f.installed = sfo.app_ver;

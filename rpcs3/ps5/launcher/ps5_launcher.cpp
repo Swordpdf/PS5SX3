@@ -4460,6 +4460,9 @@ namespace ps5::launcher
 					{
 						// PS5SX3 TB15.3: Game version's card: the versions, then the change to the one chosen (on the scan's job, as a package).
 						const auto it = std::find_if(app.games.begin(), app.games.end(), [&](const shelf::game_entry& g) { return g.key == action.key; });
+						// After 1.0: or the disc in the drive, as it is played from there (as Clear caches', below)
+						shelf::game_entry disc_game;
+						const bool is_disc = it == app.games.end() && disc_in_drive_game(app.disc.view(), action.key, disc_game);
 						const char* why = any_game_running() ? "The game is running. Close it first." :
 							app.scan.busy() || installing() || app.uninstall.deleting() || app.gd.busy() || app.caches.busy() || app.gd.missing() ?
 							"The version cannot change while games are looked for, a package installs or a game is deleted. Try again in a moment." : nullptr;
@@ -4469,7 +4472,7 @@ namespace ps5::launcher
 							ps5::log::warning("VER", "Game version of %s refused: %s", action.key.c_str(), why);
 							ui.version_refused(why);
 						}
-						else if (it == app.games.end())
+						else if (it == app.games.end() && !is_disc)
 						{
 							ui.version_refused("This game has no title ID, so it has no updates.");
 						}
@@ -4478,8 +4481,8 @@ namespace ps5::launcher
 							ps5::log::stage("launcher: Game version card for %s", action.key.c_str());
 							app.version_facts = {};
 							// PS5SX3 TB18.1: with the game's frame-rate patches (its options as they are now, a copy: asked on the menu's thread)
-							const shelf::game_state* st = app.state.find(it->key);
-							app.versions.ask(*it, app.games, [state = st ? std::optional<shelf::game_state>(*st) : std::nullopt](const shelf::game_entry& g)
+							const shelf::game_state* st = app.state.find(action.key);
+							app.versions.ask(is_disc ? disc_game : *it, app.games, [state = st ? std::optional<shelf::game_state>(*st) : std::nullopt](const shelf::game_entry& g)
 							{
 								return frame_rate_facts_for(g, state ? &*state : nullptr);
 							});
@@ -4487,7 +4490,7 @@ namespace ps5::launcher
 						else if (app.version_facts.key != action.key)
 						{
 							ps5::log::error("VER", "Game version: no facts for %s (the card's): nothing changed", action.key.c_str());
-							ui.version_finished(false, it->title, {}, "A file could not be moved, so the version did not change (logs/boot.log says which).");
+							ui.version_finished(false, is_disc ? disc_game.title : it->title, {}, "A file could not be moved, so the version did not change (logs/boot.log says which).");
 						}
 						else
 						{

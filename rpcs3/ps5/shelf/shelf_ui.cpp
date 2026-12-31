@@ -6166,14 +6166,15 @@ namespace shelf
 				add(side_row::kind::action, localize("Button Mapping"), "pad_map_game"); // TB21: this game's, over every game's
 			}
 
+			// TB15.3: the disc's version, each update, the one it is kept at (PS5SX3 TB18.1: not for a PS1 Classic, which has no PS3 updates). After
+			// 1.0: for the disc in the drive too: its updates come in by themselves, and a game's own line about old versions sends people here
+			if (!is_ps1_classic(g))
+			{
+				add(side_row::kind::action, localize("Game version"), "versions");
+			}
+
 			if (in_library)
 			{
-				// TB15.3: the disc's version, each update, the one it is kept at (PS5SX3 TB18.1: not for a PS1 Classic, which has no PS3 updates)
-				if (!is_ps1_classic(g))
-				{
-					add(side_row::kind::action, localize("Game version"), "versions");
-				}
-
 				add(side_row::kind::action, localize("Trophies"), "trophies");
 			}
 
