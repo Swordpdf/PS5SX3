@@ -646,6 +646,7 @@ namespace
 		{
 			ps5::log::try_raw("[RPCS3-PS5][TRAP] the trace trap is not skipped: the thread's return address is not in code. A program outside the title (a payload "
 				"that hooks titles as they start) most likely made a call on this thread and did not take the trap it set; start the title without that payload");
+			ps5::log::set_player_text("Another program on this PS5 (a payload) broke into PS5SX3 while it started. Start PS5SX3 again. If this comes back, start it without that payload.");
 			return false;
 		}
 
