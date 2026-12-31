@@ -1755,9 +1755,11 @@ namespace rsx
 							surface->memory_barrier(cmd, rsx::surface_access::memory_read);
 						}
 					}
-					else if (!surface->test())
+					else if (!surface->test() && !(It->first && address_is_bound(It->first)))
 					{
 						// Remove this
+						// PS5SX3 (AI-assisted): unless it is bound. The game may go on drawing to it without setting it up again: it would be freed in use, and
+						// a scale change in the same flip did not find it any more (sync_scaling_config, "Restore bindings").
 						invalidate(It->second);
 						It = data.erase(It);
 						continue;
@@ -1923,7 +1925,12 @@ namespace rsx
 				}
 
 				auto rtt = m_render_targets_storage.find(address);
-				ensure(rtt != m_render_targets_storage.end());
+				if (rtt == m_render_targets_storage.end())
+				{
+					// PS5SX3 (AI-assisted): gone since it was bound. No reason to end the game: it stays unbound, and the next draw sets its targets up
+					// again because the framebuffer was dropped (VKPresent.cpp, end of flip).
+					continue;
+				}
 
 				m_bound_render_targets[i] =
 				{
@@ -1934,14 +1941,14 @@ namespace rsx
 
 			if (const auto ds_address = dsv_bind_backup.first)
 			{
-				auto ds = m_depth_stencil_storage.find(ds_address);
-				ensure(ds != m_depth_stencil_storage.end());
-
-				m_bound_depth_stencil =
+				if (auto ds = m_depth_stencil_storage.find(ds_address); ds != m_depth_stencil_storage.end()) // PS5SX3: as above
 				{
-					ds_address,
-					Traits::get(ds->second)
-				};
+					m_bound_depth_stencil =
+					{
+						ds_address,
+						Traits::get(ds->second)
+					};
+				}
 			}
 		}
 	};
