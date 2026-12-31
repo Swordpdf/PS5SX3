@@ -29,6 +29,7 @@
 #include "Utilities/bin_patch.h"
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -151,6 +152,11 @@ namespace ps5::patchdefaults
 	{
 		return which == load_patches::all || (listed && listed->required);
 	}
+
+	// PS5SX3 (AI-assisted): whether a program's memory has everything the patch writes: a savestate's game then runs with it, although nothing was
+	// applied. `at` gives the bytes at an address, null where the program has none (they do not count). Only a patch that writes values at fixed
+	// places can be told, as every frame-rate patch with settings is: false for one with a code cave, a jump, a text or a file.
+	bool in_memory(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at);
 
 	// Turns on, in RPCS3's patch configuration, every patch the rows name (a row for a patch the person's file says nothing about is the default), except the
 	// rows whose pairing disagrees with `chosen` (they are listed in `left_out` when it is given). Returns the rows put in.

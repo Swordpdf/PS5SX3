@@ -376,6 +376,7 @@ bool ps5_patch_borrow(const std::string& hash, const std::string& description);
 void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches);
 bool ps5_patch_load_virtual(bool virtual_load);
 bool ps5_patch_load_skips(const std::string& hash, const std::string& description);
+void ps5_patch_in_savestate(const std::string& hash, const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at);
 
 // PS5SX3 TB22: PPUModule.cpp, around the apply() calls of an executable that loads (and of the SPU programs inside it): from a savestate without
 // ps5.yml "Savestate Patches" only the rows the game needs to run go in (ps5_patch_rows.h, patches_at_load); called with false, false after.
@@ -403,6 +404,32 @@ bool ps5_patch_load_skips(const std::string& hash, const std::string& descriptio
 	const ps5::patchdefaults::row* listed = s_boot.list_there ? ps5::patchdefaults::find_row(s_boot.usable, hash, description, Emu.GetTitleID(),
 		Emu.GetAppVersion()) : nullptr;
 	return !ps5::patchdefaults::applies_at_load(t_load, listed);
+}
+
+// PS5SX3 (AI-assisted): apply(), for a patch that is on and stays out of a savestate's executable (above); `at` reads the game's memory as it was saved.
+// One that the game was saved with is in it and counts as applied: a frame-rate patch needs its settings as at any other start, and RPCS3 reads the
+// game's configuration anew at this one too. 1.0 left them out: GTA V and Deadpool went on at 30 fps or less, with Vblank Rate 60, once a state was saved
+// or loaded (saving one starts the game again from it). Runs that kept 120 had it in the game's file, where a Save of the in-game menu had put it.
+void ps5_patch_in_savestate(const std::string& hash, const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at)
+{
+	if (!ps5::patchdefaults::in_memory(patch, at))
+	{
+		return; // saved without it (or it cannot be told: ps5_patch_rows.h)
+	}
+
+	{
+		std::lock_guard lock(s_mutex);
+
+		// The start this one goes on from set them, and they are gone with its configuration.
+		if (s_boot.applied.contains(hash + "\n" + patch.description))
+		{
+			s_boot.applied.clear();
+			s_boot.pairing_words.clear();
+		}
+	}
+
+	ps5::log::info("PAT", "booted from a savestate: its memory has the patch \"%s\"", patch.description.c_str());
+	ps5_patch_applied(hash, patch.description, patch.patch_version);
 }
 
 // load_config(): the list's patches for the running game, put in before the person's own patch_config.yml is read over them. PS5SX3 TB9: with the

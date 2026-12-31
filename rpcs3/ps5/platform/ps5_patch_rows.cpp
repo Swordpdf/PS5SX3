@@ -5,8 +5,11 @@
 
 #include "ps5_patch_rows.h"
 
+#include "util/endian.hpp"
+
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 
 namespace ps5::patchdefaults
@@ -395,6 +398,59 @@ namespace ps5::patchdefaults
 		}
 
 		return best;
+	}
+
+	bool in_memory(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at)
+	{
+		bool found = false;
+
+		for (const patch_engine::patch_data& p : patch.data_list)
+		{
+			if (patch.default_config_values.contains(p.original_value))
+			{
+				continue; // (a value the person sets: any may be there)
+			}
+
+			u8 want[8]{};
+			u32 size = 0;
+
+			const auto writes = [&want, &size](const auto& value)
+			{
+				size = sizeof(value);
+				std::memcpy(want, &value, sizeof(value));
+			};
+
+			switch (p.type)
+			{
+			case patch_type::alloc: continue; // (memory of its own, which a savestate has too)
+			case patch_type::byte: writes(static_cast<u8>(p.value.long_value)); break;
+			case patch_type::le16: writes(le_t<u16>(static_cast<u16>(p.value.long_value))); break;
+			case patch_type::le32: writes(le_t<u32>(static_cast<u32>(p.value.long_value))); break;
+			case patch_type::le64: writes(le_t<u64>(p.value.long_value)); break;
+			case patch_type::lef32: writes(le_t<f32>(static_cast<f32>(p.value.double_value))); break;
+			case patch_type::lef64: writes(le_t<f64>(p.value.double_value)); break;
+			case patch_type::be16: writes(be_t<u16>(static_cast<u16>(p.value.long_value))); break;
+			case patch_type::be32:
+			case patch_type::bd32: writes(be_t<u32>(static_cast<u32>(p.value.long_value))); break;
+			case patch_type::be64:
+			case patch_type::bd64: writes(be_t<u64>(p.value.long_value)); break;
+			case patch_type::bef32: writes(be_t<f32>(static_cast<f32>(p.value.double_value))); break;
+			case patch_type::bef64: writes(be_t<f64>(p.value.double_value)); break;
+			default: return false;
+			}
+
+			if (const u8* const has = at(p.offset, size))
+			{
+				if (std::memcmp(has, want, size) != 0)
+				{
+					return false;
+				}
+
+				found = true;
+			}
+		}
+
+		return found;
 	}
 
 	const row* borrow_row(const std::vector<row>& rows, std::string_view hash, std::string_view name, std::string_view version, const chosen_settings& chosen)

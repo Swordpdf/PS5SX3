@@ -27,6 +27,7 @@ bool ps5_shipped_patch_quiet(const std::string& path, bool replaced);
 void ps5_patch_applied(const std::string& hash, const std::string& description, const std::string& patch_version);
 bool ps5_patch_borrow(const std::string& hash, const std::string& description);
 bool ps5_patch_load_skips(const std::string& hash, const std::string& description); // PS5SX3 TB22: a savestate's executable: the required rows only
+void ps5_patch_in_savestate(const std::string& hash, const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at);
 #endif
 
 template <>
@@ -1749,10 +1750,16 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 #ifdef RPCS3_PLATFORM_PS5
 		// PS5SX3 TB22: an executable that loads from a savestate gets only the patches the game needs to run (Emu/Cell/PPUModule.cpp,
 		// ps5_patch_load_from_savestate; without ps5.yml "Savestate Patches").
-		if (ps5_patch_load_skips(name, description))
+		// PS5SX3 (AI-assisted): the others are in its memory if the game was saved with them. One that is on for the game then counts as applied
+		// (ps5_patch_in_savestate).
+		const bool left_out = ps5_patch_load_skips(name, description);
+		const auto look_in_savestate = [&]()
 		{
-			continue;
-		}
+			ps5_patch_in_savestate(name, patch, [&](u32 addr, u32 size) -> const u8*
+			{
+				return filesz < size || addr < min_addr || addr - min_addr > filesz - size ? nullptr : mem_translate(addr - min_addr, size);
+			});
+		};
 
 		bool serial_listed = false; // PS5SX3 TB19.4: whether a title of the entry names this game (or every game)
 #endif
@@ -1807,6 +1814,14 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 			// Check if this patch is enabled
 			if (config_values.enabled)
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				if (left_out)
+				{
+					look_in_savestate();
+					break;
+				}
+#endif
+
 				// Make copy of this patch
 				std::shared_ptr<patch_info> p_ptr = std::make_shared<patch_info>(patch);
 
@@ -1853,6 +1868,12 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 		// turns on for another disc of it: run it with its own defaults (ps5/platform/ps5_patch_defaults.cpp, ps5_patch_borrow).
 		if (!serial_listed && ps5_patch_borrow(name, description))
 		{
+			if (left_out)
+			{
+				look_in_savestate();
+				continue;
+			}
+
 			std::shared_ptr<patch_info> p_ptr = std::make_shared<patch_info>(patch);
 			p_ptr->actual_config_values = p_ptr->default_config_values;
 			patches_for_this_serial_and_this_version.emplace_back(p_ptr);
