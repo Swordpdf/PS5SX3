@@ -211,6 +211,11 @@ PS5:
   # A game whose steps below name RSX Fast Paths runs with that list instead. Your own key in ps5.yml replaces this one: "none" for RPCS3's
   # own paths. Each boot says so in the PS5 log ("[RSX] RSX Fast Paths: ..."), and "[RSX] fast paths (...) so far" counts what they did.
   RSX Fast Paths: "fifo dynstate views"
+  # RPCS3's microsecond clock (get_system_time: the RSX thread's idle, wait and ZCULL checks, every timed wait) by one multiplication instead of
+  # three 64-bit divisions (AI-assisted, 2026-12-31; ps5/platform/ps5_fast_system_time.h, with the proof): the same microsecond or the next
+  # one, never an earlier one. The clock was 1.2% of the RSX thread in God of War: Ascension's heavy spot; how much of that goes is not
+  # measured. Read at the start only: no step or test mode changes it. false in your ps5.yml: the divisions.
+  Fast System Time: true
   # PS5SX3 TB19.6: when the renderer runs out of video memory (an allocation the driver refuses, VK_ERROR_OUT_OF_DEVICE_MEMORY or, on the
   # PS5, VK_ERROR_INITIALIZATION_FAILED), the title gives back what it can and tries again before it stops the game: unused textures and
   # render targets (RPCS3's own), the descriptor pools of pipelines idle for half a second, and frame generation's images: frame generation
