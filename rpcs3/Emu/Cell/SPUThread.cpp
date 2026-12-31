@@ -41,6 +41,8 @@ extern bool ps5_spu_fast_returns();
 #include "ps5/platform/ps5_rsv_commit.h"
 // PS5SX3 TB22: the head start after a PPU write to an SPU's mailbox or signal register (spu_mmio_head_start_us)
 #include "ps5/platform/ps5_title_quirks.h"
+// PS5SX3 (AI-assisted): the crash dump names the game's SPU program (spu_thread::dump_misc)
+#include "ps5/platform/ps5_guest_state_text.h"
 #define PS5_RSV(rl, ...) ps5::rsv::count(static_cast<u32>((rl) - vm::g_range_lock_set), __VA_ARGS__)
 #else
 #define PS5_RSV(rl, ...) static_cast<void>(0)
@@ -1309,6 +1311,28 @@ void spu_thread::dump_misc(std::string& ret, std::any& custom_data) const
 			break;
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): which of the game's SPU programs this is, which neither the registers nor the code around PC say; and for one that
+	// ran into empty memory (STOP code 0) where that begins.
+	const auto word = [this](u32 at) -> u32 { return _ref<u32>(at); };
+	const u32 spurs = group && index < group->args.size() ? static_cast<u32>(group->args[index][1]) : 0;
+	ps5::gueststate::text lines;
+
+	if (const auto program = ps5::gueststate::find_spu_program(spurs, word); program.spurs)
+	{
+		lines.add("\n");
+		add_spu_program(lines, program);
+	}
+
+	if (!word(pc & 0x3fffc))
+	{
+		lines.add("\nMemory: ");
+		add_empty_memory(lines, pc, word);
+	}
+
+	ret += lines.c_str();
+#endif
 }
 
 void spu_thread::cpu_on_stop()

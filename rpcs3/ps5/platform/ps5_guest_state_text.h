@@ -1,6 +1,6 @@
 // RPCS3-PS5 (AI-assisted): the text of the lines ps5_guest_state.h writes, its reads of memory that may be gone, and which of the game's
-// SPU programs an SPU runs. Without RPCS3's headers, so that a host test builds it (tools/ps5/tests/test-guest-state-ps5.sh). Nothing here
-// allocates or takes a lock.
+// SPU programs an SPU runs (also for the crash dump, spu_thread::dump_misc). Without RPCS3's headers, so that a host test builds it
+// (tools/ps5/tests/test-guest-state-ps5.sh). Nothing here allocates or takes a lock.
 //
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -398,6 +398,37 @@ namespace ps5::gueststate
 		if (p.taskset)
 		{
 			out.add(", task %d of taskset 0x%x, its ELF at 0x%x", static_cast<int>(p.task), p.taskset, p.elf);
+		}
+	}
+
+	// An SPU that runs into empty memory stops there (stop 0): where the zeros around `pc` start and end, and the two instructions before them,
+	// which tell whether a program ran off its end or jumped there. Nothing when there is something at `pc`.
+	template <typename F>
+	void add_empty_memory(text& out, u32 pc, F&& word)
+	{
+		constexpr u32 last_word = 0x3fffc;
+		u32 from = pc & last_word, to = from;
+
+		if (word(from))
+		{
+			return;
+		}
+
+		while (from && !word(from - 4))
+		{
+			from -= 4;
+		}
+
+		while (to < last_word && !word(to + 4))
+		{
+			to += 4;
+		}
+
+		out.add("nothing but zeros from 0x%05x to 0x%05x", from, to + 3);
+
+		if (from >= 8)
+		{
+			out.add(", before them %08x %08x", word(from - 8), word(from - 4));
 		}
 	}
 
