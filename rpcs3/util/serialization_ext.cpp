@@ -828,9 +828,13 @@ void compressed_zstd_serialization_file_handler::initialize(utils::serial& ar)
 		// PS5SX3: and to what set_write_limits() allows (the console's free memory)
 		const usz thread_count = std::min<usz>(std::min<u32>(std::max<u32>(utils::get_thread_count(), 2) - 1, 32), m_max_threads);
 
+		// PS5SX3: the threads' places first, then the threads: each looks at its own as soon as it runs. RPCS3 made both in one statement, in
+		// which the thread comes first (the right side of an assignment): one that ran at once read a place that was not there yet.
+		m_compression_threads.resize(thread_count);
+
 		for (usz i = 0; i < thread_count; i++)
 		{
-			m_compression_threads.emplace_back().m_thread = std::make_unique<named_thread<std::function<void()>>>(fmt::format("CompressedPrepare Thread %d", i + 1), [this]() { this->stream_data_prepare_thread_op(); });
+			m_compression_threads[i].m_thread = std::make_unique<named_thread<std::function<void()>>>(fmt::format("CompressedPrepare Thread %d", i + 1), [this]() { this->stream_data_prepare_thread_op(); });
 		}
 
 		m_file_writer_thread = std::make_unique<named_thread<std::function<void()>>>("CompressedWriter Thread"sv, [this]() { this->file_writer_thread_op(); });
