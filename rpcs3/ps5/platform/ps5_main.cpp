@@ -49,6 +49,7 @@
 #include "ps5/platform/ps5_hostprof.h"
 #include "ps5/platform/ps5_guest_state.h"
 #include "ps5/platform/ps5_hangwatch.h"
+#include "ps5/platform/ps5_jit_cache.h"
 #include "ps5/platform/ps5_stop_rules.h"
 #include "ps5/platform/ps5_pkg.h"
 #include "ps5/platform/ps5_llvm_symbols.h"
@@ -4149,6 +4150,7 @@ namespace
 			}
 		}
 
+		ps5::jit_cache::forget_objects(); // (compiled modules kept in memory for want of a file: the next game makes its own)
 		ps5::mem::log_report("after the program", true);
 		ps5::log::info("FD", "after the program: %s; the game files' pool: %s", ps5::fdlimit::census_text().c_str(), ps5::fdpool::global().stats_text().c_str()); // TB15.3
 		// TB6: what the renderer left (its pipelines, staging and pools go with it; RADV's buffers should be back near the boot's).

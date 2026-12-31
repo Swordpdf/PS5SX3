@@ -13,6 +13,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <set>
 
@@ -151,6 +152,30 @@ namespace ps5::jit_cache
 		constexpr std::uint32_t sht_rela = 4;
 		constexpr std::uint32_t sht_nobits = 8;
 		constexpr std::uint32_t sht_rel = 9;
+
+		// keep_object()'s objects by their path, and the sum of their sizes.
+		std::mutex g_kept_mutex;
+		std::map<std::string, std::vector<std::uint8_t>> g_kept;
+		std::size_t g_kept_bytes = 0;
+
+		// A kept object, decompressed and checked as a file's is: false when there is none for `path`.
+		bool read_kept_object(const std::string& path, std::uint16_t machine, cached_object& result)
+		{
+			std::lock_guard lock(g_kept_mutex);
+			const auto found = g_kept.find(path);
+			std::vector<std::uint8_t> bytes;
+			std::string why;
+
+			if (found == g_kept.end() || !gunzip_whole(found->second.data(), found->second.size(), bytes, why) || !object_problem(bytes.data(), bytes.size(), machine).empty())
+			{
+				return false;
+			}
+
+			result = {};
+			result.bytes = std::move(bytes);
+			result.file = path + ".gz (in memory)";
+			return true;
+		}
 	}
 
 	bool gunzip_whole(const void* src, std::size_t size, std::vector<std::uint8_t>& out, std::string& why)
@@ -453,6 +478,7 @@ namespace ps5::jit_cache
 		if (error == ENOENT)
 		{
 			result.file.clear();
+			read_kept_object(path, machine, result);
 			return result;
 		}
 
@@ -482,6 +508,45 @@ namespace ps5::jit_cache
 		}
 
 		return result;
+	}
+
+	bool keep_object(const std::string& path, std::vector<std::uint8_t> gz)
+	{
+		std::lock_guard lock(g_kept_mutex);
+
+		if (gz.empty() || gz.size() > max_kept_bytes - g_kept_bytes)
+		{
+			return false;
+		}
+
+		std::vector<std::uint8_t>& kept = g_kept[path];
+		g_kept_bytes += gz.size() - kept.size();
+		kept = std::move(gz);
+		return true;
+	}
+
+	void forget_object(const std::string& path)
+	{
+		std::lock_guard lock(g_kept_mutex);
+
+		if (const auto found = g_kept.find(path); found != g_kept.end())
+		{
+			g_kept_bytes -= found->second.size();
+			g_kept.erase(found);
+		}
+	}
+
+	void forget_objects()
+	{
+		std::lock_guard lock(g_kept_mutex);
+		g_kept.clear();
+		g_kept_bytes = 0;
+	}
+
+	std::size_t kept_bytes()
+	{
+		std::lock_guard lock(g_kept_mutex);
+		return g_kept_bytes;
 	}
 
 	bool remove_file(const std::string& file, std::string& error)

@@ -577,6 +577,24 @@ public:
 			ps5::cachefull::tell("PPU cache", name);
 			return true;
 		};
+
+		// PS5SX3: an object that gets no file is kept in memory until ppu_initialize has loaded it (ps5/platform/ps5_jit_cache.h, keep_object()):
+		// with one object missing the whole PS3 module ran in the interpreter, a black screen for the player. (AI-assisted)
+		const auto keep_in_memory = [&]()
+		{
+			fs::file memory = fs::make_stream<std::vector<u8>>();
+			const bool made = zip(obj.getBufferStart(), obj.getBufferSize(), memory);
+			memory.seek(0);
+
+			if (made && ps5::jit_cache::keep_object(m_path + std::string(_module->getName()), memory.to_vector<u8>()))
+			{
+				jit_log.warning("LLVM: the object of %s is kept in memory for this run (%u KiB so far)", std::string(_module->getName()), ps5::jit_cache::kept_bytes() >> 10);
+			}
+			else
+			{
+				jit_log.error("LLVM: the object of %s could not be kept in memory either: its PS3 module runs in the interpreter", std::string(_module->getName()));
+			}
+		};
 #endif
 
 		fs::pending_file module_file;
@@ -584,6 +602,14 @@ public:
 		if (!module_file.open((name)))
 		{
 			jit_log.error("LLVM: Failed to create module file: %s (%s)", name, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+			if (fs::g_tls_error == fs::error::nospace)
+			{
+				ps5::cachefull::tell("PPU cache", name);
+			}
+
+			keep_in_memory();
+#endif
 			return;
 		}
 
@@ -593,12 +619,17 @@ public:
 		if (!m_compiler->add_sub_disk_space(0 - max_size))
 		{
 			jit_log.error("LLVM: Failed to create module file: %s (not enough disk space left)", name);
+#ifdef RPCS3_PLATFORM_PS5
+			keep_in_memory();
+#endif
 			return;
 		}
 
 		if (!zip(obj.getBufferStart(), obj.getBufferSize(), module_file.file))
 		{
 #ifdef RPCS3_PLATFORM_PS5
+			keep_in_memory();
+
 			if (storage_full())
 			{
 				ensure(m_compiler->add_sub_disk_space(max_size)); // (nothing of it is kept)
@@ -620,6 +651,8 @@ public:
 		// writes, and a cached object that is not whole costs a recompile at the next start (load() below), or at worst a title that ends.
 		if (const std::string why = verify_written(module_file.file, obj); !why.empty())
 		{
+			keep_in_memory();
+
 			if (storage_full())
 			{
 				return; // the temporary file goes with module_file
@@ -632,6 +665,15 @@ public:
 		if (!module_file.commit())
 		{
 			jit_log.error("LLVM: the module file %s could not be given its name (%s)", name, fs::g_tls_error);
+			keep_in_memory();
+			storage_full();
+		}
+		else if (!fs::is_file(name))
+		{
+			// PS5SX3: 4 reports of 1.0 (a PS5SX3 Helper of another folder had made the rename there): the object was gone and the game froze or
+			// ended. (fs::rename() looks for that itself now; this line names any other case.) (AI-assisted)
+			jit_log.error("LLVM: the module file %s was given its name but is not there (%s)", name, fs::g_tls_error);
+			keep_in_memory();
 		}
 #else
 		module_file.commit();
@@ -1188,6 +1230,11 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, std::string& e
 
 bool jit_compiler::add(const std::string& path)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: an object kept in memory for want of a file is needed for the last time here (AI-assisted)
+	const struct forget_t { const std::string& path; ~forget_t() { ps5::jit_cache::forget_object(path); } } forget{path};
+#endif
+
 #ifdef RPCS3_PLATFORM_PS5
 	// RPCS3-PS5 (PS5SX3 TB9): the object goes to RuntimeDyld only when load() found it whole and LLVM reads it as an object RuntimeDyld
 	// takes; MCJIT::addObjectFile() has no way to refuse one but report_fatal_error(), which ended the title. load_object() made the same

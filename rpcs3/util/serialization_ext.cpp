@@ -596,6 +596,19 @@ void compressed_serialization_file_handler::finalize(utils::serial& ar)
 	m_stream_data_prepare_thread.reset();
 	m_file_writer_thread.reset();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: a write that came short (the storage is full: fs::cache_writes, Utilities/File.h) has ended the stream already
+	// (blocked_compressed_write()); ending it a second time fails, and the check of that below ended the program: 11 reports of 1.0 (8 consoles)
+	// while a game's code was compiled. is_valid() tells the caller that the file is not whole. (AI-assisted)
+	if (m_errored)
+	{
+		m_stream_data = {};
+		m_write_inited = false;
+		ar.data = {};
+		return;
+	}
+#endif
+
 	m_zs.avail_in = 0;
 	m_zs.next_in  = nullptr;
 
@@ -611,7 +624,15 @@ void compressed_serialization_file_handler::finalize(utils::serial& ar)
 			break;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// (short: the storage is full, as above; the stream is whole all the same)
+		if (const usz made = m_stream_data.size() - m_zs.avail_out; m_file->write(m_stream_data.data(), made) != made)
+		{
+			m_errored = true;
+		}
+#else
 		m_file->write(m_stream_data.data(), m_stream_data.size() - m_zs.avail_out);
+#endif
 	}
 	while (m_zs.avail_out == 0);
 
