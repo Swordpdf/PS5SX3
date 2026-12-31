@@ -206,7 +206,16 @@ namespace rsx
 				RSX(ctx)->on_semaphore_acquire_wait();
 
 				// Wait until the value changes or until 100us pass.
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 (AI-assisted): changes from the value this pass has compared. Read once more here, it could already be the one the RSX
+				// waits for, and the RSX slept the 100 us through all the same.
+				if (last_value != arg)
+				{
+					utils::spin_on_cacheline_once(atomic_sema, RsxSemaphore(last_value), 100);
+				}
+#else
 				utils::spin_on_cacheline_once(atomic_sema, sema, 100);
+#endif
 			}
 
 			RSX(ctx)->fifo_wake_delay();
