@@ -371,10 +371,44 @@ namespace
 	// GPU window, which take 0.3 % of the time at most: such a question at the same moment seems to make the console refuse. (AI-assisted)
 	std::mutex g_exec_or_question;
 
+	// What came of the requests for executable memory so far, for the log (written with g_exec_or_question and the backend's lock held). The
+	// other cause that would fit the reports is that the thread loses its core inside the call: then nearly all refused requests end on another
+	// core or take much longer than the allowed ones. (AI-assisted)
+	struct exec_requests_t
+	{
+		u64 allowed = 0;
+		u64 refused = 0;
+		u64 allowed_us = 0; // the time the allowed ones took together, the longest, and how many ended on another core
+		u64 allowed_us_max = 0;
+		u64 allowed_moved = 0;
+		u64 last_us = 0; // the last one, allowed or not: its time, and the thread's core before and after it
+		s32 last_core[2]{-1, -1};
+	};
+
+	exec_requests_t g_exec_requests;
+	std::atomic<u32> g_exec_refused_ranges{0}; // how many ranges of memory were refused at first (ask_until_allowed())
+
 	s32 k_protect_exec(u64 addr, u64 size, int prot)
 	{
 		std::lock_guard turn(g_exec_or_question);
-		return sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
+		exec_requests_t& x = g_exec_requests;
+		x.last_core[0] = sceKernelGetCurrentCpu();
+		const u64 start = now_us();
+		const s32 r = sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
+		x.last_us = now_us() - start;
+		x.last_core[1] = sceKernelGetCurrentCpu();
+
+		if (r != 0)
+		{
+			x.refused++;
+			return r;
+		}
+
+		x.allowed++;
+		x.allowed_us += x.last_us;
+		x.allowed_us_max = std::max(x.allowed_us_max, x.last_us);
+		x.allowed_moved += x.last_core[0] != x.last_core[1];
+		return r;
 	}
 
 	// `refused`: where the code goes when executable memory is refused. That is not logged or counted as a failure then: the caller asks again
@@ -802,10 +836,15 @@ namespace
 			return false; // another failure, logged
 		}
 
-		static std::atomic<u32> s_times{0};
-		const u32 times = ++s_times;
+		const exec_requests_t& x = g_exec_requests; // (its last one is the refused one: every request is made with `lock` held)
+		const u64 allowed_before = x.allowed;
+		const u32 times = ++g_exec_refused_ranges;
+		const s32 code = refused;
 		const u64 start = now_us();
 		u32 tries = 1;
+		char first[160];
+		std::snprintf(first, sizeof(first), "time %u of this run, after %llu requests it allowed; the first try took %llu us, core %d before it and %d after", times,
+			static_cast<unsigned long long>(allowed_before), static_cast<unsigned long long>(x.last_us), x.last_core[0], x.last_core[1]);
 
 		for (const u32 wait : c_refused_waits)
 		{
@@ -818,7 +857,7 @@ namespace
 
 			for (int i = 0; i < 2; i++)
 			{
-				const s32 code = std::exchange(refused, 0);
+				refused = 0;
 				tries++;
 
 				if (change(&refused))
@@ -826,8 +865,9 @@ namespace
 					if (times <= 20 || times % 100 == 0)
 					{
 						ps5::log::warning("MEM", "the console did not allow 0x%llx bytes of memory to be executable at 0x%llx at first (0x%08x), and did on try %u, "
-							"%.3f ms later (time %u of this run)", static_cast<unsigned long long>(e - a), static_cast<unsigned long long>(a), static_cast<u32>(code), tries,
-							static_cast<double>(now_us() - start) / 1000, times);
+							"%.3f ms later (%s, core %d now; it allowed %llu other requests meanwhile)", static_cast<unsigned long long>(e - a),
+							static_cast<unsigned long long>(a), static_cast<u32>(code), tries, static_cast<double>(now_us() - start) / 1000, first, x.last_core[1],
+							static_cast<unsigned long long>(x.allowed - allowed_before - 1));
 					}
 
 					return true;
@@ -840,8 +880,25 @@ namespace
 			}
 		}
 
+		// No report shows such a case yet: what the kernel has there, and whether other threads were allowed meanwhile, will tell what it is.
+		void* map_start = nullptr;
+		void* map_end = nullptr;
+		int map_prot = 0;
+		const s32 known = sceKernelQueryMemoryProtection(reinterpret_cast<void*>(a), &map_start, &map_end, &map_prot);
+
+		// SPU threads share their code memory: another one may have got this range meanwhile. Firmware 14.x lists such memory as executable;
+		// older firmware does not, so nothing changes there. (AI-assisted)
+		if (known == 0 && (map_prot & sce::prot_cpu_exec) && reinterpret_cast<u64>(map_start) <= a && reinterpret_cast<u64>(map_end) >= e)
+		{
+			ps5::log::warning("MEM", "the console refused 0x%llx bytes of executable memory at 0x%llx %u times (%s), but another thread has got it: going on",
+				static_cast<unsigned long long>(e - a), static_cast<unsigned long long>(a), tries, first);
+			return true;
+		}
+
 		fail("sceKernelMprotect", a, e - a, refused);
-		ps5::log::error("MEM", "the console refused all %u tries in %.1f s", tries, static_cast<double>(now_us() - start) / 1e6);
+		ps5::log::error("MEM", "the console refused all %u tries in %.1f s (%s, core %d now; it allowed %llu other requests meanwhile; the kernel has %p-%p there, "
+			"protection 0x%x, 0x%08x)", tries, static_cast<double>(now_us() - start) / 1e6, first, x.last_core[1], static_cast<unsigned long long>(x.allowed - allowed_before),
+			map_start, map_end, static_cast<unsigned>(map_prot), static_cast<u32>(known));
 		return false;
 	}
 
@@ -1238,6 +1295,14 @@ namespace ps5::mem
 
 		if (detail)
 		{
+			std::unique_lock turn(g_exec_or_question);
+			const exec_requests_t x = g_exec_requests;
+			turn.unlock();
+			ps5::log::info("MEM", "%s: executable memory: %llu request(s) allowed, in %.1f us on average and %llu us at most, %llu of them ended on another core; %llu refused, for %u range(s) of memory",
+				when, static_cast<unsigned long long>(x.allowed), static_cast<double>(x.allowed_us) / static_cast<double>(std::max<u64>(1, x.allowed)),
+				static_cast<unsigned long long>(x.allowed_us_max), static_cast<unsigned long long>(x.allowed_moved), static_cast<unsigned long long>(x.refused),
+				g_exec_refused_ranges.load());
+
 			log_direct_detail(when);
 		}
 	}
