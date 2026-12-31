@@ -59,6 +59,12 @@ namespace ps5::launcher
 			return hdd0() + ".ps5sx3-versions/" + id + "/";
 		}
 
+		// The game's PARAM.SFO as it was before the update that goes in now (versions_before_update)
+		std::string sfo_copy(const std::string& id)
+		{
+			return vroot(id) + "PARAM.SFO.before";
+		}
+
 		std::string pin_path(const std::string& id)
 		{
 			return ps5::paths::config_dir() + "game-versions/" + id + ".txt";
@@ -158,6 +164,12 @@ namespace ps5::launcher
 				{
 					missing->push_back(v);
 				}
+			}
+
+			// (an update that was tried after them and did not go in left files too)
+			if (!chain.trying.empty())
+			{
+				out.push_back(shelf::without_originals(shelf::parse_version_files(text_of(list_path(id, chain.trying)))));
 			}
 
 			return out;
@@ -434,6 +446,8 @@ namespace ps5::launcher
 			return note;
 		}
 
+		note.sfo_kept = shelf::keep_sfo(game_dir(title_id) + "/PARAM.SFO", sfo_copy(title_id));
+
 		shelf::version_files list;
 		list.version = info.version;
 		list.content_id = info.content_id;
@@ -487,6 +501,7 @@ namespace ps5::launcher
 		}
 
 		list.originals = note.originals;
+		chain.trying = info.version;
 
 		if (!shelf::write_text(list_path(title_id, info.version), shelf::format_version_files(list)) || !write_chain(title_id, chain))
 		{
@@ -510,6 +525,30 @@ namespace ps5::launcher
 
 	void versions_after_update(const version_note& note, bool installed)
 	{
+		// An update that failed after its PARAM.SFO was written counted as installed: it was never tried again, and the next ones went over its
+		// unfinished files. GTA V (NPEB01283): the drive was full in 01.21's DLC.edat; a day later the game was at 01.27 with that file cut short,
+		// and the game's own check of it (a PPU trap) ended every session.
+		if (note.sfo_kept && installed)
+		{
+			fs::remove_file(sfo_copy(note.title_id));
+		}
+		else if (note.sfo_kept)
+		{
+			bool changed = false;
+			const bool ok = shelf::put_back_sfo(game_dir(note.title_id) + "/PARAM.SFO", sfo_copy(note.title_id), changed);
+
+			if (!ok)
+			{
+				ps5::log::warning(k_tag, "%s %s did not install, and the game's PARAM.SFO from before could not be put back (%s)", note.title_id.c_str(),
+					note.version.c_str(), errno_text(errno).c_str());
+			}
+			else if (changed)
+			{
+				ps5::log::info(k_tag, "%s %s did not install: the game counts as %s again, so the update is tried again at the next start",
+					note.title_id.c_str(), note.version.c_str(), shown(read_sfo(note.title_id).app_ver).c_str());
+			}
+		}
+
 		if (!note.recorded)
 		{
 			return;
@@ -536,6 +575,7 @@ namespace ps5::launcher
 		}
 
 		chain.expect = sfo.there ? sfo.app_ver : "-";
+		chain.trying.clear();
 		write_chain(note.title_id, chain);
 	}
 

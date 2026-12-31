@@ -41,6 +41,7 @@ namespace ps5::launcher
 		bool recorded = false;          // the file list was read and written (lists/<version>.txt)
 		bool tracked = false;           // the record held (or began): the game's own files it writes over were kept
 		std::vector<std::string> originals;
+		bool sfo_kept = false;          // the game's PARAM.SFO from before was copied (it says which version the game counts as)
 	};
 
 	// Before an update's package (`path`, of `title_id`) installs: its file list recorded, and (while the record holds) the game's own files it
@@ -48,7 +49,7 @@ namespace ps5::launcher
 	// empty. Logged; never stops the install.
 	version_note versions_before_update(const std::string& title_id, const std::string& path, const std::vector<std::string>& listed);
 
-	// After it: the record goes on (installed), or the originals go back (not installed).
+	// After it: the record goes on (installed), or the originals and the PARAM.SFO go back (not installed: the update is offered again).
 	void versions_after_update(const version_note& note, bool installed);
 
 	// The package pass: an update package found in a folder, for a title whose pin does not allow its version, is left alone (true; logged once

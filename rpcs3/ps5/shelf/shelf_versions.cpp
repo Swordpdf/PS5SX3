@@ -430,6 +430,10 @@ namespace shelf
 			{
 				c.versions.push_back(rest);
 			}
+			else if (field(line, "trying", rest))
+			{
+				c.trying = rest;
+			}
 		}
 
 		return c;
@@ -447,7 +451,7 @@ namespace shelf
 			out += "installed " + v + "\n";
 		}
 
-		return out;
+		return c.trying.empty() ? out : out + "trying " + c.trying + "\n";
 	}
 
 	bool chain_holds(const version_chain& chain, const std::string& sfo_now)
@@ -533,6 +537,13 @@ namespace shelf
 		}
 
 		return out;
+	}
+
+	version_files without_originals(version_files list)
+	{
+		const std::set<std::string> own(list.originals.begin(), list.originals.end());
+		std::erase_if(list.files, [&](const std::string& f) { return own.contains(f); });
+		return list;
 	}
 
 	std::vector<std::string> union_dirs(const std::vector<version_files>& lists)
@@ -1205,6 +1216,34 @@ namespace shelf
 
 		remove_empty_dirs(originals_dir, true);
 		return r;
+	}
+
+	bool keep_sfo(const std::string& sfo, const std::string& copy)
+	{
+		std::string text;
+		return (read_text(sfo, text) || !path_exists(sfo)) && write_text(copy, text);
+	}
+
+	bool put_back_sfo(const std::string& sfo, const std::string& copy, bool& changed)
+	{
+		std::string before, now;
+		changed = false;
+
+		if (!read_text(copy, before))
+		{
+			return false;
+		}
+
+		read_text(sfo, now);
+		changed = now != before;
+
+		if (changed && !before.empty())
+		{
+			return ::rename(copy.c_str(), sfo.c_str()) == 0;
+		}
+
+		::unlink(copy.c_str());
+		return !changed || ::unlink(sfo.c_str()) == 0;
 	}
 
 	void remove_empty_dirs(const std::string& dir_in, bool self)
