@@ -157,6 +157,34 @@ namespace ps5::quirks
 		return listed(k_base_instance_draw_games, title_id);
 	}
 
+	// PS5SX3 (AI-assisted): Portal 2 numbers its frames. Each one ends with USER_COMMAND N and, as the RSX's next step, N written to a label. The
+	// game's interrupt thread finishes frames one number at a time: up to N in that command's handler, up to the label's number at a VBLANK. A
+	// VBLANK that still finds N-1 once N is finished keeps it busy for 273-324 s, the time it takes to count around all 2^32 numbers, and the
+	// picture stands still. On a PS3 the label follows its command at once. Here the RSX thread can meet a flip between the two (the game asks
+	// for one in these handlers) and sleeps in it until the frame limit lets the frame go, past the next VBLANK.
+	// 1.0: 33 such freezes in 28 reports of 17 of the 36 consoles that played it, in v1.00, v1.02 and v1.04, in menus, videos and levels; 7 ended
+	// by themselves, the others were closed before. Upstream RPCS3 takes the flip in the same place, and a freeze described there (#20048, what
+	// was left of it after #20139) has this label as the RSX's last command: it may be the same one.
+	// So a VBLANK event of this game waits until the label has caught up with the last user command (sys_rsx.cpp, 0xFED).
+	inline constexpr std::string_view k_portal_2[] = {"BLES01222", "BLUS30732", "BLJM60352", "NPUB31077"};
+
+	// The label's offset in the label area (index 0xf4), how far behind its command it can be (further apart it holds no command's number yet),
+	// and how long after the command a VBLANK event may still wait for it (a flip takes at most two or three frames).
+	inline constexpr unsigned k_user_command_label = 0xf40;
+	inline constexpr unsigned k_user_command_label_span = 32;
+	inline constexpr long long k_user_command_label_wait_us = 1'000'000;
+
+	constexpr bool numbered_user_commands(std::string_view title_id)
+	{
+		return listed(k_portal_2, title_id);
+	}
+
+	// Whether the RSX is between user command `number`, sent `since_us` ago, and its label, which holds `label`.
+	constexpr bool user_command_label_due(unsigned number, unsigned label, long long since_us)
+	{
+		return number - label - 1 < k_user_command_label_span && since_us < k_user_command_label_wait_us;
+	}
+
 	// PS5SX3 TB19.2: games restarted once by themselves when their frames stop right after the start (Blur's first start: its frames stop
 	// for good after 3 when the SPU cache is empty, on every console since TB17.2 (27 of 27 such starts in the reports TB17.2-TB19), while
 	// a start with the cache that run leaves behind goes through: TB18-TB19's second starts built 3600-4300 new SPU programs and played).
