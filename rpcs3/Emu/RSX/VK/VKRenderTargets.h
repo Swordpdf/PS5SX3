@@ -405,10 +405,10 @@ namespace vk
 
 			if (!sink)
 			{
-				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-					scaling_config,
-					prev.width, prev.height,
-					ref->get_surface_width<rsx::surface_metrics::pixels>(), ref->get_surface_height<rsx::surface_metrics::pixels>());
+				// PS5SX3 (AI-assisted): scaled by its own size. Upstream asks the Minimum Scalable Dimension with the size of the surface it was cut from,
+				// while everything that copies from or to the piece asks with the piece's own size: a piece of 16 pixels cut from a big target had a
+				// scaled image but unscaled regions, or, below 100%, an image smaller than the regions copied from it.
+				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(scaling_config, prev.width, prev.height);
 
 				auto& dev = cmd.get_command_pool().get_owner();
 				sink = std::make_unique<vk::render_target>(dev, dev.get_memory_mapping().device_local,

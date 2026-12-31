@@ -102,10 +102,8 @@ namespace rsx
 	private:
 		surface_storage_type find_reusable_matching_surface(surface_type ref, u16 width, u16 height, surface_type excluded_surface)
 		{
-			const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-				ref->resolution_scaling_config, width, height,
-				ref->template get_surface_width<rsx::surface_metrics::pixels>(),
-				ref->template get_surface_height<rsx::surface_metrics::pixels>());
+			// PS5SX3 (AI-assisted): scaled by its own size, see clone_surface in VKRenderTargets.h
+			const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(ref->resolution_scaling_config, width, height);
 
 			for (auto it = invalidated_resources.begin(); it != invalidated_resources.end(); ++it)
 			{
