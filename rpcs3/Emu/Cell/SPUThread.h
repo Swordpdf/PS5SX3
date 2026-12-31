@@ -871,6 +871,9 @@ public:
 	void do_putlluc(const spu_mfc_cmd& args);
 	bool do_putllc(const spu_mfc_cmd& args);
 	bool do_mfc(bool can_escape = true, bool must_finish = true);
+	void finish_postponed_mfc(bool is_polling = false);
+	void rearm_mfc_work();
+	void interrupt_before_wait();
 	u32 get_mfc_completed() const;
 
 	bool process_mfc_cmd();

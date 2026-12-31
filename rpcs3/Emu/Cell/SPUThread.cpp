@@ -4445,6 +4445,48 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
 	return false;
 }
 
+// RPCS3-PS5 (PS5SX3): a command that "MFC Commands Shuffling Limit" holds back is executed after some more blocks, by the next command or by reading
+// the tag status. A thread that sleeps, stops or polls a channel gets to none of these: the PPU (or another SPU) would wait for the data while this
+// thread waits for the answer. Called before every such wait; is_polling only counts, like the entry of a block. (AI-assisted)
+void spu_thread::finish_postponed_mfc(bool is_polling)
+{
+	if (!mfc_size || !g_cfg.core.mfc_transfers_shuffling)
+	{
+		return;
+	}
+
+	if (is_polling && mfc_queued_ops_timeout > 1)
+	{
+		mfc_queued_ops_timeout--;
+		return;
+	}
+
+	do_mfc(false);
+	rearm_mfc_work();
+}
+
+// RPCS3-PS5 (PS5SX3): for when no command is held back any more. The recompiler looks for interrupts only where it counts mfc_queued_ops_timeout down,
+// so with interrupts on it must not end at 0: at the next block for one that is due, otherwise after the usual number of blocks. The interpreters
+// look in cpu_work() and need the 0 (a new command sets their pending flag only then). (AI-assisted)
+void spu_thread::rearm_mfc_work()
+{
+	mfc_queued_ops_timeout = 0;
+
+	if (interrupts_enabled && g_cfg.core.mfc_transfers_shuffling && g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+	{
+		mfc_queued_ops_timeout = ch_events.load().count ? 1 : +g_cfg.core.mfc_shuffling_instructions;
+	}
+}
+
+// RPCS3-PS5 (PS5SX3): before a channel is waited for. An interrupt that is due comes first, and the channel instruction runs again after its handler.
+void spu_thread::interrupt_before_wait()
+{
+	if (g_cfg.core.mfc_transfers_shuffling && check_mfc_interrupts(pc))
+	{
+		spu_runtime::g_escape(this);
+	}
+}
+
 bool spu_thread::check_mfc_interrupts(u32 next_pc)
 {
 	if (ch_events.load().count && std::exchange(interrupts_enabled, false))
@@ -4811,6 +4853,9 @@ bool spu_thread::process_mfc_cmd()
 	case MFC_GETLLAR_CMD:
 	{
 		perf_meter<"GETLLAR"_u64> perf0;
+
+		// Reading a line again and again is waiting for somebody, at the fourth time it can sleep below
+		finish_postponed_mfc(getllar_spin_count < 3);
 
 		const u32 addr = ch_mfc_cmd.eal & -128;
 		const auto& data = vm::_ref<spu_rdata_t>(addr);
@@ -5465,8 +5510,12 @@ bool spu_thread::process_mfc_cmd()
 
 			if (do_mfc_now)
 			{
-				do_mfc();
-				mfc_queued_ops_timeout = 0;
+				// RPCS3-PS5 (PS5SX3): the recompiler stores neither pc nor the registers before this command and cannot leave the block here,
+				// so an interrupt that is due is taken at the next block instead
+				const bool can_escape = g_cfg.core.spu_decoder != spu_decoder_type::llvm;
+
+				do_mfc(can_escape);
+				rearm_mfc_work();
 			}
 
 			return true;
@@ -5540,7 +5589,7 @@ bool spu_thread::process_mfc_cmd()
 			if (do_mfc_now)
 			{
 				do_mfc();
-				mfc_queued_ops_timeout = 0;
+				rearm_mfc_work();
 			}
 
 			if (check_mfc_interrupts(pc + 4))
@@ -5946,6 +5995,12 @@ void spu_thread::set_interrupt_status(bool enable)
 			{
 				state += cpu_flag::pending;
 			}
+
+			// RPCS3-PS5 (PS5SX3): the mask can be written while interrupts are still off, then only this starts the recompiler's search
+			if (decoder == spu_decoder_type::llvm && !mfc_queued_ops_timeout)
+			{
+				mfc_queued_ops_timeout = utils::aligned_div<u32>(g_cfg.core.mfc_shuffling_instructions, 10);
+			}
 		}
 	}
 
@@ -6007,6 +6062,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 	{
 		if (channel.get_count() == 0)
 		{
+			finish_postponed_mfc();
+			interrupt_before_wait();
 			state += cpu_flag::wait + cpu_flag::temp;
 		}
 
@@ -6039,6 +6096,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 	{
 		if (ch_in_mbox.get_count() == 0)
 		{
+			finish_postponed_mfc();
+			interrupt_before_wait();
 			state += cpu_flag::wait;
 		}
 
@@ -6084,10 +6143,16 @@ s64 spu_thread::get_ch_value(u32 ch)
 		// 	return out;
 		// }
 
-		if (state & cpu_flag::pending || mfc_queued_ops_timeout)
+		if (state & cpu_flag::pending || mfc_queued_ops_timeout || (mfc_size && g_cfg.core.mfc_transfers_shuffling))
 		{
-			mfc_queued_ops_timeout = 0;
-			do_mfc();
+			// RPCS3-PS5 (PS5SX3): an interrupt that is due now is taken before the channel is read, not after an instruction that has not run
+			do_mfc(false);
+			rearm_mfc_work();
+
+			if (check_mfc_interrupts(pc))
+			{
+				spu_runtime::g_escape(this);
+			}
 		}
 
 		if (u32 out; ch_tag_stat.try_read(out))
@@ -6160,6 +6225,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 	case SPU_RdEventStat:
 	{
 		const u32 mask1 = ch_events.load().mask;
+
+		finish_postponed_mfc();
 
 		auto events = get_events(mask1, false, true);
 
@@ -6660,6 +6727,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
 		// Reset GETLLAR metadata
 		last_getllar_addr = umax;
 
+		finish_postponed_mfc();
+
 		if (get_type() >= spu_type::raw)
 		{
 			if (state & cpu_flag::pending)
@@ -6856,6 +6925,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
 
 	case SPU_WrOutMbox:
 	{
+		finish_postponed_mfc();
+
 		if (state & cpu_flag::pending)
 		{
 			do_mfc();
@@ -7134,6 +7205,8 @@ bool spu_thread::stop_and_signal(u32 code)
 			state.npc = (pc + 4) | +interrupts_enabled;
 		});
 	};
+
+	finish_postponed_mfc();
 
 	if (get_type() >= spu_type::raw)
 	{

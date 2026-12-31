@@ -2234,41 +2234,7 @@ public:
 
 		if (g_cfg.core.mfc_transfers_shuffling)
 		{
-			const auto spu_work = [](spu_thread* _this)
-			{
-				bool work_left = _this->do_mfc();
-
-				if (_this->interrupts_enabled)
-				{
-					_this->get_events(SPU_EVENT_TM);
-					work_left = true;
-				}
-
-				if (work_left)
-				{
-					_this->mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
-				}
-
-				if (_this->check_mfc_interrupts(_this->pc))
-				{
-					spu_runtime::g_escape(_this);
-				}
-			};
-
-			const auto mfc_ops = spu_ptr(&spu_thread::mfc_queued_ops_timeout);
-			const auto label_next = BasicBlock::Create(m_context, "ShuffleNext", m_function);
-			const auto label_mfc_check = BasicBlock::Create(m_context, "MfcCheck", m_function);
-			const auto label_mfc_ops = BasicBlock::Create(m_context, "MfcOps", m_function);
-			const auto old_mfc_timeout = spu_context_attr(m_ir->CreateLoad(get_type<u64>(), mfc_ops));
-			m_ir->CreateCondBr(m_ir->CreateIsNull(old_mfc_timeout), label_next, label_mfc_check);
-			m_ir->SetInsertPoint(label_mfc_check);
-			const auto store_timeout = m_ir->CreateSub(old_mfc_timeout, m_ir->getInt64(1));
-			m_ir->CreateStore(store_timeout, mfc_ops);
-			m_ir->CreateCondBr(m_ir->CreateIsNull(store_timeout), label_mfc_ops, label_next);
-			m_ir->SetInsertPoint(label_mfc_ops);
-			call("spu_work", +spu_work, m_thread);
-			m_ir->CreateBr(label_next);
-			m_ir->SetInsertPoint(label_next);
+			count_down_mfc_work();
 		}
 
 		// Set block hash for profiling (if enabled)
@@ -4931,6 +4897,13 @@ public:
 								m_ir->SetInsertPoint(escape_no);
 								m_ir->CreateBr(_next);
 								m_ir->SetInsertPoint(_next);
+
+								if (g_cfg.core.mfc_transfers_shuffling && g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+								{
+									// RPCS3-PS5 (PS5SX3): the first run of a program stays in this stage until its LLVM code is there, and a loop
+									// that waits in local storage for a held-back command would never end without this (AI-assisted)
+									count_down_mfc_work(m_interp_pc);
+								}
 							}
 
 							llvm::Value* fret = m_interp_table;
@@ -5209,6 +5182,55 @@ public:
 		return exec_rdch(_spu, SPU_RdEventStat);
 	}
 
+	// "MFC Commands Shuffling Limit": execute the held-back MFC commands and look for interrupts when mfc_queued_ops_timeout has been counted down
+	static void exec_mfc_work(spu_thread* _this)
+	{
+		// RPCS3-PS5 (PS5SX3): without the interrupt check of do_mfc(), which would continue after the first instruction of this block
+		bool work_left = _this->do_mfc(false);
+
+		if (_this->interrupts_enabled)
+		{
+			_this->get_events(SPU_EVENT_TM);
+			work_left = true;
+		}
+
+		if (work_left)
+		{
+			_this->mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
+		}
+
+		if (_this->check_mfc_interrupts(_this->pc))
+		{
+			spu_runtime::g_escape(_this);
+		}
+	}
+
+	// Counts one block. pc: stored before the call, for code that does not keep spu_thread::pc up to date (the first-run stage).
+	void count_down_mfc_work(llvm::Value* pc = nullptr)
+	{
+		const auto func = m_ir->GetInsertBlock()->getParent();
+		const auto mfc_ops = spu_ptr(&spu_thread::mfc_queued_ops_timeout);
+		const auto label_next = llvm::BasicBlock::Create(m_context, "ShuffleNext", func);
+		const auto label_mfc_check = llvm::BasicBlock::Create(m_context, "MfcCheck", func);
+		const auto label_mfc_ops = llvm::BasicBlock::Create(m_context, "MfcOps", func);
+		const auto old_mfc_timeout = spu_context_attr(m_ir->CreateLoad(get_type<u64>(), mfc_ops));
+		m_ir->CreateCondBr(m_ir->CreateIsNull(old_mfc_timeout), label_next, label_mfc_check);
+		m_ir->SetInsertPoint(label_mfc_check);
+		const auto store_timeout = m_ir->CreateSub(old_mfc_timeout, m_ir->getInt64(1));
+		m_ir->CreateStore(store_timeout, mfc_ops);
+		m_ir->CreateCondBr(m_ir->CreateIsNull(store_timeout), label_mfc_ops, label_next);
+		m_ir->SetInsertPoint(label_mfc_ops);
+
+		if (pc)
+		{
+			m_ir->CreateStore(pc, spu_ptr(&spu_thread::pc));
+		}
+
+		call("spu_work", &exec_mfc_work, m_thread);
+		m_ir->CreateBr(label_next);
+		m_ir->SetInsertPoint(label_next);
+	}
+
 	void ensure_gpr_stores()
 	{
 		if (m_block)
@@ -5284,6 +5306,8 @@ public:
 			if (g_cfg.core.mfc_transfers_shuffling)
 			{
 				// Execute shuffled MFC commands before reading (see spu_thread::get_ch_value)
+				// RPCS3-PS5 (PS5SX3): both ways can leave for an interrupt before the channel is read, so the registers are stored for both
+				ensure_gpr_stores();
 				const auto next = llvm::BasicBlock::Create(m_context, "", m_function);
 				const auto fall_rdch = llvm::BasicBlock::Create(m_context, "", m_function);;
 				const auto llvm_rdch = llvm::BasicBlock::Create(m_context, "", m_function);;
@@ -5293,7 +5317,6 @@ public:
 				const auto after_block = m_ir->GetInsertBlock();
 				m_ir->CreateBr(next);
 				m_ir->SetInsertPoint(fall_rdch);
-				ensure_gpr_stores();
 				update_pc();
 				const auto fall_val = call("spu_read_channel", &exec_rdch, m_thread, m_ir->getInt32(MFC_RdTagStat));
 				m_ir->CreateBr(next);
@@ -5334,6 +5357,12 @@ public:
 		}
 		case MFC_RdListStallStat:
 		{
+			if (g_cfg.core.mfc_transfers_shuffling)
+			{
+				// RPCS3-PS5 (PS5SX3): waiting for it can leave for an interrupt (interrupt_before_wait)
+				ensure_gpr_stores();
+			}
+
 			res.value = get_rdch(op, ::offset32(&spu_thread::ch_stall_stat), false);
 			break;
 		}
@@ -5455,6 +5484,23 @@ public:
 			res.value = call("spu_read_channel_count", &exec_rchcnt, m_thread, get_imm<u32>(op.ra).value);
 			set_vr(op.rt, insert(splat<u32[4]>(0), 3, res));
 			return;
+		}
+
+		if (g_cfg.core.mfc_transfers_shuffling)
+		{
+			// RPCS3-PS5 (PS5SX3): a loop that polls a channel stays inside its block, where nothing executes the postponed MFC commands
+			const auto label_poll = llvm::BasicBlock::Create(m_context, "MfcPoll", m_function);
+			const auto label_next = llvm::BasicBlock::Create(m_context, "MfcPollNext", m_function);
+			const auto poll_mfc = [](spu_thread* _this, u32 is_polling)
+			{
+				_this->finish_postponed_mfc(!!is_polling);
+			};
+
+			m_ir->CreateCondBr(m_ir->CreateIsNull(m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size))), label_next, label_poll, m_md_likely);
+			m_ir->SetInsertPoint(label_poll);
+			call("spu_poll_mfc", +poll_mfc, m_thread, m_ir->getInt32(m_inst_attrs[(m_pos - m_base) / 4] != inst_attr::rchcnt_loop));
+			m_ir->CreateBr(label_next);
+			m_ir->SetInsertPoint(label_next);
 		}
 
 		switch (op.ra)
