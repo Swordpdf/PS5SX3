@@ -3415,12 +3415,22 @@ namespace ps5::launcher
 			}
 
 			const frame_rate_source frame_rate = [&app](const shelf::game_entry& g) { return frame_rate_facts_for(g, app.state.find(g.key)); };
-			const auto stop = [&]() { return app.packages.stop.load() || ps5::platform::exit_requested(); };
+			// After 1.0: the screen is black meanwhile. A server that says nothing is waited for 5 s and no longer, the one with the lists and then the one
+			// with the packages (1.0's games stood here for up to 36 s; of 107 lists that came, all but one were there in 3 s). (AI-assisted)
 			const auto t0 = std::chrono::steady_clock::now();
+			auto asked = t0;
+			bool silent = true; // nothing has come of the server asked last
+			bool gave_up = false;
+			const auto stop = [&]()
+			{
+				gave_up = gave_up || (silent && std::chrono::steady_clock::now() - asked > std::chrono::seconds(5));
+				return gave_up || app.packages.stop.load() || ps5::platform::exit_requested();
+			};
 			double next_notice = 0.0;
 			const auto report = [&](const package_progress& progress)
 			{
 				const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+				silent = silent && progress.permille == 0 && progress.kicker.starts_with("DOWNLOADING") && progress.status.starts_with("Downloading");
 
 				// The launcher's display is let go of by now: what the black screen waits for, then once a minute how far it is (as for a disc's
 				// own data: ps5_install_writer.h, disc_install_notices)
@@ -3435,6 +3445,8 @@ namespace ps5::launcher
 			const install_gate gate = [&](u64 bytes) -> bool
 			{
 				namespace start = ps5::pkg::start;
+				silent = false; // (the list came; the wait for the PS5SX3 Helper has its own end)
+				const struct ask_next { decltype(silent)& s; decltype(asked)& at; ~ask_next() { s = true; at = std::chrono::steady_clock::now(); } } then{silent, asked};
 
 				if (!start::needs_helper(bytes))
 				{
@@ -3453,7 +3465,7 @@ namespace ps5::launcher
 			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !own_data);
 			ps5::log::info("UPD", "%s %s: %s (%.1f s)", own_data ? "after its disc's own data, before its executable," :
 				in_boot ? "at its first start from the disc, before its executable," : "before its start,",
-				game.title_id.c_str(), pass.summary.empty() ? "nothing to do" : pass.summary.c_str(),
+				game.title_id.c_str(), gave_up && !pass.installed ? "no answer from Sony's update server: it starts at the version it has" : pass.summary.empty() ? "nothing to do" : pass.summary.c_str(),
 				std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 
 			if (pass.installed)
