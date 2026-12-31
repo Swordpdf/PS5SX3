@@ -39,7 +39,7 @@ namespace shelf
 		const color k_amber{1.0f, 0.78f, 0.36f, 0.96f};
 
 		const char* k_tab_names[] = {"Library", "Recent", "Favorites", "Settings"};
-		// The account page's keyboard: Triangle switches the letters to capitals. The last row (PS5SX3 PR #3 review) has the symbols
+		// The account page's keyboard: Triangle switches the letters to capitals (rpcn_key). The last row (PS5SX3 PR #3 review) has the symbols
 		// passwords often use.
 		constexpr std::array<std::string_view, 5> k_rpcn_keys = {
 			"1234567890-_",
@@ -49,6 +49,45 @@ namespace shelf
 			"!$%&*()~^,;'",
 		};
 		constexpr int k_rpcn_key_columns = 12;
+
+		// The character a key types. With the capitals nine keys of symbols change too, as they do with Shift: a password made on a PC may have any
+		// character of a PC's keyboard, and { } < > | \ " ` and the space could not be typed. (Not - and _: a username has them, in capitals too.)
+		// (AI-assisted)
+		constexpr char rpcn_key(int x, int y, bool upper)
+		{
+			constexpr std::string_view symbols = "[],.?/'~^";
+			constexpr std::string_view shifted = "{}<>|\\\"` ";
+			const char c = k_rpcn_keys[static_cast<size_t>(y)][static_cast<size_t>(x)];
+
+			if (upper && c >= 'a' && c <= 'z')
+			{
+				return static_cast<char>(c - 'a' + 'A');
+			}
+
+			const size_t i = upper ? symbols.find(c) : std::string_view::npos;
+			return i == std::string_view::npos ? c : shifted[i];
+		}
+
+		static_assert([]()
+		{
+			for (char c = ' '; c <= '~'; c++)
+			{
+				bool typed = false;
+
+				for (int key = 0; key < static_cast<int>(k_rpcn_keys.size()) * k_rpcn_key_columns; key++)
+				{
+					typed |= rpcn_key(key % k_rpcn_key_columns, key / k_rpcn_key_columns, false) == c || rpcn_key(key % k_rpcn_key_columns, key / k_rpcn_key_columns, true) == c;
+				}
+
+				if (!typed)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}(), "the account page's keyboard types every printable ASCII character");
+
 		// The account page's rows: server, username, password, token, DNS server (PS5SX3 TB19.7), secondary DNS (TB23), save, test, friends
 		// (TB19.7), back. The first k_rpcn_fields are typed on the keyboard.
 		constexpr int k_rpcn_rows = 10;
@@ -2665,12 +2704,7 @@ namespace shelf
 
 				if (pressed(button::cross) && value->size() < limit)
 				{
-					char c = k_rpcn_keys[static_cast<size_t>(m_rpcn_key_y)][static_cast<size_t>(m_rpcn_key_x)];
-					if (m_rpcn_shift && c >= 'a' && c <= 'z')
-					{
-						c = static_cast<char>(c - 'a' + 'A');
-					}
-					value->push_back(c);
+					value->push_back(rpcn_key(m_rpcn_key_x, m_rpcn_key_y, m_rpcn_shift));
 					m_sounds.push_back(sound::tick);
 				}
 
@@ -4823,14 +4857,19 @@ namespace shelf
 					}
 
 					p.fill(key, 10.0f, selected ? color(0.957f, 0.965f, 0.98f, 0.96f) : color(1, 1, 1, 0.10f));
-					char ch[2] = {k_rpcn_keys[static_cast<size_t>(ky)][static_cast<size_t>(kx)], 0};
+					const char ch[2] = {rpcn_key(kx, ky, m_rpcn_shift), 0};
+					const color ink = selected ? k_ink : k_text_hi;
 
-					if (m_rpcn_shift && ch[0] >= 'a' && ch[0] <= 'z')
+					if (ch[0] == ' ')
 					{
-						ch[0] = static_cast<char>(ch[0] - 'a' + 'A');
+						// The space's sign, a flat bracket open at the top (the fonts have none).
+						p.fill({key.cx() - 10.0f, key.cy(), 2.0f, 8.0f}, 0.0f, ink);
+						p.fill({key.cx() - 10.0f, key.cy() + 6.0f, 20.0f, 2.0f}, 0.0f, ink);
+						p.fill({key.cx() + 8.0f, key.cy(), 2.0f, 8.0f}, 0.0f, ink);
+						continue;
 					}
 
-					p.text_mid(face::semibold, ch, key.cx(), key.cy() + 1.0f, 21.0f, selected ? k_ink : k_text_hi, align::center);
+					p.text_mid(face::semibold, ch, key.cx(), key.cy() + 1.0f, 21.0f, ink, align::center);
 				}
 			}
 
