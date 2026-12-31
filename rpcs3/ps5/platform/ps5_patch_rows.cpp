@@ -8,6 +8,7 @@
 #include "util/endian.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>
@@ -451,6 +452,47 @@ namespace ps5::patchdefaults
 		}
 
 		return found;
+	}
+
+	std::vector<std::string> code_lines(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at, std::vector<u32>& said)
+	{
+		std::vector<std::string> lines;
+
+		for (const patch_engine::patch_data& p : patch.data_list)
+		{
+			if (lines.size() >= 4 || said.size() >= 16)
+			{
+				break;
+			}
+
+			const u32 place = p.offset & ~3u;
+			const auto near_place = [place](u32 other) { return std::max(place, other) - std::min(place, other) < 9 * 4; };
+
+			if (p.type == patch_type::alloc || !at(place, 4) || std::any_of(said.begin(), said.end(), near_place))
+			{
+				continue;
+			}
+
+			said.push_back(place);
+
+			char text[16];
+			std::snprintf(text, sizeof(text), "0x%08x:", p.offset);
+			std::string line = text;
+
+			for (u32 i = 0; i < 25; i++)
+			{
+				// (no word: before the program's start or after its end)
+				if (const u8* const word = at(place + i * 4 - 12 * 4, 4))
+				{
+					std::snprintf(text, sizeof(text), i == 12 ? " [%02x%02x%02x%02x]" : " %02x%02x%02x%02x", word[0], word[1], word[2], word[3]);
+					line += text;
+				}
+			}
+
+			lines.push_back(std::move(line));
+		}
+
+		return lines;
 	}
 
 	const row* borrow_row(const std::vector<row>& rows, std::string_view hash, std::string_view name, std::string_view version, const chosen_settings& chosen)

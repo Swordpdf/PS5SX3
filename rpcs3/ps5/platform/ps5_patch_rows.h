@@ -158,6 +158,11 @@ namespace ps5::patchdefaults
 	// places can be told, as every frame-rate patch with settings is: false for one with a code cave, a jump, a text or a file.
 	bool in_memory(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at);
 
+	// PS5SX3 (AI-assisted): the program's code at the places a patch changes, for the log: a line a place, "0x0098ef1c: <12 words> [<the word there>]
+	// <12 words>". `at` as above, asked before anything is written. `said` has the places of this program with a line: one less than 9 words from
+	// them gets none. At most 4 lines a patch and 16 a program.
+	std::vector<std::string> code_lines(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at, std::vector<u32>& said);
+
 	// Turns on, in RPCS3's patch configuration, every patch the rows name (a row for a patch the person's file says nothing about is the default), except the
 	// rows whose pairing disagrees with `chosen` (they are listed in `left_out` when it is given). Returns the rows put in.
 	size_t fill(patch_engine::patch_map& config_map, const std::vector<row>& rows, const chosen_settings& chosen = {}, std::vector<const row*>* left_out = nullptr);

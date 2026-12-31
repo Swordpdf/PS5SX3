@@ -28,6 +28,7 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 bool ps5_patch_borrow(const std::string& hash, const std::string& description);
 bool ps5_patch_load_skips(const std::string& hash, const std::string& description); // PS5SX3 TB22: a savestate's executable: the required rows only
 void ps5_patch_in_savestate(const std::string& hash, const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at);
+std::vector<std::string> ps5_patch_code_lines(const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at, std::vector<u32>& said);
 #endif
 
 template <>
@@ -1727,6 +1728,14 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 	const std::string& serial = Emu.GetTitleID();
 	const std::string& app_version = Emu.GetAppVersion();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): the program's bytes at an address of a patch, null where it has none
+	const auto program_at = [&](u32 addr, u32 size) -> const u8*
+	{
+		return filesz < size || addr < min_addr || addr - min_addr > filesz - size ? nullptr : mem_translate(addr - min_addr, size);
+	};
+#endif
+
 	// Different containers in order to separate the patches
 	std::vector<std::shared_ptr<patch_info>> patches_for_this_serial_and_this_version;
 	std::vector<std::shared_ptr<patch_info>> patches_for_this_serial_and_all_versions;
@@ -1753,14 +1762,6 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 		// PS5SX3 (AI-assisted): the others are in its memory if the game was saved with them. One that is on for the game then counts as applied
 		// (ps5_patch_in_savestate).
 		const bool left_out = ps5_patch_load_skips(name, description);
-		const auto look_in_savestate = [&]()
-		{
-			ps5_patch_in_savestate(name, patch, [&](u32 addr, u32 size) -> const u8*
-			{
-				return filesz < size || addr < min_addr || addr - min_addr > filesz - size ? nullptr : mem_translate(addr - min_addr, size);
-			});
-		};
-
 		bool serial_listed = false; // PS5SX3 TB19.4: whether a title of the entry names this game (or every game)
 #endif
 
@@ -1817,7 +1818,7 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 #ifdef RPCS3_PLATFORM_PS5
 				if (left_out)
 				{
-					look_in_savestate();
+					ps5_patch_in_savestate(name, patch, program_at);
 					break;
 				}
 #endif
@@ -1870,7 +1871,7 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 		{
 			if (left_out)
 			{
-				look_in_savestate();
+				ps5_patch_in_savestate(name, patch, program_at);
 				continue;
 			}
 
@@ -1905,6 +1906,27 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 			}
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): the game's code where its patches will write, as it is before they do. A disc or version nobody has made a patch for, and
+	// a 60 fps patch that leaves the game at 30 (Fallout: New Vegas without its expansions), need the right place found in that program: the code around
+	// it in the program where the patch works is what to look for.
+	if (name.starts_with("PPU-"))
+	{
+		std::vector<u32> said;
+
+		for (auto patch_list : patch_super_list)
+		{
+			for (const std::shared_ptr<patch_info>& patch : *patch_list)
+			{
+				for (const std::string& line : patch ? ps5_patch_code_lines(*patch, program_at, said) : std::vector<std::string>{})
+				{
+					patch_log.notice("Code before the patch (hash='%s', description='%s') %s", name, patch->description, line);
+				}
+			}
+		}
+	}
+#endif
 
 	// Apply modifications sequentially
 	for (auto patch_list : patch_super_list)

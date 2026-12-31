@@ -377,6 +377,7 @@ void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches);
 bool ps5_patch_load_virtual(bool virtual_load);
 bool ps5_patch_load_skips(const std::string& hash, const std::string& description);
 void ps5_patch_in_savestate(const std::string& hash, const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at);
+std::vector<std::string> ps5_patch_code_lines(const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at, std::vector<u32>& said);
 
 // PS5SX3 TB22: PPUModule.cpp, around the apply() calls of an executable that loads (and of the SPU programs inside it): from a savestate without
 // ps5.yml "Savestate Patches" only the rows the game needs to run go in (ps5_patch_rows.h, patches_at_load); called with false, false after.
@@ -430,6 +431,12 @@ void ps5_patch_in_savestate(const std::string& hash, const patch_engine::patch_i
 
 	ps5::log::info("PAT", "booted from a savestate: its memory has the patch \"%s\"", patch.description.c_str());
 	ps5_patch_applied(hash, patch.description, patch.patch_version);
+}
+
+// PS5SX3 (AI-assisted): apply(), before it writes the patches of a program: its code at the places they change (ps5_patch_rows.h, code_lines).
+std::vector<std::string> ps5_patch_code_lines(const patch_engine::patch_info& patch, const std::function<const u8*(u32, u32)>& at, std::vector<u32>& said)
+{
+	return ps5::patchdefaults::code_lines(patch, at, said);
 }
 
 // load_config(): the list's patches for the running game, put in before the person's own patch_config.yml is read over them. PS5SX3 TB9: with the
