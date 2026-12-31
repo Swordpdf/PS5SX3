@@ -1322,6 +1322,13 @@ namespace rpcn
 			default: state = rpcn_state::failure_id; break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: the server closes the connection right after it refuses a login, and the reader thread takes that up inside
+			// wolfSSL while disconnect() freed the same objects here: the title died a second after "Attempting to login!" (1.0,
+			// wolfSSL_SSL_CTX_remove_session). As in connect(): both threads are waiting before anything is freed. (AI-assisted)
+			connected = false;
+			std::lock_guard lock_read(mutex_read), lock_write(mutex_write);
+#endif
 			disconnect();
 			return false;
 		}
