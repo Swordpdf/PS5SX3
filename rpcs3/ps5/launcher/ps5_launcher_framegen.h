@@ -310,7 +310,7 @@ namespace ps5::launcher
 	//   on: a check after 60 s of play with it (then 120, 240, 480 and every 480 s: each check that finds the game at 30 doubles the wait), or
 	//     sooner, not before 20 s with it (40, 80, ... likewise), when the limiter's sleep says the game would run at 45 or more for 10 s
 	//     (native_rate_watch, the hint) or the game misses the display's refreshes with it (10 s in a row at 28.5 or less: frames of three
-	//     refreshes, not two). None while `capped`. A check costs about 6 s without it (and two swapchains: VKPresent.cpp's TB11).
+	//     refreshes, not two). None while `capped`. A check costs about 6 s without it (the display keeps its swapchain through it: VKPresent.cpp).
 	//   checking (frame generation off): the first window left out (the switch), the next 2 (4 s) measured: over 31.5 fps: measuring again (the
 	//     seconds at 50 or more count toward the 20 s); 31.5 or less: on again, except after missed refreshes when the game ran a steady 29 or more
 	//     by itself, 1 fps or more above its rate with it: off for the run (frame generation's pacing costs this game frames).

@@ -54,7 +54,8 @@ namespace
 		bool reset_next = true;
 		bool failed = false;   // creation failed: not tried again in this renderer
 		bool busy = false;     // TB19.6: the flip is using the interpolator (ps5_framegen_drop_for_memory waits for the next relief)
-		bool saved = false;    // the frame limit and V-Sync it changed, to put back
+		bool saved = false;    // the frame limits it changed, to put back
+		bool display_held = false; // the display is as it needs it: V-Sync Full (saved_vsync: to put back) and its kind of swapchain; also through a check
 		frame_limit_type saved_limit = frame_limit_type::_auto;
 		vsync_mode saved_vsync = vsync_mode::off;
 		f64 saved_second_limit = 0.0; // m74: RPCS3's "Second Frame Limit", which the latency hold uses
@@ -168,8 +169,12 @@ void ps5_framegen_release()
 	if (s.saved)
 	{
 		g_cfg.video.frame_limit.set(s.saved_limit);
-		g_cfg.video.vsync.set(s.saved_vsync);
 		g_cfg.video.second_frame_limit.set(s.saved_second_limit);
+	}
+
+	if (s.display_held)
+	{
+		g_cfg.video.vsync.set(s.saved_vsync);
 	}
 
 	s = {};
@@ -651,9 +656,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 #ifdef RPCS3_PLATFORM_PS5
 	// TB11 (ps5/video/ps5_latency.h): the swapchain has the fewest images unless frame generation presents (it needs more: several presents
-	// a game frame); when that changes, a new one of the other kind.
+	// a game frame); when that changes, a new one of the other kind. (Not for the few seconds of a check: display_held.)
 	{
-		const bool fg_now = ps5::framegen::wanted() && !ps5_fg().failed;
+		const bool fg_now = (ps5::framegen::wanted() || ps5_fg().display_held) && !ps5_fg().failed;
 		ps5::latency::set_framegen_active(fg_now);
 
 		if (fg_now != ps5::latency::swapchain_made_for_framegen() && !ps5::latency::swapchain_images())
@@ -1004,6 +1009,25 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		}
 
 		const bool want = ps5::framegen::wanted() && !fgs.failed;
+		// Auto's checks turn it off for a few seconds and mostly on again. The display stays as it is through them: a console's surface offers FIFO
+		// alone and gave both kinds of swapchain the same three images (the logs of 10 consoles), so each check made that swapchain twice, the
+		// device idle for it. (AI-assisted)
+		const bool hold_display = want || (!fgs.failed && ps5::framegen::auto_may_change() && fgs.judge.state() == ps5::launcher::auto_judge::phase::checking);
+
+		if (hold_display != fgs.display_held)
+		{
+			fgs.display_held = hold_display;
+
+			if (hold_display)
+			{
+				fgs.saved_vsync = g_cfg.video.vsync.get();
+				g_cfg.video.vsync.set(vsync_mode::full);
+			}
+			else
+			{
+				g_cfg.video.vsync.set(fgs.saved_vsync);
+			}
+		}
 
 		if (want != fgs.active)
 		{
@@ -1014,17 +1038,14 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			{
 				fgs.saved = true;
 				fgs.saved_limit = g_cfg.video.frame_limit.get();
-				fgs.saved_vsync = g_cfg.video.vsync.get();
 				fgs.saved_second_limit = g_cfg.video.second_frame_limit.get();
 				fgs.applied_limit = umax;
 				fgs.applied_second_limit = -1.0;
-				g_cfg.video.vsync.set(vsync_mode::full);
 			}
 			else if (!want && fgs.saved)
 			{
 				fgs.saved = false;
 				g_cfg.video.frame_limit.set(fgs.saved_limit);
-				g_cfg.video.vsync.set(fgs.saved_vsync);
 				g_cfg.video.second_frame_limit.set(fgs.saved_second_limit);
 			}
 
