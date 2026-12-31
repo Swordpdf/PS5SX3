@@ -373,6 +373,14 @@ namespace ps5::rpcs3db
 			return list;
 		}
 
+		// Far Cry 3 and 4 (the copies the database gives "MFC Commands Shuffling Limit" to and that 1.0's reports show): without the option they run
+		// well on the PS5, and RPCS3 says of it "Severely degrades performance". Left out until both ways have been compared on a console.
+		inline const std::set<std::string>& no_mfc_shuffling()
+		{
+			static const std::set<std::string> list = {"BLES02011", "NPEB01096"};
+			return list;
+		}
+
 		struct value
 		{
 			bool is_list = false;
@@ -620,6 +628,11 @@ namespace ps5::rpcs3db
 
 					if (std::string_view(s.section) == "Video" && std::string_view(k) == "Frame limit" &&
 						(it->second.text != "PS3 Native" || wiki::no_ps3_native().count(id)))
+					{
+						continue;
+					}
+
+					if (std::string_view(k) == "MFC Commands Shuffling Limit" && wiki::no_mfc_shuffling().count(id))
 					{
 						continue;
 					}

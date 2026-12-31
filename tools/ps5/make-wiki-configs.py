@@ -91,6 +91,9 @@ def yaml_value(v):
         return v
     return '"%s"' % v.replace('"', '\\"')
 
+# Far Cry 3 and 4: the copies that get no "MFC Commands Shuffling Limit" (ps5_rpcs3_db.h's no_mfc_shuffling, which says why; keep the two the same).
+NO_MFC_SHUFFLING = {"BLES02011", "NPEB01096"}
+
 
 def make_files(db):
     """({file name: text} for every game that has something left, settings kept, games with a library)."""
@@ -106,6 +109,8 @@ def make_files(db):
             items = [(k, v) for k, v in items if (section, k) not in ONLY_VALUES or v in ONLY_VALUES[(section, k)]]
             if section == "Video" and title in NO_PS3_NATIVE:
                 items = [(k, v) for k, v in items if k != "Frame limit"]
+            if title in NO_MFC_SHUFFLING:
+                items = [(k, v) for k, v in items if k != "MFC Commands Shuffling Limit"]
             lines = ["  %s: %s" % (k, yaml_value(v)) for k, v in items]
             kept += len(items)
             if section == "Core":
