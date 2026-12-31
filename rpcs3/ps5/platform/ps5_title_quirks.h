@@ -320,4 +320,22 @@ namespace ps5::quirks
 	{
 		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") : std::string_view();
 	}
+
+	// PS5SX3 (AI-assisted): a picture without a single draw call, behind which the game has already queued the next, takes no turn on the
+	// display: no frame limiter, no present, its flip event as ever. Top Spin 4 (the discs and the European download) stops for good at its
+	// first video when the RSX is a second or more behind with such pictures as the video starts: the RSX ends in a jump to itself, the video
+	// thread polls with the lock the main thread waits for. Version 1.00 queues about 61 empty pictures a second while it installs its game
+	// data and 59.5 are shown (the progress bar's own redraws take turns too); frame generation at 60 Hz shows 29.9 of the 60 any start queues.
+	// 1.0: 18 of 18 installing starts (18 consoles) and 6 of 7 others with frame generation at 60 Hz (3 consoles) stopped there; the others went on.
+	inline constexpr std::string_view k_late_empty_flips[] = {"BLUS30427", "BLES00668", "NPEB00830"};
+
+	// The commands of one such picture (both versions of the game): more than that from the flip to PUT is another one, or what comes after them.
+	inline constexpr unsigned k_empty_flip_bytes = 0x5c;
+
+	// `fifo_ahead`: the bytes from the flip command to the FIFO's PUT (a PUT before it, once the game has gone back to the FIFO's start, wraps
+	// to a large number).
+	constexpr bool late_empty_flip(std::string_view title_id, unsigned draw_calls, unsigned fifo_ahead)
+	{
+		return draw_calls == 0 && fifo_ahead > k_empty_flip_bytes && listed(k_late_empty_flips, title_id);
+	}
 }

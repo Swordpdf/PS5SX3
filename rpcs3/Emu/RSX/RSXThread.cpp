@@ -4052,8 +4052,24 @@ namespace rsx
 		// Here the vblank wait stays and the second limit holds the flip on top of it, in whole vblanks (below): the flip goes at the first
 		// vblank at or after the hold's time. Without a second limit nothing changes.
 		const double ps3_native_hold = frame_limit == frame_limit_type::_ps3 ? std::exchange(limit, 0.) : 0.;
-#endif
 
+		// PS5SX3 (AI-assisted), Top Spin 4: an empty picture with the next one queued behind it takes no turn on the display, so that the RSX
+		// does not fall behind the game (ps5_title_quirks.h); every fourth does, to keep a dialog on the screen moving whatever the queue is.
+		// Not with PS3 Native: its flips come here twice, the second time without their stats.
+		if (frame_limit != frame_limit_type::_ps3 &&
+			ps5::quirks::late_empty_flip(Emu.GetTitleID(), m_queued_flip.stats.draw_calls, (ctrl->put & ~3) - fifo_ctrl->get_pos()) &&
+			++ps5_late_empty_flips % 4)
+		{
+			if (ps5_late_empty_flips == 1)
+			{
+				rsx_log.warning("PS5: the game queues empty pictures faster than they are shown: the late ones are not shown");
+			}
+
+			m_queued_flip.skip_frame = true;
+			flip_notification_count = 1;
+		}
+		else
+#endif
 		if (limit)
 		{
 			const u64 needed_us = static_cast<u64>(1000000 / limit);
