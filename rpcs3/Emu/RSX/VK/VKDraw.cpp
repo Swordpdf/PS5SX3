@@ -1716,6 +1716,12 @@ void VKGSRender::begin()
 
 void VKGSRender::end()
 {
+	if (!m_draw_fbo && !should_skip_draw() && !swapchain_unavailable) [[unlikely]]
+	{
+		// PS5SX3 (AI-assisted): the menu's own flip came between begin and end and changed the resolution scale (VKPresent.cpp, end of flip)
+		init_buffers(rsx::framebuffer_creation_context::context_draw);
+	}
+
 	// PS5SX3: upstream PR #19775 dropped the swapchain_unavailable checks here; they stay (the port's swapchain and frame generation code set it).
 	if (should_skip_draw() || swapchain_unavailable)
 	{

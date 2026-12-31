@@ -2216,6 +2216,19 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		.scale_percent = static_cast<u16>(g_cfg.video.resolution_scale_percent),
 		.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
 	};
+	if (m_draw_fbo && active_res_scaling_config != this->resolution_scaling_config)
+	{
+		// PS5SX3 (AI-assisted): the current framebuffer is made of the surfaces that are replaced below. A game that goes on drawing to the same target
+		// never set up another one (prepare_rtts: ignore_change): it drew into the old surfaces, and when these were freed a few frames later the
+		// framebuffer went with them (~drawable_surface_t), still in use. Beginning a render pass with it wrote into freed memory, and the next
+		// allocation of that size crashed. Without a framebuffer the next draw or clear sets one up.
+		m_draw_fbo->release();
+		m_draw_fbo = nullptr;
+
+		// The texture units too: m_samplers_dirty only reaches those that the next draw uses, the others would keep pointing to the old surfaces.
+		m_textures_dirty.fill(true);
+		m_vertex_textures_dirty.fill(true);
+	}
 
 #ifdef RPCS3_PLATFORM_PS5
 	ps5_sync_resolution_scale(active_res_scaling_config); // above
