@@ -60,6 +60,12 @@ namespace vk
 		{
 			return bytes > size() && grow(bytes - size());
 		}
+
+		// PS5SX3 (AI-assisted), VKGSRender::ps5_attrib_ring_room: whether `bytes` fit without the heap growing
+		bool ps5_has_room(usz bytes) const
+		{
+			return can_alloc<256>(bytes);
+		}
 #endif
 
 		template <typename T = void>

@@ -270,6 +270,12 @@ namespace ps5::rsxfast
 				static_cast<ull>(c.vring_bytes >> 20), static_cast<ull>(c.vring_view_bytes >> 20));
 		}
 
+		if (c.vring_waits)
+		{
+			text += fmt::format("; the full attribute ring used again after a wait for the GPU %llu time(s), %llu ms in all", static_cast<ull>(c.vring_waits),
+				static_cast<ull>(c.vring_wait_us / 1000));
+		}
+
 		if (c.vs_copies)
 		{
 			text += fmt::format("; measured copies %llu (%llu MiB): inside an earlier copy %llu (%llu MiB), as in the frame before %llu (%llu MiB)",

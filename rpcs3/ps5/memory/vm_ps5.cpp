@@ -1194,6 +1194,13 @@ namespace ps5::mem
 		return bytes;
 	}
 
+	u64 largest_free_direct_block()
+	{
+		s64 start = 0;
+		size_t bytes = 0;
+		return sceKernelAvailableDirectMemorySize(0, sceKernelGetDirectMemorySize(), c_unit, &start, &bytes) == 0 ? bytes : 0;
+	}
+
 	void* take_cache_slab(u64 bytes)
 	{
 		void* const slab = utils::memory_reserve(bytes);

@@ -8,6 +8,7 @@
 
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/logging/ps5_log.h"
+#include "ps5/memory/vm_ps5.h" // largest_free_direct_block
 #include "ps5/platform/ps5_frameprof.h"
 #include "ps5/video/ps5_rsx_fast.h"
 #include "ps5/video/ps5_rsx_time.h"
@@ -333,6 +334,9 @@ namespace
 	// ps5sx3-tod-rsx "RSX Fast Paths: vring": the frame (g_ps5_frame) whose first draw last asked whether the attribute ring should grow.
 	u64 g_ps5_vring_frame = 0;
 
+	// PS5SX3 (AI-assisted): the frame from which that check asks the kernel for memory again, 300 frames after it had too little.
+	u64 g_ps5_vring_ask = 0;
+
 	// m71 chain, for the vertex table.
 	ps5_chain_state g_ps5_vx_chain;
 
@@ -492,6 +496,7 @@ void ps5_draw_caches_reset()
 	ps5_vertex_cache_clear();
 	g_ps5_attrib_ring = {};
 	g_ps5_vring_frame = 0;
+	g_ps5_vring_ask = 0;
 	g_ps5_vs_this.clear();
 	g_ps5_vs_prev.clear();
 	g_ps5_vs_ranges.clear();
@@ -512,7 +517,18 @@ void VKGSRender::ps5_vring_check()
 	const u64 have = m_attrib_ring_info.size();
 	const u64 want = ps5::rsxfast::vring_target(g_ps5_attrib_ring.frame_max, have);
 
-	if (!want || !m_attrib_ring_info.ps5_grow_to(want))
+	if (!want || g_ps5_frame < g_ps5_vring_ask)
+	{
+		return;
+	}
+
+	if (!ps5::rsxfast::vring_may_grow(have, want, ps5::mem::largest_free_direct_block()))
+	{
+		g_ps5_vring_ask = g_ps5_frame + 300;
+		return;
+	}
+
+	if (!m_attrib_ring_info.ps5_grow_to(want))
 	{
 		return;
 	}
@@ -534,6 +550,45 @@ void VKGSRender::ps5_vring_check()
 	ps5::log::info("RSX", "vring: the attribute ring grown from %llu to %llu MiB (largest frame lately %llu KiB), its texel view %u MiB (device limit %u elements)",
 		static_cast<unsigned long long>(have >> 20), static_cast<unsigned long long>(m_attrib_ring_info.size() >> 20),
 		static_cast<unsigned long long>(g_ps5_attrib_ring.frame_max >> 10), m_texbuffer_view_size >> 20, limits.maxTexelBufferElements);
+}
+
+// PS5SX3 (AI-assisted), VKGSRender.h
+void VKGSRender::ps5_attrib_ring_room(usz bytes)
+{
+	if (m_attrib_ring_info.ps5_has_room(bytes)) [[likely]]
+	{
+		return;
+	}
+
+	const u64 have = m_attrib_ring_info.size();
+	const u64 want = utils::align<u64>(have + bytes, 64ull << 20); // vk::data_heap::grow
+	const u64 largest = ps5::mem::largest_free_direct_block();
+
+	if (bytes > have / 2 || ps5::rsxfast::vring_may_grow(have, want, largest) || vk::is_uninterruptible())
+	{
+		return; // the allocation makes it grow
+	}
+
+	// The wait that a growth without memory ends in anyway (on_vram_exhausted): everything recorded has run and every frame in flight has ended,
+	// so nothing reads the ring any more, and no frame's record of its position is still to be applied.
+	const u64 start_us = get_system_time();
+	flush_command_queue(true, true);
+	m_attrib_ring_info.reset_allocation_stats();
+
+	// What was copied so far can be overwritten from here on: no later draw may use it.
+	ps5_vertex_cache_clear();
+	m_vertex_cache->purge();
+
+	auto& c = ps5::rsxfast::stats();
+	const u64 waited_us = get_system_time() - start_us;
+	c.vring_waits++;
+	c.vring_wait_us += waited_us;
+
+	if (c.vring_waits <= 20)
+	{
+		ps5::log::info("RSX", "data heap 'attrib buffer': all %llu MiB in use and the console's largest free block has %llu MiB; waited %.1f ms for the GPU instead of growing to %llu MiB",
+			static_cast<unsigned long long>(have >> 20), static_cast<unsigned long long>(largest >> 20), waited_us / 1000., static_cast<unsigned long long>(want >> 20));
+	}
 }
 #endif
 
@@ -895,6 +950,9 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 
 	//Do actual vertex upload
 	auto required = calculate_memory_requirements(m_vertex_layout, vertex_base, vertex_count);
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_attrib_ring_room(usz{required.first} + required.second + 512); // both allocations below, each aligned to 256 bytes
+#endif
 	u32 persistent_range_base = -1, volatile_range_base = -1;
 	usz persistent_offset = -1, volatile_offset = -1;
 
