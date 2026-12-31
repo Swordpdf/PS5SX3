@@ -465,8 +465,64 @@ namespace shelf
 
 		void collect_extra_games(const std::string& disc, std::vector<candidate>& out);
 
+		// What lies in the game folders and is no game. 199 consoles with 1.0 had files there and an empty library, and the log did not say what
+		// they are: it names their kinds now when no game was found, and the empty home screen names those that a player may have meant as a
+		// game. (AI-assisted)
+		struct other_files
+		{
+			std::map<std::string, std::pair<size_t, uint64_t>> kinds; // ".rar" -> how many, and the largest one's size
+			std::vector<std::string> like_games;                      // by file name: archives, and files as large as a game
+			size_t folders = 0;                                       // not looked into any further
+
+			void add(const std::string& name, uint64_t size)
+			{
+				const size_t dot = name.rfind('.');
+				std::string kind = dot == std::string::npos ? std::string() : name.substr(dot);
+				std::transform(kind.begin(), kind.end(), kind.begin(), [](char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+
+				if (kind.size() < 2 || kind.size() > 10 || kind.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789", 1) != std::string::npos)
+				{
+					kind = "without an ending";
+				}
+
+				auto& [count, largest] = kinds[kind];
+				count++;
+				largest = std::max(largest, size);
+
+				// (packages, also in parts, and the PS3 firmware have lines of their own)
+				if (kind == ".rar" || kind == ".zip" || kind == ".7z" ||
+					(size >= 100'000'000 && kind != ".pkg" && kind != ".pup" && name.find(".pkg.") == std::string::npos && name.find(".PKG.") == std::string::npos))
+				{
+					like_games.push_back(name);
+				}
+			}
+
+			std::string text() const
+			{
+				std::vector<std::pair<std::string, std::pair<size_t, uint64_t>>> list(kinds.begin(), kinds.end());
+				std::stable_sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
+				std::string out;
+
+				for (size_t i = 0; i < list.size() && i < 12; i++)
+				{
+					const auto& [kind, what] = list[i];
+					char one[96];
+					std::snprintf(one, sizeof(one), "%s%zu %s (the largest %llu MB)", i ? ", " : "", what.first, kind.c_str(),
+						static_cast<unsigned long long>(what.second / 1'000'000));
+					out += one;
+				}
+
+				if (folders)
+				{
+					out += (out.empty() ? "" : "; ") + std::to_string(folders) + " folder(s) not looked into any further";
+				}
+
+				return out;
+			}
+		};
+
 		// Finds the disc images and game folders under dir, up to `depth` folders down (a folder that is not itself a game may hold some).
-		void collect(const std::string& dir, int depth, const std::atomic<bool>* cancel, std::vector<candidate>& out)
+		void collect(const std::string& dir, int depth, const std::atomic<bool>* cancel, std::vector<candidate>& out, other_files& others)
 		{
 			for (const auto& entry : fs::dir(dir))
 			{
@@ -492,6 +548,10 @@ namespace shelf
 						c.stamp = entry.mtime;
 						c.stamp_size = entry.size;
 						out.push_back(std::move(c));
+					}
+					else
+					{
+						others.add(entry.name, entry.size);
 					}
 
 					continue;
@@ -524,7 +584,11 @@ namespace shelf
 				{
 					if (depth > 0)
 					{
-						collect(folder, depth - 1, cancel, out);
+						collect(folder, depth - 1, cancel, out, others);
+					}
+					else
+					{
+						others.folders++;
 					}
 
 					continue;
@@ -1362,14 +1426,17 @@ namespace shelf
 			collect_installed(with_slash(cfg.installed_dir), cancel, candidates);
 		}
 
+		other_files others;
+
 		for (const std::string& dir : game_dirs)
 		{
-			collect(with_slash(dir), 2, cancel, candidates);
+			collect(with_slash(dir), 2, cancel, candidates, others);
 		}
 
 		for (const std::string& dir : cfg.top_dirs)
 		{
-			collect(with_slash(dir), 0, cancel, candidates);
+			other_files not_meant; // (a drive's top holds anything)
+			collect(with_slash(dir), 0, cancel, candidates, not_meant);
 		}
 
 		// TB8: each file once. An image or a folder found again through another path (a game folder inside another one that is listed too,
@@ -1698,6 +1765,16 @@ namespace shelf
 		}
 
 		report.games = result.size();
+
+		if (result.empty() && !cancelled)
+		{
+			if (const std::string text = others.text(); !text.empty())
+			{
+				ps5::log::info("SHELF", "no game found; the game folders hold: %s", text.c_str());
+			}
+
+			report.unreadable_images.insert(report.unreadable_images.end(), others.like_games.begin(), others.like_games.end());
+		}
 
 		if (!cancelled)
 		{

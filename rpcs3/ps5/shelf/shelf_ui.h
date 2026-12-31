@@ -290,8 +290,8 @@ namespace shelf
 		// before only a game in the library said it, so a new console was told to add games and nothing else. (AI-assisted)
 		// `bad_file` is what it says instead when a PS3UPDAT.PUP was found and cannot be used (English, as game_entry::problem), or empty.
 		void set_firmware_missing(bool missing, std::string bad_file) { m_firmware_missing = missing; m_firmware_bad_file = std::move(bad_file); }
-		// The disc images in the game folders that are no PS3 game's (another console's), by file name: the empty library page names them.
-		// Before, a player who had copied one there read "No games yet" and where to put games. (AI-assisted)
+		// The disc images in the game folders that are no PS3 game's (another console's), and archives and other large files there, by file name: the
+		// empty library page names them. Before, a player who had copied one there read "No games yet" and where to put games. (AI-assisted)
 		void set_unreadable_images(std::vector<std::string> names) { m_unreadable_images = std::move(names); }
 
 		// The Game folders page (Settings > Library Settings, PS5SX3 TB8): the folders games are looked for in, as the program has them (the

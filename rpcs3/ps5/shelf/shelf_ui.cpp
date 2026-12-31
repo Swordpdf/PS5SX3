@@ -104,7 +104,7 @@ namespace shelf
 		constexpr const char* k_firmware_source = "Sony offers that file on playstation.com: it is the PS3 system software update.";
 		// The last line of the places the empty library page lists (after the first two or three of them). (AI-assisted)
 		constexpr const char* k_or_usb_top = "or at the top of a USB drive";
-		// Before the file names of the disc images there that are no PS3 game's. (AI-assisted)
+		// Before the names of the disc images there that are no PS3 game's, and of archives. (AI-assisted)
 		constexpr const char* k_unreadable_images = "Found, but not readable as a PS3 game";
 		constexpr const char* k_libs_incomplete = "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.";
 		// PS5SX3 TB9 (the owner: the shelf's choices win): not a reason any more but a note under the help of every row of the options sheet (and on
@@ -5356,7 +5356,7 @@ namespace shelf
 		return (m_firmware_bad_file.empty() ? localize(k_libs_missing) + " " : localize(m_firmware_bad_file) + ". ") + localize(k_firmware_source);
 	}
 
-	// The disc images found that are no PS3 game's, on the same page: two names, and that there are more. (AI-assisted)
+	// The files found that are no PS3 game (disc images, archives), on the same page: two names, and that there are more. (AI-assisted)
 	std::string ui::unreadable_images_text() const
 	{
 		std::string names;
