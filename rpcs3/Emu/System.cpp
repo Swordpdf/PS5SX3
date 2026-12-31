@@ -1120,6 +1120,16 @@ void Emulator::DeactivateBigPictureMode() const
 	g_big_picture_mode_active = false;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: whether a file starts as a PS3 program does, a SELF or an ELF. (AI-assisted)
+static bool is_ps3_program(const std::string& path)
+{
+	u32 magic = 0;
+	const fs::file file(path);
+	return file && file.read(magic) && (magic == "SCE\0"_u32 || magic == "\177ELF"_u32);
+}
+#endif
+
 game_boot_result Emulator::GetElfPathFromDir(std::string& elf_path, const std::string& path)
 {
 	if (!fs::is_dir(path))
@@ -1134,6 +1144,25 @@ game_boot_result Emulator::GetElfPathFromDir(std::string& elf_path, const std::s
 		"/USRDIR/ISO.BIN.EDAT",
 		"/PS3_GAME/USRDIR/EBOOT.BIN",
 	};
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: a file at the top of the folder that is no PS3 program is passed over for the game's own. On a USB drive, where upper and lower
+	// case are one (exFAT), it is the eboot.bin of a PS5 app the game's folder was put into or made into: 11 reports of 8 consoles in 1.0 ended
+	// "Invalid or unsupported file format" there, and one of these folders started from the console's own drive, another by its PS3_GAME. The
+	// shelf's boot_file_of_folder (shelf_scan.cpp) does the same. (AI-assisted)
+	if (const std::string top = path + boot_list[0]; fs::is_file(top) && !is_ps3_program(top))
+	{
+		for (usz i = 1; i < std::size(boot_list); i++)
+		{
+			if (std::string elf = path + boot_list[i]; fs::is_file(elf))
+			{
+				ps5::log::info("BOOT", "%s is no PS3 program (a PS5 app's?): %s is started", top.c_str(), elf.c_str());
+				elf_path = std::move(elf);
+				return game_boot_result::no_errors;
+			}
+		}
+	}
+#endif
 
 	for (std::string elf : boot_list)
 	{

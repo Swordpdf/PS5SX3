@@ -806,8 +806,17 @@ namespace shelf
 			return folder == "PS3_GAME" || is_extra_game_dir(folder);
 		}
 
+		// Whether a file starts as a PS3 program does: a SELF ("SCE\0") or an ELF. (AI-assisted)
+		bool is_ps3_program(const std::string& path)
+		{
+			char magic[4]{};
+			const fs::file f(path);
+			return f && f.read(magic, sizeof(magic)) == sizeof(magic) && (std::memcmp(magic, "SCE\0", 4) == 0 || std::memcmp(magic, "\x7f" "ELF", 4) == 0);
+		}
+
 		// TB9: the file RPCS3 boots for a game's folder: the first file of Emulator::GetElfPathFromDir's list (a disc folder's
 		// PS3_GAME/USRDIR/EBOOT.BIN, a package's USRDIR/EBOOT.BIN), or empty. (An installed game is started by its EBOOT.BIN itself.)
+		// One at the top of the folder that is no PS3 program, a PS5 app's eboot.bin on a USB drive, only when there is no other. (AI-assisted)
 		std::string boot_file_of_folder(const std::string& folder)
 		{
 			std::string dir = folder;
@@ -817,7 +826,15 @@ namespace shelf
 				dir.pop_back();
 			}
 
-			for (const char* name : {"/EBOOT.BIN", "/USRDIR/EBOOT.BIN", "/USRDIR/ISO.BIN.EDAT", "/PS3_GAME/USRDIR/EBOOT.BIN"})
+			std::string top = dir + "/EBOOT.BIN";
+			const bool has_top = fs::is_file(top);
+
+			if (has_top && is_ps3_program(top))
+			{
+				return top;
+			}
+
+			for (const char* name : {"/USRDIR/EBOOT.BIN", "/USRDIR/ISO.BIN.EDAT", "/PS3_GAME/USRDIR/EBOOT.BIN"})
 			{
 				if (std::string path = dir + name; fs::is_file(path))
 				{
@@ -825,7 +842,7 @@ namespace shelf
 				}
 			}
 
-			return {};
+			return has_top ? top : std::string();
 		}
 
 		// TB9: what RPCS3 does with a game's executable before it runs it (Emulator::Load): a SELF ("SCE\0") is decrypted, the NPDRM layer of a
