@@ -20,6 +20,7 @@
 #include <thread>
 
 #ifdef RPCS3_PLATFORM_PS5
+#include "Emu/Cell/PPUThread.h"
 #include "ps5/memory/vm_ps5.h"
 #endif
 
@@ -510,6 +511,83 @@ namespace vm
 			busy_wait(300);
 		}
 	}
+
+	// For each of g_locks: the library call that wait_for_ppu() no longer waits for
+	static std::array<atomic_t<u64>, g_cfg.core.ppu_threads.max> s_let_go{};
+
+	// PS5SX3 (AI-assisted, 2026-12-31): waits until a PPU thread has cpu_flag::wait, the last step of a PUTLLC. In a library function or a system
+	// call a thread has the flag only if the function says that it waits (lv2_obj::sleep). Where one did not, the PUTLLC waited for this thread,
+	// all other PPU threads waited for the PUTLLC (passive_lock), and the whole game stood still until the player had closed a message window,
+	// or RPCN or the clan server had answered: version 1.0, 34 freeze reports of 20 consoles. (lv2_obj::schedule_all has the other and more
+	// common way by which such a thread stops all others.) So a call that has not come back after some 20 ms is not waited for any longer, and
+	// by later PUTLLCs not at all until it has come back. It goes on beside them, as the calls do that say that they wait. The game's own code it
+	// does not reach: writer_lock has given it cpu_flag::memory, so the check at the end of every call (BIND_FUNC) waits for the lock. The
+	// game's own code itself is waited for as long as it takes, as before.
+	static void wait_for_ppu(cpu_thread& cpu, atomic_t<u64>& let_go)
+	{
+		u64 last = 0;
+
+		for (u32 i = 1; !(cpu.state & cpu_flag::wait); i++)
+		{
+			utils::pause();
+
+			// Look for the first time after a microsecond: a call that just ends has then left
+			if (i % 64)
+			{
+				continue;
+			}
+
+			const auto ppu = cpu.try_get<ppu_thread>();
+			const char* const func = ppu ? ppu->current_function : nullptr;
+
+			if (!func)
+			{
+				i = 0;
+				continue;
+			}
+
+			// The function, and how many calls the thread has ended: tells two calls of the same function apart
+			const u64 call = reinterpret_cast<u64>(func) ^ (ppu->syscall_history.index << 48);
+
+			if (call == let_go)
+			{
+				return;
+			}
+
+			if (call != last)
+			{
+				last = call;
+				i = 0;
+				continue;
+			}
+
+			if (i < 1'000'000)
+			{
+				continue;
+			}
+
+			let_go = call;
+
+			// Once per function: each one named here should call lv2_obj::sleep() itself
+			static std::array<atomic_t<const char*>, 32> s_named{};
+
+			for (auto& named : s_named)
+			{
+				if (named == func)
+				{
+					break;
+				}
+
+				if (!named && named.compare_and_swap_test(nullptr, func))
+				{
+					vm_log.warning("PS5: %s has been in %s for 20 ms and did not say that it waits: the SPU threads go on without it", cpu.get_name(), func);
+					break;
+				}
+			}
+
+			return;
+		}
+	}
 #endif
 
 	writer_lock::writer_lock() noexcept
@@ -666,10 +744,14 @@ namespace vm
 			{
 				if (auto ptr = +*lock)
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					wait_for_ppu(*ptr, s_let_go[lock - g_locks.cbegin()]);
+#else
 					while (!(ptr->state & cpu_flag::wait))
 					{
 						utils::pause();
 					}
+#endif
 				}
 			}
 		}
