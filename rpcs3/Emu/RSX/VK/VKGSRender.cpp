@@ -1920,7 +1920,12 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 	if (m_overlay_manager)
 	{
 		const auto should_ignore = in_begin_end && state != rsx::FIFO::state::empty;
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): not while the game shows frames, which have the menu in them (ps5/video/ps5_latency.h); the wish stays
+		if ((async_flip_requested & flip_request::native_ui) && !should_ignore && !is_stopped() && ps5::latency::ui_needs_present(get_system_time(), ps5_last_game_frame))
+#else
 		if ((async_flip_requested & flip_request::native_ui) && !should_ignore && !is_stopped())
+#endif
 		{
 			flush_command_queue(true);
 			rsx::display_flip_info_t info{};

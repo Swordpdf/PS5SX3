@@ -2943,6 +2943,13 @@ namespace rsx
 		}
 
 		last_host_flip_timestamp = get_system_time();
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (info.emu_flip && !info.skip_frame)
+		{
+			ps5_last_game_frame = last_host_flip_timestamp; // the in-game menu and the messages are in it (ps5::latency::ui_needs_present)
+		}
+#endif
 	}
 
 	void thread::check_zcull_status(bool framebuffer_swap)

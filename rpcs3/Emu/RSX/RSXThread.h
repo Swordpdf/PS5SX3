@@ -343,6 +343,7 @@ namespace rsx
 		u64 flip_notification_count = 0;
 #ifdef RPCS3_PLATFORM_PS5
 		u64 ps5_hold_since = 0; // PS5SX3 TB18: since when frame generation's hold keeps a ready PS3 Native flip back (RSXThread.cpp)
+		u64 ps5_last_game_frame = 0; // PS5SX3 (AI-assisted, 2026-12-31): when the game last showed a frame (ps5::latency::ui_needs_present)
 #endif
 		void post_vblank_event(u64 post_event_time);
 

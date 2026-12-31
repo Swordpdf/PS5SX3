@@ -150,6 +150,17 @@ namespace ps5::latency
 		return std::max<std::uint64_t>(target_us, now_us > credit_us ? now_us - credit_us : 0) + static_cast<std::uint64_t>(1000000 / rate);
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): whether the in-game menu, a dialog or a message has to be presented by itself (RPCS3's "native UI" flip,
+	// VKGSRender::do_local_task). Each frame the game shows has them in it already, so only when the game has shown none for 50 ms. RPCS3 asks for
+	// one 16.6 ms after the last present of any kind; a game's flip did not end that wish, so with the menu open the same picture was presented
+	// again right after most of the game's frames, and that present waits up to a refresh for a free image. The graphics thread then stood still
+	// at the start of a command buffer the game had filled, for long enough that a game with two buffers filled the other one as well and set PUT
+	// back to that very start: GET == PUT, "empty", for good (Spider-Man: Web of Shadows, Spider-Man 3, Kung Fu Panda).
+	inline bool ui_needs_present(std::uint64_t now_us, std::uint64_t last_game_frame_us)
+	{
+		return now_us >= last_game_frame_us + 50'000;
+	}
+
 	// RPCS3's vblank period in microseconds (its vblank thread, RSXThread.cpp: 1000000, or 1001000 with Vblank NTSC Fixup, over the rate).
 	inline std::uint64_t vblank_period_us(std::uint64_t rate, bool ntsc)
 	{
