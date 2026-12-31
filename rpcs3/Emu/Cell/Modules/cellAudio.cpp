@@ -1806,6 +1806,17 @@ error_code cellAudioPortOpen(ppu_thread& ppu, vm::ptr<CellAudioPortParam> audioP
 		return result;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): the read index the game sees starts at 0 as well, like cur_pos. It was still the last one of the port that
+	// had this place before, until the first period. Since #19467 the port closed last is given out first, so Killzone 3's sound (8 blocks) and its
+	// videos (16 blocks) take turns: it started at the index it found, 8 to 15 every other time, and an SPU wrote that block, behind the port's memory.
+	if (be_t<u64>& read_index = reinterpret_cast<be_t<u64>*>((*g_audio.shared_memory->shm.observe())->get())[port->server_index * 2]; read_index != 0)
+	{
+		cellAudio.notice("cellAudioPortOpen(): port %d: read index set to 0, was %d", port->number, read_index);
+		read_index = 0;
+	}
+#endif
+
 	// Since #19467 a port's buffer is its own shared memory, exactly its size (64 KiB pages) and unmapped when the port closes (before, every
 	// port had a fixed 256 KiB slot that stayed mapped). Killzone 3 (BCUS98234) faulted with an SPU write 0x18000 into a port it had just
 	// opened again at the same address: this line tells what the game asked for.
