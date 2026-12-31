@@ -424,6 +424,20 @@ public:
 
 		rsx_log.notice("Add program (vp id = %d, fp id = %d)", vertex_program.id, fragment_program.id);
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (allow_notification && !already_existing_fragment_program)
+		{
+			// PS5SX3: all that makes this fragment program another one than those before it (fragment_program_compare). If the driver knows its
+			// shader already ("compiled" follows within a millisecond), the lines with the same microcode show which state told them apart for
+			// nothing (AI-assisted).
+			const auto& textures = fragment_shader.texture_state;
+			rsx_log.notice("New fragment program (fp id = %d): ucode=%016llx, ctrl=0x%x, texcoords=0x%x, two_sided=%d, targets=%u, textures=0x%x/0x%x/0x%x/0x%x",
+				fragment_program.id, program_hash_util::fragment_program_utils::get_fragment_program_ucode_hash(fragment_shader), fragment_shader.ctrl,
+				fragment_shader.texcoord_control_mask, fragment_shader.two_sided_lighting, fragment_shader.mrt_buffers_count, textures.texture_dimensions,
+				textures.shadow_textures, textures.redirected_textures, textures.multisampled_textures);
+		}
+#endif
+
 		std::function<pipeline_type* (pipeline_storage_type&)> callback;
 
 		if (allow_notification)
