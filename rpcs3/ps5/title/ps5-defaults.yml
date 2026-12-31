@@ -179,9 +179,11 @@ PS5:
   # TB22, the games upstream's testers say #19606 fixed and that our reports show in trouble: Harry Potter and the Deathly Hallows - Part 1
   # (BLES00931, BLUS30575; upstream #15327 "now reaches gameplay"; TB20: Dead FIFO crashes) and LittleBigPlanet (BCES00141, BCES00611,
   # BCUS98148, BCUS98208, BCAS20078, NPEA00241, NPUA80472; upstream #14564, its water levels' semaphore_acquire time-outs, closed by #19606).
+  # 1.0's reports: Harry Potter and the Deathly Hallows - Part 2 (BLES01307, BLUS30768; upstream #15327 is about both parts) crashed in every
+  # session (89 on 11 consoles) with a Dead FIFO, at most 9 seconds after the first picture; Part 1, listed here, plays for up to 25 minutes.
   # Each boot says so in the PS5 log ("[RSX] <title ID>: FIFO GET = read pointer"). Your own key in ps5.yml replaces it: title IDs for only
   # those games, "all" for every game, "" for none.
-  FIFO GET Read Pointer Games: "BLES01298 BLUS30757 NPUB30664 NPEB00851 BLES00931 BLUS30575 BCES00141 BCES00611 BCUS98148 BCUS98208 BCAS20078 NPEA00241 NPUA80472"
+  FIFO GET Read Pointer Games: "BLES01298 BLUS30757 NPUB30664 NPEB00851 BLES00931 BLUS30575 BLES01307 BLUS30768 BCES00141 BCES00611 BCUS98148 BCUS98208 BCAS20078 NPEA00241 NPUA80472"
   # PS5SX3 TB19: the games whose main PPU thread gets a CPU of its own by default ("Dedicated PPU core": CPU 12, every other thread the
   # placement moves kept off it; ps5/launcher/ps5_launcher_switches.h). Empty until the testers' A/B logs (the session log's "dedicated PPU
   # core on (CPU 12)" against "off") show which games gain. A game's own row in Game Settings, your ps5.yml's "Dedicated PPU Core: true/false"
