@@ -525,9 +525,13 @@ namespace ps5::launcher
 			roots.push_back("/mnt/ext0");
 			roots.push_back("/mnt/ext1"); // TB13.2: the M.2 SSD (a tester's games there were neither scanned nor offered by the picker)
 
+			// (AI-assisted) The last three are README.md's folder for games, /data/homebrew/PPSA99303/rpcs3/games/: a title that runs from another
+			// place keeps its data in /data/rpcs3 (ps5_paths.cpp) and games_dir() with it, so whoever followed README.md found an empty library;
+			// the same one where an older /data/rpcs3 that took its place set it aside; and on a drive that has PS5SX3 under data/, as /data has.
 			for (const std::string& root : roots)
 			{
-				for (const char* name : {"PS3ISO", "GAMES", "ps3", "PS3"})
+				for (const char* name : {"PS3ISO", "GAMES", "ps3", "PS3", "homebrew/PPSA99303/rpcs3/games", "homebrew/PPSA99303/rpcs3-before-move/games",
+					"data/homebrew/PPSA99303/rpcs3/games"})
 				{
 					candidates.emplace_back(root + "/" + name + "/", source::usual);
 				}
