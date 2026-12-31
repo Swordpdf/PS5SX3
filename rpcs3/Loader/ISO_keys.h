@@ -84,8 +84,15 @@ namespace iso_keys
 
 	// A key file's name: true for <stem>.dkey, .key, .dkey.txt, .key.txt in any case (`stem` gets the name without it; never empty).
 	// `rank` orders the forms of one name: .dkey 0, .key 1, .dkey.txt 2, .key.txt 3 (as RPCS3 always tried .dkey before .key).
+	// Never a "._<name>", the companion file a Mac writes beside each file it copies to a FAT or exFAT drive: it holds no key, but it sorts
+	// before the real ones, so a folder with a whole collection of keys had its k_max_candidates tries used up by them. (AI-assisted)
 	inline bool key_file_name(std::string_view name, std::string* stem = nullptr, int* rank = nullptr)
 	{
+		if (name.substr(0, 2) == "._")
+		{
+			return false;
+		}
+
 		static constexpr std::string_view k_exts[] = {".dkey", ".key", ".dkey.txt", ".key.txt"};
 
 		// The longest forms first: "x.dkey.txt" is not "x.dkey" + ".txt" of another name
