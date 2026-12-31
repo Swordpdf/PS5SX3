@@ -70,6 +70,11 @@ namespace shelf
 	// homebrew (no title ID, or one of its own such as RPCS30001, NP0APOLLO, BREW00083) is started without it.
 	bool is_ps3_product_id(const std::string& title_id);
 
+	// PS5SX3 (AI-assisted, 2026-12-31): for a PSN game of which people install the update alone, as if it were the game: the file under USRDIR that
+	// only the game's own package brings and that no version gets past its start without; null for every other game. Angry Birds Trilogy
+	// (NPUB31088, NPEB01235): its 1.02 update, a package of 11 MB, starts like a game, does not find stream.dat and crashes (25 consoles of 1.0).
+	const char* base_game_file(const std::string& title_id);
+
 	// PS5SX3 TB18.1: a PS1 Classic installed from its package: dev_hdd0/game/<ID> with a PARAM.SFO of category 1P and USRDIR/ISO.BIN.EDAT (the
 	// game's disc image, encrypted for the licence its NPD header names) where a PS3 game has its EBOOT.BIN. The scan lists it as an installed
 	// game whose path is that file, which RPCS3 boots as it boots the game's folder (Emulator::GetElfPathFromDir picks it there): Emulator::Load

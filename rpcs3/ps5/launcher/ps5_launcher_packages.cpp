@@ -403,16 +403,23 @@ namespace ps5::launcher
 			return t.info.title.empty() ? stem_of(t.file.name) : t.info.title;
 		}
 
+		// PS5SX3 (AI-assisted, 2026-12-31): a downloaded game's update says so: "Installed Angry Birds Trilogy" was its update of 11 MB alone.
+		std::string kind_for_people(const to_install& t)
+		{
+			return ps5::pkg::psn_game_update(t.info.content_type, t.info.category, t.info.patch, t.info.version) ? std::string("Update") : t.info.kind;
+		}
+
 		// "Grand Theft Auto IV update 1.08", "LittleBigPlanet DLC", "Flower".
 		std::string label_of(const to_install& t)
 		{
 			std::string label = name_for_people(t);
+			const std::string kind = kind_for_people(t);
 
-			if (t.info.kind != "Game")
+			if (kind != "Game")
 			{
-				label += " " + lower(t.info.kind);
+				label += " " + lower(kind);
 
-				if (t.info.kind == "Update" && !t.info.version.empty())
+				if (kind == "Update" && !t.info.version.empty())
 				{
 					label += " " + tidy_version(t.info.version);
 				}
@@ -425,7 +432,7 @@ namespace ps5::launcher
 		std::string detail_of(const to_install& t)
 		{
 			constexpr const char* dot = " \xC2\xB7 ";
-			std::string detail = t.info.kind;
+			std::string detail = kind_for_people(t);
 
 			if (!t.info.version.empty() && t.info.kind != "Licence")
 			{
@@ -1660,7 +1667,7 @@ namespace ps5::launcher
 			// One game's packages (a run of updates, say) are said as one: "Installed LittleBigPlanet updates 1.19 to 1.30".
 			const std::string& name = name_for_people(*installed_packages.front());
 			const bool one_game = std::all_of(installed_packages.begin(), installed_packages.end(), [&](const to_install* t) { return name_for_people(*t) == name; });
-			const bool all_updates = std::all_of(installed_packages.begin(), installed_packages.end(), [](const to_install* t) { return t->info.kind == "Update"; });
+			const bool all_updates = std::all_of(installed_packages.begin(), installed_packages.end(), [](const to_install* t) { return kind_for_people(*t) == "Update"; });
 
 			if (one_game && all_updates)
 			{

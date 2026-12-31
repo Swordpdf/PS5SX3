@@ -90,6 +90,11 @@ namespace shelf
 		return true;
 	}
 
+	const char* base_game_file(const std::string& id)
+	{
+		return id == "NPUB31088" || id == "NPEB01235" ? "stream.dat" : nullptr;
+	}
+
 	bool is_ps1_classic(const game_entry& game)
 	{
 		const std::string_view tail = k_ps1_classic_file;

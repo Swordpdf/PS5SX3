@@ -320,6 +320,16 @@ namespace ps5::pkg
 		return held < mine ? update_presence::older : update_presence::there;
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): the update of a downloaded (PSN) game. Its package is HG and GameExec (content type 5) like the game's own,
+	// so its kind is "Game" (ps5_pkg.cpp, kind_of); the patch flag and a version above 1.00 tell it. The 119 such packages (59 titles) in 169
+	// reports of 1.0 are updates by their sizes and their games' own packages; the whole games repacked with the flag there are at 1.00
+	// (TMNT, NPUB30107; PROTOTYPE 2, NPUB30801).
+	inline bool psn_game_update(std::uint32_t content_type, std::string_view category, bool patch, const std::string& version)
+	{
+		double number = 0;
+		return content_type == 0x05 && category == "HG" && patch && version_number(version, number) && number > 1.0;
+	}
+
 	// PS5SX3 TB18: the order the launcher's pass installs the packages it found in (ps5/launcher/ps5_launcher_packages.cpp): by title, then
 	// by kind (a licence, a game before its updates, the updates, then the DLC), the updates oldest first (an update may need the one before
 	// it installed), and of two updates at one version the bigger first. The name decided that last step until TB17, and a re-signed copy of an

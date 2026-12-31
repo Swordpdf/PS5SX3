@@ -146,6 +146,9 @@ namespace shelf
 		constexpr const char* k_problem_install_disc_done =
 			"An install disc: it has no game of its own, and its packages are installed: start the games it installed or updated from the Library";
 
+		// PS5SX3 (AI-assisted, 2026-12-31): a PSN game of which only the update is installed (shelf_library.h, base_game_file).
+		constexpr const char* k_problem_update_only = "Only this game's update is installed, not the game itself: install the game's own package (.pkg) too";
+
 		// A found game (a candidate that read as one), with what identifies the state of its files.
 		struct found
 		{
@@ -1037,6 +1040,16 @@ namespace shelf
 			if (!disc.empty() && !is_valid_sfb(disc + "PS3_DISC.SFB"))
 			{
 				return k_problem_no_sfb;
+			}
+
+			// PS5SX3 (AI-assisted, 2026-12-31): a PSN game of which only the update is installed compiled for up to a minute and then crashed.
+			if (c.kind == "Installed")
+			{
+				if (const char* file = base_game_file(c.path.substr(c.path.find_last_of('/') + 1)); file && !fs::is_file(c.path + "/USRDIR/" + file))
+				{
+					why = fmt::format("USRDIR/%s is not there, which only the game's own package brings: what is installed is its update", file);
+					return k_problem_update_only;
+				}
 			}
 
 			// TB8: PSN games without their licence ended "did not boot: Failed to decrypt content". (Not a PS1 or PSP game's EBOOT.BIN: it is not
