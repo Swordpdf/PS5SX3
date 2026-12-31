@@ -129,10 +129,10 @@ namespace shelf
 		constexpr const char* k_problem_no_key_tb19 = "Encrypted disc image without its key: put its .dkey file (named like the .iso) next to it";
 		constexpr const char* k_problem_bad_key_tb19 = "Encrypted disc image, and its .dkey file does not fit it: put the disc's own key next to it";
 
-		// What a disc folder without its PS3_DISC.SFB says, and TB9: a disc folder whose EBOOT.BIN is still encrypted (the disc's files copied out of
-		// a Redump image as they are, by a tool that does not decrypt it). A PSN game without its licence says which file it needs: the format
-		// problem_licence of shelf_lang.h, in English here (the menu shows each problem in its language, translate_problem).
-		constexpr const char* k_problem_no_sfb = "PS3_DISC.SFB is missing next to the PS3_GAME folder: RPCS3 cannot start a disc folder without it";
+		// TB9: what a disc folder whose EBOOT.BIN is still encrypted says (the disc's files copied out of a Redump image as they are, by a tool that
+		// does not decrypt it). A PSN game without its licence says which file it needs: the format problem_licence of shelf_lang.h, in English
+		// here (the menu shows each problem in its language, translate_problem). (A disc folder without its PS3_DISC.SFB was refused here too until
+		// 1.0: Emulator::Load starts it now. AI-assisted)
 		constexpr const char* k_problem_encrypted_folder =
 			"Encrypted disc files (copied out of a disc image without decrypting it): use the .iso with its .dkey file next to it instead";
 
@@ -764,17 +764,9 @@ namespace shelf
 				problem == k_problem_bad_key_tb19;
 		}
 
-		// True when the file starts like a PS3_DISC.SFB does (as RPCS3's Emulator::IsValidSfb asks).
-		bool is_valid_sfb(const std::string& path)
-		{
-			fs::file f(path);
-			char magic[4] = {};
-			return f && f.read(magic, sizeof(magic)) == sizeof(magic) && std::memcmp(magic, ".SFB", sizeof(magic)) == 0;
-		}
-
-		// RPCS3 starts the folder of a disc (PS3_GAME, and PS3_DISC.SFB next to it) only as a whole: the disc's PS3_DISC.SFB is what
-		// marks the folder as /dev_bdvd, and a PS3_GAME folder on its own is refused when the game starts ("Failed to mount disc
-		// directory"). The disc's folder (with a trailing '/') of a game folder that is a disc's, or empty.
+		// RPCS3 starts the folder of a disc (PS3_GAME, and PS3_DISC.SFB next to it) as a whole: the disc's PS3_DISC.SFB is what
+		// marks the folder as /dev_bdvd. (A PS3_GAME folder on its own is mounted as the PS3_GAME of an empty disc, Emulator::Load; until 1.0 it
+		// was refused, "Failed to mount disc directory".) The disc's folder (with a trailing '/') of a game folder that is a disc's, or empty.
 		std::string disc_folder_of(const candidate& c)
 		{
 			if (c.kind != "Game folder")
@@ -1001,10 +993,10 @@ namespace shelf
 			return install_disc ? k_problem_install_disc_folder : k_problem_no_executable;
 		}
 
-		// Why a game folder or an installed game cannot start, or empty: TB9, a disc folder whose EBOOT.BIN is still encrypted; a disc folder
-		// without its PS3_DISC.SFB; TB9, a PSN game without its licence; PS5SX3 TB25, a disc folder without its EBOOT.BIN (an install disc's, or
-		// an incomplete copy: no_executable_problem). Looked at on every scan, not remembered: each is put right by copying a
-		// file, which changes nothing the remembered entry is compared with (an executable's first KB are read, its licence looked for).
+		// Why a game folder or an installed game cannot start, or empty: TB9, a disc folder whose EBOOT.BIN is still encrypted; a PSN game without
+		// its licence; PS5SX3 TB25, a disc folder without its EBOOT.BIN (an install disc's, or an incomplete copy: no_executable_problem). Looked
+		// at on every scan, not remembered: each is put right by copying a file, which changes nothing the remembered entry is compared with (an
+		// executable's first KB are read, its licence looked for).
 		// `why` gets what was found, for the log (TB9's problems).
 		std::string start_problem(const candidate& c, std::string& why)
 		{
@@ -1035,11 +1027,6 @@ namespace shelf
 			if (!disc.empty() && boot.empty())
 			{
 				return no_executable_problem(c.path, disc, why);
-			}
-
-			if (!disc.empty() && !is_valid_sfb(disc + "PS3_DISC.SFB"))
-			{
-				return k_problem_no_sfb;
 			}
 
 			// PS5SX3 (AI-assisted, 2026-12-31): a PSN game of which only the update is installed compiled for up to a minute and then crashed.
@@ -1671,9 +1658,9 @@ namespace shelf
 				add_trophy_dir(with_slash(cfg.installed_dir) + e.game.title_id + "/TROPDIR/", e.game.trophy_sets);
 			}
 
-			// A disc folder without its PS3_DISC.SFB is shown with the reason (TB9: so are a disc folder whose EBOOT.BIN is still encrypted and
-			// a PSN game without its licence): the person can put it right without the remembered entry knowing, so it is looked at again on
-			// every scan. The log says what was found when it differs from what library.txt had (once, not at every start), and when it is gone.
+			// TB9: a disc folder whose EBOOT.BIN is still encrypted and a PSN game without its licence are shown with the reason: the person can
+			// put it right without the remembered entry knowing, so it is looked at again on every scan. The log says what was found when it differs
+			// from what library.txt had (once, not at every start), and when it is gone.
 			if (c.kind == "Game folder" || c.kind == "Installed")
 			{
 				std::string why;
@@ -2039,17 +2026,12 @@ namespace shelf
 				return out;
 			}
 
-			// A disc's executable: still encrypted, or (a disc's folder) without its PS3_DISC.SFB.
+			// A disc's executable: still encrypted.
 			if (const executable_look look = look_at_executable(boot); encrypted_disc_executable(boot, look))
 			{
 				out.problem = k_problem_encrypted_folder;
 				out.log = fmt::format("%s is neither a SELF nor an ELF (it starts with %s): the disc's files were copied out of an encrypted disc image "
 					"without decrypting it (start the image with its .dkey file, or decrypt the image before taking its files out)", boot, look.head);
-			}
-			else if (const std::string disc = fs::get_parent_dir(boot, 3) + "/"; !is_valid_sfb(disc + "PS3_DISC.SFB"))
-			{
-				out.problem = k_problem_no_sfb;
-				out.log = fmt::format("%s has no PS3_DISC.SFB next to its PS3_GAME folder (copy the disc's own next to it)", disc);
 			}
 
 			return out;

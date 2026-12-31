@@ -1714,6 +1714,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			{
 				m_path = disc;
 				m_path += std::string_view(argv[0]).substr(9);
+
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: a savestate of a disc game's folder without its disc (below): games.yml has the folder. (AI-assisted)
+				if (constexpr auto ps3_game = "/dev_bdvd/PS3_GAME/"sv; disc.empty() && !inherited_ps3_game_path.empty() && argv[0].starts_with(ps3_game))
+				{
+					m_path = inherited_ps3_game_path + "/" + argv[0].substr(ps3_game.size());
+				}
+#endif
 			}
 			else if (argv[0].starts_with("/host_root/"sv))
 			{
@@ -2229,7 +2237,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				}
 
 				sys_log.error("Failed to move disc game %s to '%s' (%s)", m_title_id, dst_dir, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: dev_hdd0 and the games folder can be on two drives (Settings, Game data location), and a rename does not move a folder
+				// from one to the other ("Device mismatch": 5 starts on 2 consoles in 1.0). It starts where it is, as from any other place.
+				// (AI-assisted)
+				from_hdd0_game = false;
+#else
 				return game_boot_result::wrong_disc_location;
+#endif
 			}
 			else if (launching_from_disc_archive)
 			{
@@ -2275,6 +2290,20 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5: a disc game's folder without the disc around it: PARAM.SFO and USRDIR at its top (PS3_GAME under another name, or only what was
+		// in it), or a PS3_GAME without a PS3_DISC.SFB next to it. Upstream ends such a start below ("Failed to mount disc directory": 31 starts
+		// on 22 consoles in 1.0, of games that run from their disc's folder or image for others). It is mounted as a disc game in dev_hdd0/game
+		// is: as the PS3_GAME of an empty disc. (AI-assisted)
+		if (m_cat == "DG" && !from_hdd0_game && bdvd_dir.empty() && disc.empty() && inherited_ps3_game_path.empty() && m_path.starts_with(m_sfo_dir + "/"))
+		{
+			inherited_ps3_game_path = m_sfo_dir;
+			sys_log.warning("PS5: no disc around the game folder of %s: '%s' is its PS3_GAME", m_title_id, m_sfo_dir);
+			ps5::log::info("BOOT", "%s: a disc game's folder without its disc (no PS3_DISC.SFB with a PS3_GAME folder): %s is started as its PS3_GAME",
+				m_title_id.c_str(), m_sfo_dir.c_str());
+		}
+#endif
+
 		// Check /dev_bdvd/
 		if (disc.empty() && !bdvd_dir.empty() && fs::is_dir(bdvd_dir))
 		{
@@ -2286,8 +2315,20 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 			if (const std::string sfb_path = vfs::get("/dev_bdvd/PS3_DISC.SFB"); !IsValidSfb(sfb_path))
 			{
-				sys_log.error("Invalid disc directory for the disc game %s. (%s)", m_title_id, sfb_path);
-				return game_boot_result::invalid_file_or_folder;
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: an image made of a folder without it has the game all the same, and nothing reads the file after this (10 starts on 4
+				// consoles in 1.0). Not when its PARAM.SFO does not read either: a disc in the drive that stopped answering, or noise. (AI-assisted)
+				if (launching_from_disc_archive && !psf::get_string(psf::load_object(vfs::get("/dev_bdvd/PS3_GAME/PARAM.SFO")), "TITLE_ID").empty())
+				{
+					sys_log.warning("PS5: no valid PS3_DISC.SFB in the disc image of %s: started without it", m_title_id);
+					ps5::log::info("BOOT", "%s: its disc image has no valid PS3_DISC.SFB: started without it", m_title_id.c_str());
+				}
+				else
+#endif
+				{
+					sys_log.error("Invalid disc directory for the disc game %s. (%s)", m_title_id, sfb_path);
+					return game_boot_result::invalid_file_or_folder;
+				}
 			}
 
 			const auto game_psf = psf::load_object(vfs::get("/dev_bdvd/PS3_GAME/PARAM.SFO"));
@@ -2984,6 +3025,15 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 					m_dir = "/dev_hdd0/game/" + dirname + "/";
 					sys_log.notice("Boot path: %s", m_dir);
 				}
+#ifdef RPCS3_PLATFORM_PS5
+				else if (m_cat == "DG" && !inherited_ps3_game_path.empty() && m_path.starts_with(inherited_ps3_game_path))
+				{
+					// RPCS3-PS5: a disc game's folder without its disc (above). (AI-assisted)
+					const std::string_view tail = std::string_view(m_path).substr(inherited_ps3_game_path.size());
+					argv[0] = "/dev_bdvd/PS3_GAME/" + unescape(fmt::trim_front_sv(tail, fs::delim));
+					m_dir = "/dev_bdvd/PS3_GAME/";
+				}
+#endif
 				else if (!bdvd_dir.empty() && fs::is_dir(bdvd_dir))
 				{
 					// Disc games are on /dev_bdvd/
@@ -4401,7 +4451,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 					ar(m_path.substr(iso_device::virtual_device_name.size() + 1));
 					ar(iso_dev->get_loaded_iso());
 				}
-				else if (auto dir = vfs::get("/dev_bdvd/PS3_GAME"); fs::is_dir(dir) && !fs::is_file(fs::get_parent_dir(dir) + "/PS3_DISC.SFB"))
+				else if (auto dir = vfs::get("/dev_bdvd/PS3_GAME"); fs::is_dir(dir) && !fs::is_file(fs::get_parent_dir(dir) + "/PS3_DISC.SFB")
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5: not of a disc game's folder outside dev_hdd0 (Load), which has no other path than that one. (AI-assisted)
+					&& IsPathInsideDir(m_path, vfs::get("/dev_hdd0/"))
+#endif
+				)
 				{
 					// Fake /dev_bdvd/PS3_GAME detected, use HDD0 for m_path restoration
 					ensure(vfs::unmount("/dev_bdvd/PS3_GAME"));
