@@ -288,7 +288,30 @@ namespace ps5::quirks
 		return frames <= k_start_stall_max_frames && still_seconds >= k_start_stall_seconds;
 	}
 
-	// PS5SX3 TB19.2: the same games get the home menu's system commands (DRAWING_BEGIN, SYSTEM_MENU_OPEN, BGMPLAYBACK_PLAY, then the closing
+	// After 1.0 (AI-assisted): God of War: Ascension's frames stop for good at its first 3D picture, almost only with an empty SPU cache: a disc's
+	// 01.00 in 50 of 166 first starts and in none of 87 later ones. 1.0's reports have 63 such stops on 62 consoles (52 on 01.00, 4 on 01.12),
+	// all after 611 to 969 frames (the US and Asian discs at about 660, the European at about 910). One of its SPU threads coming late is the
+	// likely cause (SPUCommonRecompiler.cpp spu_llvm_worker). As long as a start still stops there, the game is restarted by itself, as Blur (the
+	// hang watch has written the threads down by then, at 8 s): in the reports the next start of the same version got past this place in 15 of 15
+	// cases. (Two consoles without the game's patches stopped here every time: hence two restarts at the most.) A start that goes on never stands
+	// still there: the 175 that were read have no 4 s without a frame between frames 100 and 1700.
+	inline constexpr std::string_view k_restart_on_first_scene_stall[] = {
+		"BCES01741", "BCES01742", "BCUS98232", "BCAS25016", "BCJS37008", "NPEA00445", "NPUA80918", "NPHA80258"};
+	inline constexpr unsigned long long k_first_scene_min_frames = 400;
+	inline constexpr unsigned long long k_first_scene_max_frames = 1100;
+
+	constexpr bool restart_on_first_scene_stall(std::string_view title_id)
+	{
+		return listed(k_restart_on_first_scene_stall, title_id);
+	}
+
+	constexpr bool first_scene_stall_restart(std::string_view title_id, unsigned long long frames, unsigned still_seconds, unsigned restarts_before)
+	{
+		return restart_on_first_scene_stall(title_id) && frames >= k_first_scene_min_frames && frames <= k_first_scene_max_frames &&
+			still_seconds >= k_start_stall_seconds && restarts_before < k_start_stall_max_restarts;
+	}
+
+	// PS5SX3 TB19.2: Blur's IDs get the home menu's system commands (DRAWING_BEGIN, SYSTEM_MENU_OPEN, BGMPLAYBACK_PLAY, then the closing
 	// three; pad_thread::open_home_menu) without the menu, when their frames stop in play. A tester's Blur (#bugs thread, TB18.4-TB19) froze
 	// in career level 2 every time and came back when the home menu (L1+R1+Touch) was opened, which pauses nothing by default ("Pause
 	// Emulation During Home Menu" off): only those commands reach the game. The in-play stops in the reports have the first start's shape
@@ -297,7 +320,7 @@ namespace ps5::quirks
 	{
 		none,
 		menu_nudge, // the home menu's opening commands, its closing ones k_stall_menu_close_after_ms later
-		restart,    // start_stall_restart
+		restart,    // start_stall_restart, first_scene_stall_restart
 	};
 
 	// At 6 s and 30 s of a stop (the tester's menu was open for seconds: closing 2 s later); for a stop at the start the restart at
@@ -308,6 +331,11 @@ namespace ps5::quirks
 	// What to do at the second `still_seconds` of a stop (the hang watch's stall hook calls it once a second).
 	constexpr stall_step stall_step_at(std::string_view title_id, unsigned long long frames, unsigned still_seconds, unsigned restarts_before)
 	{
+		if (still_seconds == k_start_stall_seconds && first_scene_stall_restart(title_id, frames, still_seconds, restarts_before))
+		{
+			return stall_step::restart;
+		}
+
 		if (!restart_on_start_stall(title_id))
 		{
 			return stall_step::none;
