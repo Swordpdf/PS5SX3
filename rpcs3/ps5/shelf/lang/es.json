@@ -238,6 +238,7 @@
   "Encrypted disc files (copied out of a disc image without decrypting it): use the .iso with its .dkey file next to it instead": "Archivos de disco cifrados (copiados de una imagen de disco sin descifrarla): usa en su lugar el .iso con su archivo .dkey al lado",
   "An install disc's files: RPCS3 installs its packages only from the disc itself or its .iso: start the disc or the .iso instead": "Archivos de un disco de instalación: RPCS3 instala sus paquetes solo desde el propio disco o su .iso: inicia en su lugar el disco o el .iso",
   "The game's USRDIR/EBOOT.BIN is missing: the disc's files were not all copied (copy the disc again)": "Falta USRDIR/EBOOT.BIN del juego: no se copiaron todos los archivos del disco (vuelve a copiar el disco)",
+  "The game's EBOOT.BIN is empty: its files were not all copied (copy the game again)": "El EBOOT.BIN del juego está vacío: no se copiaron todos sus archivos (vuelve a copiar el juego)",
   "The copy of this game is not finished: once it is, choose Scan for games": "La copia de este juego no ha terminado: cuando termine, elige Buscar juegos",
   "This game's drive is not connected: connect it, and its games are in the list again": "La unidad de este juego no está conectada: conéctala y sus juegos volverán a la lista",
   "This game's files are no longer there: they were moved, renamed or deleted": "Los archivos de este juego ya no están ahí: se movieron, se renombraron o se borraron",

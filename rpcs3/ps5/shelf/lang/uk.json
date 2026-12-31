@@ -238,6 +238,7 @@
   "Encrypted disc files (copied out of a disc image without decrypting it): use the .iso with its .dkey file next to it instead": "Зашифровані файли диска (скопійовані з образу диска без розшифрування): використовуйте замість них .iso з файлом .dkey поруч",
   "An install disc's files: RPCS3 installs its packages only from the disc itself or its .iso: start the disc or the .iso instead": "Файли інсталяційного диска: RPCS3 встановлює його пакети лише з самого диска або його .iso: запустіть натомість диск або .iso",
   "The game's USRDIR/EBOOT.BIN is missing: the disc's files were not all copied (copy the disc again)": "Немає файлу USRDIR/EBOOT.BIN гри: скопійовано не всі файли диска (скопіюйте диск ще раз)",
+  "The game's EBOOT.BIN is empty: its files were not all copied (copy the game again)": "Файл EBOOT.BIN гри порожній: скопійовано не всі її файли (скопіюйте гру ще раз)",
   "The copy of this game is not finished: once it is, choose Scan for games": "Копіювання цієї гри ще не завершено: коли воно завершиться, виберіть «Знайти ігри»",
   "This game's drive is not connected: connect it, and its games are in the list again": "Накопичувач із цією грою не підключено: підключіть його, і його ігри знову з'являться у списку",
   "This game's files are no longer there: they were moved, renamed or deleted": "Файлів цієї гри вже немає на місці: їх перемістили, перейменували або видалили",

@@ -139,10 +139,12 @@ namespace shelf
 		// PS5SX3 TB25: "Nothing to boot" (TB24.1: 35 starts). A disc folder without the EBOOT.BIN RPCS3 boots for it: an install disc's folder
 		// (packages only, no game of its own: RPCS3 installs them from the disc or its image, never from a folder), or a copy without its
 		// EBOOT.BIN; and an install disc's image or the disc itself, whose packages went in before RPCS3 found nothing of its own to start.
-		// English only for now: they have no translations yet (shelf_lang_tables.inc), so the menu shows them in English.
 		constexpr const char* k_problem_install_disc_folder =
 			"An install disc's files: RPCS3 installs its packages only from the disc itself or its .iso: start the disc or the .iso instead";
 		constexpr const char* k_problem_no_executable = "The game's USRDIR/EBOOT.BIN is missing: the disc's files were not all copied (copy the disc again)";
+		// (AI-assisted) A disc folder whose EBOOT.BIN has nothing in it. 1.0: 6 reports of 4 consoles, told "did not boot: Invalid file or folder" up
+		// to five times in one of them; on three of these consoles another copy of the game had its program.
+		constexpr const char* k_problem_empty_executable = "The game's EBOOT.BIN is empty: its files were not all copied (copy the game again)";
 		constexpr const char* k_problem_install_disc_done =
 			"An install disc: it has no game of its own, and its packages are installed: start the games it installed or updated from the Library";
 
@@ -853,7 +855,7 @@ namespace shelf
 		{
 			bool readable = false; // its first four bytes were read
 			bool code = false;     // it starts as a SELF or an ELF does
-			bool zeros = false;    // its first 16 bytes are zeros: an incomplete copy rather than an encrypted file
+			bool zeros = false;    // its first 16 bytes are zeros, or it is empty: an incomplete copy rather than an encrypted file
 			std::string head;      // its first bytes, for the log ("3f a1 0c 77 9e 01 c2 55")
 			std::string licence;   // a SELF whose NPDRM layer needs a licence RPCS3 does not find: the licence's content ID
 			std::string licence_there; // PS5SX3 TB10: one whose licence RPCS3 finds (at rap_path): its content ID
@@ -901,6 +903,7 @@ namespace shelf
 
 			if (head.size() < 4 || f.read(head.data(), head.size()) != head.size())
 			{
+				look.zeros = f && head.size() < 4;
 				return look;
 			}
 
@@ -1000,6 +1003,12 @@ namespace shelf
 			return look.readable && !look.code && !look.zeros && disc_executable(executable);
 		}
 
+		// One with nothing in it: the copy of the game did not get that far. (AI-assisted)
+		bool empty_disc_executable(const std::string& executable, const executable_look& look)
+		{
+			return look.zeros && disc_executable(executable);
+		}
+
 		// PS5SX3 TB25: the problem of the game folder `path` of the disc folder `disc` (with its '/') when it has no executable RPCS3 boots
 		// (boot_file_of_folder: Emulator::BootGame then ends with "Nothing to boot" before it reads anything), and in `why` what was found. A
 		// disc's own folder with packages (PS3_GAME/INSDIR, PS3_GAME/PKGDIR, PS3_EXTRA, which Emulator::Load installs) is an install disc's;
@@ -1049,6 +1058,12 @@ namespace shelf
 				why = fmt::format("%s is neither a SELF nor an ELF (it starts with %s): the disc's files were copied out of an encrypted disc image "
 					"without decrypting it", boot, exe.head);
 				return k_problem_encrypted_folder;
+			}
+
+			if (!disc.empty() && empty_disc_executable(boot, exe))
+			{
+				why = fmt::format("%s is empty or starts with zeros: the game's files were not all copied", boot);
+				return k_problem_empty_executable;
 			}
 
 			// PS5SX3 TB25: a disc folder with nothing for RPCS3 to boot says why, and is not started ("Nothing to boot" in 35 TB24.1 starts).
@@ -2111,8 +2126,13 @@ namespace shelf
 				return out;
 			}
 
-			// A disc's executable: still encrypted.
-			if (const executable_look look = look_at_executable(boot); encrypted_disc_executable(boot, look))
+			// A disc's executable: still encrypted, or empty.
+			if (const executable_look look = look_at_executable(boot); empty_disc_executable(boot, look))
+			{
+				out.problem = k_problem_empty_executable;
+				out.log = fmt::format("%s is empty or starts with zeros: the game's files were not all copied (copy the game again)", boot);
+			}
+			else if (encrypted_disc_executable(boot, look))
 			{
 				out.problem = k_problem_encrypted_folder;
 				out.log = fmt::format("%s is neither a SELF nor an ELF (it starts with %s): the disc's files were copied out of an encrypted disc image "
