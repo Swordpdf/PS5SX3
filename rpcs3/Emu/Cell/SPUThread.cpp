@@ -3680,6 +3680,28 @@ static bool ps5_cas16_range_lock(atomic_t<u64, 128>* range_lock, u32 addr)
 {
 	return ps5::rsv::cas16_range_lock(*range_lock, vm::g_range_lock_bits[1], addr, [](u32 a) { return vm::check_addr(a, vm::page_readable, 128); }, [] {});
 }
+
+// After 1.0 (AI-assisted): an SPU thread that waits for its reservation (SPU_RdEventStat) looks at it every 0.1 ms. A look that comes 3 ms or more
+// after the last one means that the thread did not get its CPU back in time: another one had it. The log says so (100 lines a run at most), to
+// settle what stops God of War: Ascension's first start (spu_llvm_worker, SPUCommonRecompiler.cpp): with the compile workers at low priority it
+// should be rare.
+struct ps5_late_looks
+{
+	atomic_t<u32> lines = 0;
+};
+
+static void ps5_look_late(u64& last_look)
+{
+	const u64 now = get_system_time();
+	const u64 since = now - last_look;
+	last_look = now;
+
+	if (since >= 3000 && g_fxo->get<ps5_late_looks>().lines++ < 100) [[unlikely]]
+	{
+		spu_log.warning("PS5: this SPU thread slept %.1f ms instead of 0.1 ms: another thread had its CPU (%u SPU function(s) being compiled)",
+			since / 1000., +spu_thread::g_spu_work_count);
+	}
+}
 #endif
 
 bool spu_thread::do_putllc(const spu_mfc_cmd& args)
@@ -6603,11 +6625,18 @@ s64 spu_thread::get_ch_value(u32 ch)
 #else
 					static thread_local bool s_tls_try_notify = false;
 					s_tls_try_notify = false;
+#ifdef RPCS3_PLATFORM_PS5
+					static thread_local u64 s_tls_last_look = 0;
+					s_tls_last_look = get_system_time();
+#endif
 
 					const auto wait_cb = mask1 != SPU_EVENT_LR ? nullptr : +[](u64 attempts) -> bool
 					{
 						const auto _this = static_cast<spu_thread*>(cpu_thread::get_current());
 						AUDIT(_this->get_class() == thread_class::spu);
+#ifdef RPCS3_PLATFORM_PS5
+						ps5_look_late(s_tls_last_look);
+#endif
 
 						const auto old = +_this->state;
 
@@ -6677,6 +6706,9 @@ s64 spu_thread::get_ch_value(u32 ch)
 						{
 							atomic_wait_engine::set_one_time_use_wait_callback(wait_cb);
 							utils::bless<atomic_t<u32>>(&wait_var->raw().wait_flag)->wait(flag_val, atomic_wait_timeout{100'000});
+#ifdef RPCS3_PLATFORM_PS5
+							ps5_look_late(s_tls_last_look);
+#endif
 						}
 
 						vm::reservation_notifier_end_wait(*wait_var);
