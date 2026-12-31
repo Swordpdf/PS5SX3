@@ -71,6 +71,19 @@ void ppu_thread_exit(ppu_thread& ppu, ppu_opcode_t, be_t<u32>*, struct ppu_intrp
 
 	if (ppu.syscall_history.index)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): this history is kept for a crash's dump (PPUThread.h); a thread that ends says its last call only, in one line, as
+		// before. With "PPU Calling History" (the long one) all of it.
+		if (ppu.syscall_history.data.size() == ppu_thread::syscall_history_ps5_size)
+		{
+			ppu_thread::syscall_history_t last{};
+			last.data.push_back(ppu.syscall_history.data[(ppu.syscall_history.index - 1) % ppu.syscall_history.data.size()]);
+			last.index = 1;
+			ppu_log.notice("HLE/LV2 history: %s", last);
+			ppu.syscall_history.index = 0;
+			return;
+		}
+#endif
 		ppu_log.notice("HLE/LV2 history: %s", ppu.syscall_history);
 		ppu.syscall_history.index = 0;
 	}

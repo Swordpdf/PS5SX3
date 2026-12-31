@@ -157,6 +157,26 @@ void fmt_class_string<typename ppu_thread::syscall_history_t>::format(std::strin
 	{
 		const auto& entry = history.data[idx % history.data.size()];
 		fmt::append(out, "\n(%u) 0x%08x: %s, 0x%x, r3=0x%x, r4=0x%x, r5=0x%x, r6=0x%x", count, entry.cia, entry.func_name, entry.error, entry.args[0], entry.args[1], entry.args[2], entry.args[3]);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): a thread that polls fills the history with one call: once, with how often it came in a row.
+		const u64 first = count;
+
+		for (; idx && count + 1 < history.data.size(); count++, idx--)
+		{
+			const auto& older = history.data[(idx - 1) % history.data.size()];
+
+			if (older.cia != entry.cia || older.func_name != entry.func_name || older.error != entry.error || older.args != entry.args)
+			{
+				break;
+			}
+		}
+
+		if (count != first)
+		{
+			fmt::append(out, " (%u times)", count - first + 1);
+		}
+#endif
 	}
 }
 
@@ -2859,8 +2879,13 @@ ppu_thread::ppu_thread(const ppu_thread_params& param, std::string_view name, u3
 	state += cpu_flag::memory;
 
 	call_history.data.resize(g_cfg.core.ppu_call_history ? call_history_max_size : 1);
+#ifdef RPCS3_PLATFORM_PS5
+	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : syscall_history_ps5_size);
+	syscall_history.count_debug_arguments = static_cast<u32>(std::size(syscall_history.data[0].args));
+#else
 	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : 1);
 	syscall_history.count_debug_arguments = static_cast<u32>(g_cfg.core.ppu_call_history ? std::size(syscall_history.data[0].args) : 0);
+#endif
 
 #ifdef ARCH_ARM64
 	// Flush all cache lines after potentially writing executable code
@@ -2939,8 +2964,13 @@ ppu_thread::ppu_thread(utils::serial& ar)
 	};
 
 	call_history.data.resize(g_cfg.core.ppu_call_history ? call_history_max_size : 1);
+#ifdef RPCS3_PLATFORM_PS5
+	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : syscall_history_ps5_size);
+	syscall_history.count_debug_arguments = static_cast<u32>(std::size(syscall_history.data[0].args));
+#else
 	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : 1);
 	syscall_history.count_debug_arguments = static_cast<u32>(g_cfg.core.ppu_call_history ? std::size(syscall_history.data[0].args) : 0);
+#endif
 
 	if (version >= 2 && !g_fxo->get<save_lv2_tag>().loaded.exchange(true))
 	{
@@ -3255,6 +3285,17 @@ void ppu_thread::fast_call(u32 addr, u64 rtoc, bool is_thread_entry)
 	const auto old_func = current_function;
 	const auto old_fmt = g_tls_log_prefix;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): a library function that calls back into the game: the calls the game makes in there overwrite the function's own
+	// arguments, which the call history and a crash's register dump show afterwards.
+	u64 old_args[std::size(syscall_args)];
+
+	if (old_func)
+	{
+		std::memcpy(old_args, syscall_args, sizeof(syscall_args));
+	}
+#endif
+
 	interrupt_thread_executing = true;
 	cia = addr;
 	gpr[2] = rtoc;
@@ -3334,6 +3375,13 @@ void ppu_thread::fast_call(u32 addr, u64 rtoc, bool is_thread_entry)
 			std::memcpy(&gpr[3], syscall_args, sizeof(syscall_args));
 			cia -= 4;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (old_func)
+		{
+			std::memcpy(syscall_args, old_args, sizeof(syscall_args));
+		}
+#endif
 
 		current_function = old_func;
 		g_tls_log_prefix = old_fmt;
