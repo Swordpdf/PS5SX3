@@ -248,12 +248,10 @@ depends:
 # Patches the test builds' crash reports tie to a crash (or, since TB15.1, their session logs to a game that runs wrong with the patch on): held
 # back in the recommended profile, for the serials named (all of the patch's serials when there is no `serials`). `id` names the hold in the
 # verdicts ("reported:<id>"); `why` is the evidence.
+# inFamous BCUS98119's Disable Shadows was held here from TB6 to 1.0, because the database's word for that disc crashed the game. PS5SX3's
+# corrected one (game_patches/ps5sx3_patches.yml, same hash and name, Patch Version 1.1) takes its place in the title; 11 consoles of 1.0 had it
+# switched on by hand for 42 sessions and 8.5 hours without that crash, so the row is back in the list. (AI-assisted)
 reported:
-  - id: infamous-us-shadows
-    hash: PPU-412a9bf323b4743de21658a286f71dbe82cad807
-    name: 'Disable Shadows'
-    serials: [BCUS98119]
-    why: 'TB5 (2026-10-17): 2 of the 3 runs of inFamous BCUS98119 with this patch on crashed (2 consoles, 157 s and 410 s in), both in main_thread reading 0x490 at 0x00257a34, five instructions before the word the patch writes (0x00257a48). The patch switches shadows off for speed only. TB19.7: the word (li r3,0x3e8) also leaves 1000 in r3, which shadow mode 2 hands to 0x2559a8 as a pointer (0x3e8 + 0xa8 = 0x490); game_patches/ps5sx3_patches.yml replaces the patch for this executable (same name, Patch Version 1.1, a nop), and it stays off by default until a tester has run the corrected one.'
   - id: splatterhouse-60fps
     hash: PPU-0e747cbf4d807d363b085d983fff749c2c9cbdee
     name: '60 FPS'

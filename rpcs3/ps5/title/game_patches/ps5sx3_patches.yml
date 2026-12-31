@@ -772,9 +772,10 @@ PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67:
       - [ be32, 0x003720dc, 0x480750b9 ] # bl cave (was bl 0xd441f4)
 
 # inFamous, the US disc (BCUS98119; RPCS3.log: "PPU executable hash: PPU-412a9bf3..." at 01.00): RPCS3's "Disable Shadows" by FlexBy with its
-# one word corrected (PS5SX3 TB19.7). It is held out of the recommended patches since TB6 (tools/ps5/patch-policy.yml, `reported`); a person
-# who turned it on by hand crashed. Same hash and name as the database's, Patch Version 1.1: RPCS3's loader keeps this one (patch.yml's 1.0
-# is never applied) and the person's switch for it in patch_config.yml switches this one. Still off by default.
+# one word corrected (PS5SX3 TB19.7). Same hash and name as the database's, Patch Version 1.1: RPCS3's loader keeps this one (patch.yml's 1.0
+# is never applied), the person's switch for it in patch_config.yml switches this one, and the recommended list's row turns this one on. From
+# TB6 to 1.0 there was no such row (tools/ps5/patch-policy.yml, `reported`): the database's word crashed the game and nobody had run the
+# corrected one. 11 consoles of 1.0 had it switched on by hand for 42 sessions and 8.5 hours without that crash. (AI-assisted)
 #
 # The function at 0x00257a48, as the reports' disassembly shows it (the patched word in place):
 #   00257a3c  clrldi r3,r24,32       r3: what the mode-2 path below hands on
