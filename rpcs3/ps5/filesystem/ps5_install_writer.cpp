@@ -2320,6 +2320,7 @@ namespace ps5::install
 					, m_c(std::exchange(o.m_c, nullptr))
 					, m_fd(o.m_fd)
 					, m_failed(o.m_failed)
+					, m_cut(std::move(o.m_cut))
 					, m_closes(std::move(o.m_closes))
 				{
 				}
@@ -2333,6 +2334,7 @@ namespace ps5::install
 						m_c = std::exchange(o.m_c, nullptr);
 						m_fd = o.m_fd;
 						m_failed = o.m_failed;
+						m_cut = std::move(o.m_cut);
 						m_closes = std::move(o.m_closes);
 					}
 
@@ -2367,9 +2369,8 @@ namespace ps5::install
 					{
 						hw::reply c{};
 
-						if (request(m_fd, hw::op_close, 0, m_closes.back(), 0, nullptr, 0, c) < 0)
+						if (ask(hw::op_close, 0, m_closes.back(), 0, nullptr, 0, c) < 0)
 						{
-							m_failed = true;
 							return -1;
 						}
 
@@ -2377,25 +2378,44 @@ namespace ps5::install
 						m_w->closes_sent(m_c);
 					}
 
-					const int err = request(m_fd, op, flags, handle, offset, data, len, r);
-					m_failed = err < 0;
-					return err;
+					return ask(op, flags, handle, offset, data, len, r);
 				}
 
 				void give_back()
 				{
 					if (m_c)
 					{
-						m_w->release(m_c, m_failed, std::move(m_closes));
+						m_w->release(m_c, m_failed, m_cut, std::move(m_closes));
 						m_c = nullptr;
 					}
 				}
 
 			private:
+				// A request, and for the log which one it was when the connection failed in it, how and after how long. (AI-assisted)
+				int ask(u16 op, u16 flags, u32 handle, u64 offset, const void* data, u32 len, hw::reply& r)
+				{
+					const auto t0 = clock::now();
+					errno = 0;
+					const int err = request(m_fd, op, flags, handle, offset, data, len, r);
+
+					if (err < 0)
+					{
+						const int e = errno; // (0: the helper closed the connection)
+						const char* const what = op == hw::op_open ? "opening a file" : op == hw::op_write ? "a write" : op == hw::op_close ? "a close" :
+							op == hw::op_fsync ? "a sync" : op == hw::op_mkdir ? "making a folder" : op == hw::op_rename ? "a rename" : "another call";
+						m_failed = true;
+						m_cut = fmt::format("%s: %s after %lld ms", what, e == EAGAIN || e == EWOULDBLOCK ? std::string("no answer") : e ? fmt::format("errno %d", e) :
+							std::string("closed by the helper"), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count()));
+					}
+
+					return err;
+				}
+
 				title_file_writer* m_w = nullptr;
 				conn* m_c = nullptr;
 				int m_fd = -1;
 				bool m_failed = false;
+				std::string m_cut;
 				std::vector<u32> m_closes;
 			};
 
@@ -2649,7 +2669,7 @@ namespace ps5::install
 			}
 
 			// Called by a lease (m_mutex not held).
-			void release(conn* c, bool failed, std::vector<u32>&& closes_left)
+			void release(conn* c, bool failed, const std::string& cut, std::vector<u32>&& closes_left)
 			{
 				const u32 retry = retry_ms();
 				std::lock_guard lock(m_mutex);
@@ -2668,8 +2688,8 @@ namespace ps5::install
 
 						if (first)
 						{
-							ps5::log::warning("FS", "a connection to the PS5SX3 Helper failed in a call (no answer within %u ms, or the helper is gone): the title "
-								"makes that call itself, and no new connection is made for %u s", title_call_ms, m_backoff_ms / 1000);
+							ps5::log::warning("FS", "a connection to the PS5SX3 Helper failed in a call (%s): the title makes that call itself, and no new connection "
+								"is made for %u s", cut.c_str(), m_backoff_ms / 1000);
 						}
 					}
 				}
