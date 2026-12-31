@@ -244,7 +244,8 @@ namespace
 	std::atomic<const char*> g_last_fail_what{nullptr};
 
 	// TB19.6: what the person is told when the console refuses executable memory (memory_commit; triage C-NO-EXEC-MEM's tell_testers)
-	constexpr const char* c_exec_refused_text = "The console refused executable memory: restart the PS5 and load the jailbreak payloads (kstuff) again";
+	// Starting the game again comes first: in 1,614 of 1,940 reports of 1.0 the next start in the same process was fine. (AI-assisted)
+	constexpr const char* c_exec_refused_text = "The console refused executable memory: start the game again. If it keeps happening, restart the PS5 and load the payloads (kstuff) again";
 
 	void fail(const char* what, s64 addr, u64 size, s32 code)
 	{
@@ -1889,7 +1890,7 @@ namespace utils
 					ps5::platform::notify(c_exec_refused_text);
 				}
 
-				fmt::throw_exception("The console refused executable memory: restart the PS5 and load the jailbreak payloads (kstuff) again. "
+				fmt::throw_exception("The console refused executable memory: start the game again. If it keeps happening, restart the PS5 and load the payloads (kstuff) again. "
 					"(PS5: committing 0x%x bytes at 0x%x failed: sceKernelMprotect, 0x%08x, permission denied; memory is not short)", e - a, a, static_cast<u32>(code));
 			}
 

@@ -2231,7 +2231,7 @@ namespace
 		// RPCS3 logged a fatal error (a thread died): say what it was, once.
 		void fatal(const std::string& what)
 		{
-			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 90)));
+			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 182)));
 		}
 
 		void finish(double secs, bool ended, bool died)
