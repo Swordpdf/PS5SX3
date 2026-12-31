@@ -17,6 +17,10 @@
 
 #include "util/init_mutex.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
+#endif
+
 LOG_CHANNEL(cellSysutil);
 
 template<>
@@ -167,6 +171,46 @@ struct msg_dlg_thread_info
 
 using msg_dlg_thread = named_thread<msg_dlg_thread_info>;
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (AI-assisted): a message of the game that waits for a button is in boot.log with its text, and so is its end: a game behind a message
+// looks like a frozen one. At least 20 of 1.0's freeze reports (15 consoles) were such messages ("HDD boot game is corrupted" 7 times, "Game
+// data is corrupted" 6 times), and only the stack of the waiting thread told. A report names the one nobody answered as its cause (lg_report.c).
+static atomic_t<u64> s_ps5_message_since = 0;
+
+static void ps5_message_opened(const MsgDialogType& type, const char* text, msg_dialog_source source)
+{
+	// Without buttons the game closes it itself; RPCS3's own network messages name other players
+	if (type.button_type.unshifted() == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE || source == msg_dialog_source::_sceNp)
+	{
+		return;
+	}
+
+	std::string line; // one line of at most about 100 bytes, whole characters
+
+	for (; *text && (line.size() < 100 || (*text & 0xc0) == 0x80); text++)
+	{
+		const bool space = static_cast<u8>(*text) <= ' ';
+
+		if (!space || !line.ends_with(' '))
+		{
+			line += space ? ' ' : *text;
+		}
+	}
+
+	s_ps5_message_since = get_system_time();
+	ps5::log::info("GAME", "%s", fmt::format("the game waits for a button: \"%s\" (%s)", line, source).c_str());
+}
+
+static void ps5_message_closed(s32 button)
+{
+	if (const u64 since = s_ps5_message_since.exchange(0))
+	{
+		ps5::log::info("GAME", "the game's message is closed after %llu s (button %d)",
+			static_cast<unsigned long long>((get_system_time() - since) / 1'000'000), button);
+	}
+}
+#endif
+
 // forward declaration for open_msg_dialog
 error_code cellMsgDialogOpen2(u32 type, vm::cptr<char> msgString, vm::ptr<CellMsgDialogCallback> callback, vm::ptr<void> userData, vm::ptr<void> extParam);
 
@@ -201,8 +245,16 @@ error_code open_msg_dialog(bool is_blocking, u32 type, vm::cptr<char> msgString,
 
 		const auto notify = std::make_shared<atomic_t<u32>>(0);
 
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_message_opened(_type, msgString.get_ptr(), source);
+#endif
+
 		const auto res = manager->create<rsx::overlays::message_dialog>()->show(is_blocking, msgString.get_ptr(), _type, source, [callback, userData, &return_code, is_blocking, notify](s32 status)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_message_closed(status);
+#endif
+
 			if (is_blocking && return_code)
 			{
 				*return_code = status;
@@ -334,6 +386,9 @@ void close_msg_dialog()
 		{
 			g_fxo->get<msg_dlg_thread>().wait_until = 0;
 			dlg->close(false, true); // this doesn't call on_close
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_message_closed(CELL_MSGDIALOG_BUTTON_NONE);
+#endif
 			sysutil_send_system_cmd(CELL_SYSUTIL_DRAWING_END, 0);
 			return;
 		}
@@ -569,6 +624,9 @@ error_code cellMsgDialogAbort()
 		{
 			g_fxo->get<msg_dlg_thread>().wait_until = 0;
 			dlg->close(false, true); // this doesn't call on_close
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_message_closed(CELL_MSGDIALOG_BUTTON_NONE);
+#endif
 			sysutil_send_system_cmd(CELL_SYSUTIL_DRAWING_END, 0);
 			return CELL_OK;
 		}

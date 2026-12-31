@@ -1050,6 +1050,18 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 		}
 	}
 
+	if (boot.found && rank != 2 && rank != 4)
+	{
+		// RPCS3-PS5 (AI-assisted): a message of the game that nobody answered (cellMsgDialog.cpp) says more than that the frames stopped
+		char message[140];
+		waited_at_end(b, "[GAME] the game waits for a button: ", "[GAME] the game's message is closed", message, sizeof(message));
+
+		if (message[0])
+		{
+			snprintf(info->cause, sizeof(info->cause), "message: waiting for a button: %.128s", message);
+		}
+	}
+
 	snprintf(info->end, sizeof(info->end), "%s%s", end, note && note[0] ? "+note" : "");
 	snprintf(info->game, sizeof(info->game), "%s", last_game);
 	info->problem = rank > 0 && rank < 5 ? 1 : rank == 5;
