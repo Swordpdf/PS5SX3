@@ -26,6 +26,7 @@ namespace ps5::input
 		bool open = false;      // the slot's pad is open
 		bool connected = false; // the pad reports itself connected (and the system has not taken it)
 		bool valid = false;     // data holds a state the console gave
+		bool system_menu = false; // the console's own menu has the pad (data is then an untouched pad)
 		sce_pad_data data{};    // acceleration in G
 		unsigned long long read_ms = 0; // log::uptime_ms() of the console read (0: none)
 	};
