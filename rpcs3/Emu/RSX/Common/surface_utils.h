@@ -83,7 +83,10 @@ namespace rsx
 			if (!width)
 			{
 				// Perform intersection here
-				const auto region = rsx::get_transferable_region(target_surface);
+				// PS5SX3 (AI-assisted): with this section's own source. Upstream takes old_contents[0], which is another surface once the list was sorted
+				// by age (prepare_rw_barrier_for_transfer): the region had the wrong size and was refused, or only a part of the old picture was copied.
+				auto src = static_cast<T>(source);
+				const auto region = rsx::get_transferable_region(target_surface, src);
 
 				auto src_w = std::get<0>(region);
 				auto src_h = std::get<1>(region);
@@ -91,7 +94,6 @@ namespace rsx
 				auto dst_h = std::get<3>(region);
 
 				// Apply resolution scale if needed
-				auto src = static_cast<T>(source);
 				std::tie(src_w, src_h) = rsx::apply_resolution_scale<true>(
 					src->resolution_scaling_config,
 					src_w, src_h,
@@ -640,6 +642,15 @@ namespace rsx
 
 				slice.transfer_scale_x = f32(bytes_to_texels_x) / bytes_to_texels_x2;
 				slice.transfer_scale_y = f32(rows_to_texels_y) / rows_to_texels_y2;
+
+				if (!slice.width || !slice.height)
+				{
+					// PS5SX3 (AI-assisted): less than one pixel overlaps, there is nothing to copy. A width of 0 would be taken for a whole surface whose
+					// region is not known yet (init_transfer), which was then copied to dst_x and beyond the edge of this one.
+					old_contents.pop_back();
+					region.source->release();
+					return;
+				}
 			}
 
 			// Apply resolution scale if needed
