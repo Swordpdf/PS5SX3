@@ -3298,6 +3298,12 @@ namespace rsx
 			rsx_log.warning("%s", line);
 		}
 
+		// PS5SX3 (AI-assisted): what came into the queues where threads wait for an event (sys_event.cpp)
+		for (const std::string& line : sys_event_ps5_wait_lines())
+		{
+			rsx_log.warning("%s", line);
+		}
+
 		// PS5SX3 (AI-assisted): and the SPU threads that run (SPUThread.cpp): their loops' code, registers and line of memory
 		for (const std::string& line : ps5_spu_dump_lines())
 		{
