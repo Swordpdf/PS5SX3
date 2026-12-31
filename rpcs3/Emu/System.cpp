@@ -2177,7 +2177,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 		// Detect boot location
 		const std::string hdd0_game = vfs::get("/dev_hdd0/game/");
-		const bool from_hdd0_game   = IsPathInsideDir(m_path, hdd0_game);
+		bool from_hdd0_game         = IsPathInsideDir(m_path, hdd0_game);
 
 		if (game_boot_result error = VerifyPathCasing(m_path, hdd0_game, from_hdd0_game); error != game_boot_result::no_errors)
 		{
@@ -2195,6 +2195,17 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			std::string sfb_dir;
 			GetBdvdDir(bdvd_dir, sfb_dir, m_game_dir, elf_dir);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5: PS3_DISC.SFB and PS3_GAME copied straight into dev_hdd0/game, without a folder of the game around them. There is no
+			// folder to move to the games folder then: the move below took its name from behind the end of the path, and 11 starts on 3
+			// consoles of 1.0 ended there in abort(). The game starts where it is, as from any other place. (AI-assisted)
+			if (from_hdd0_game && !sfb_dir.empty() && sfb_dir.size() < hdd0_game.size())
+			{
+				sys_log.warning("PS5: the disc of %s lies straight in /dev_hdd0/game/: started from there", m_title_id);
+				from_hdd0_game = false;
+			}
+#endif
+
 			if (!sfb_dir.empty() && from_hdd0_game)
 			{
 				// Booting disc game from wrong location
@@ -2208,7 +2219,13 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				{
 					sys_log.success("Disc game %s moved to special location '%s'", m_title_id, dst_dir);
 					m_path = games_common + m_path.substr(hdd0_game.size());
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5: as a start within this one, or it is refused ("Booting is restricted at the time being": 3 starts on 2 consoles of
+					// 1.0, two of which went through on the next try). (AI-assisted)
+					return Load(m_title_id, is_disc_patch, recursion_count + 1);
+#else
 					return Load(m_title_id);
+#endif
 				}
 
 				sys_log.error("Failed to move disc game %s to '%s' (%s)", m_title_id, dst_dir, fs::g_tls_error);
