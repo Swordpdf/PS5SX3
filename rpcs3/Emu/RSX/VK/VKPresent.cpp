@@ -399,6 +399,7 @@ void VKGSRender::advance_queued_frames()
 		m_rtts.ps5_cap_to_budget();
 	}
 	m_rtts.ps5_evict_allowed = false;
+	m_rtts.ps5_note_growth();
 #else
 	vk::vmm_check_memory_usage();
 #endif

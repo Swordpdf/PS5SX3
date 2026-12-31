@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <set>
 #endif
 
 namespace vk
@@ -278,6 +280,107 @@ namespace vk
 
 		return dropped;
 	}
+
+	// PS5SX3 (AI-assisted), VKRenderTargets.h. In 1.0's sessions of God of War: Ascension the render targets grew from 2.1 to 5.9 GB within seven
+	// seconds and were back at 2.6 four seconds later, while the PS3's own count of them stayed under 0.7 GB, and nothing in the log said what
+	// the rest was: targets nobody uses any more, replaced ones that something still reads from, or pictures the GPU is not done with.
+	void surface_cache::ps5_note_growth()
+	{
+		constexpr u32 c_frames = 32;
+
+		static std::array<u64, c_frames> s_frame_tags{}; // the shared tag at the last frame ends: a target with an older one was not used since
+		static u64 s_frame = 0;
+		static u64 s_low = 0, s_low_ms = 0; // the least since the last line
+		static u32 s_lines = 0;
+
+		const u64 old_tag = std::exchange(s_frame_tags[s_frame++ % c_frames], rsx::get_shared_tag());
+		const u64 usage = vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+		const u64 now = ps5_surface_budget::now_ms();
+
+		if (usage <= s_low || !s_low_ms)
+		{
+			s_low = usage;
+			s_low_ms = now;
+			return;
+		}
+
+		if (usage < s_low + (1024ull << 20) || s_lines >= 60)
+		{
+			return;
+		}
+
+		enum { in_place, bound, idle, free_to_go, read_from, held, resolved, all_sums };
+		static constexpr const char* c_names[all_sums] = { "at their addresses", "of these bound", "of these not used for 32 frames", "replaced and free to go",
+			"replaced but still to be read from", "replaced but held by the texture cache", "resolved pictures" };
+
+		std::array<std::pair<u32, u64>, all_sums> sums{};
+		std::map<std::array<u32, 3>, std::pair<u32, u64>> kinds; // width, height, format
+		std::set<const vk::image*> sources;                      // what other targets still have to read from
+
+		const auto add = [](std::pair<u32, u64>& sum, const vk::image& surface)
+		{
+			sum.first++;
+			sum.second += surface.memory ? surface.memory->size() : 0;
+		};
+
+		const auto look_at = [&](const vk::render_target& surface)
+		{
+			add(kinds[{ surface.width(), surface.height(), static_cast<u32>(surface.format()) }], surface);
+			if (surface.resolve_surface) add(sums[resolved], *surface.resolve_surface);
+			for (const auto& part : surface.old_contents) sources.insert(part.source);
+		};
+
+		const auto gather = [&](auto& list, const utils::address_range32& range)
+		{
+			for (auto it = list.begin_range(range); it != list.end(); ++it)
+			{
+				const vk::render_target& surface = *it->second;
+				look_at(surface);
+				add(sums[in_place], surface);
+				if (surface.is_bound) add(sums[bound], surface);
+				if (surface.last_rw_access_tag < old_tag) add(sums[idle], surface);
+			}
+		};
+
+		gather(m_render_targets_storage, m_render_targets_memory_range);
+		gather(m_depth_stencil_storage, m_depth_stencil_memory_range);
+
+		for (const auto& surface : invalidated_resources)
+		{
+			look_at(*surface);
+		}
+
+		for (const auto& surface : invalidated_resources)
+		{
+			add(sums[!surface->has_refs() ? free_to_go : sources.contains(surface.get()) ? read_from : held], *surface);
+		}
+
+		std::string text;
+		u64 rest = usage;
+
+		for (u32 i = 0; i < all_sums; i++)
+		{
+			fmt::append(text, "%u %s %lluM, ", sums[i].first, c_names[i], sums[i].second >> 20);
+			rest -= i == bound || i == idle ? 0 : std::min(rest, sums[i].second);
+		}
+
+		fmt::append(text, "given up but not freed yet %lluM; by the PS3's count %lluM; most of it", rest >> 20, m_active_memory_used >> 20);
+
+		for (int n = 0; n < 4 && !kinds.empty(); n++)
+		{
+			const auto most = std::max_element(kinds.begin(), kinds.end(), FN(x.second.second < y.second.second));
+			fmt::append(text, "%s %u of %ux%u format %u %lluM", n ? "," : "", most->second.first, most->first[0], most->first[1], most->first[2], most->second.second >> 20);
+			kinds.erase(most);
+		}
+
+		ps5::log::info("RSX", "render targets grew from %lluM to %lluM in %.1f s: %s", static_cast<unsigned long long>(s_low >> 20), static_cast<unsigned long long>(usage >> 20),
+			(now - s_low_ms) / 1000., text.c_str());
+
+		s_low = usage;
+		s_low_ms = now;
+		s_lines++;
+	}
+
 
 	// PS5SX3 (AI-assisted), VKRenderTargets.h. The resource manager keeps a disposed target until the GPU is done with it, as in ps5_evict_unused.
 	u64 surface_cache::ps5_release_replaced(vk::render_target* surface)
