@@ -3244,6 +3244,44 @@ namespace rsx
 			last_code_jump, last_known_code_start, fifo_ret_addr, last_sema_cmd, last_sema_addr);
 
 #ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): with GET at a jump to itself, the RSX waits for commands that an SPU job is to write there (Gran Turismo 5 1.00: 24 freezes in the reports
+		// of 1.0). Commands behind that word: the job ran, and only this word is missing or was written once more. Zeros, jumps or old words: the job wrote nothing.
+		if (const u32 get = ctrl->get; get != ctrl->put)
+		{
+			std::vector<u32> words;
+
+			for (u32 offs = get; offs < get + 1024 * 4; offs += 4)
+			{
+				const u32 addr = iomap_table.get_addr(offs);
+
+				if (addr == umax || !vm::check_addr(addr, vm::page_readable, 4))
+				{
+					break;
+				}
+
+				words.push_back(vm::read32(addr));
+			}
+
+			std::string text;
+
+			for (usz i = 0, n = 0, printed = 0; i < words.size() && printed < 96; i += n, printed++)
+			{
+				for (n = 1; i + n < words.size() && words[i + n] == words[i];)
+				{
+					n++;
+				}
+
+				fmt::append(text, " %x", words[i]);
+
+				if (n > 1)
+				{
+					fmt::append(text, "*%u", n);
+				}
+			}
+
+			rsx_log.warning("PS5: the words from GET on (*n: n times):%s", text);
+		}
+
 		// PS5SX3 TB17.7: the waiting PPU threads, then the RSX's last events with what the game's interrupt thread did with each and the
 		// last wake-ups PPU threads gave (sys_rsx.cpp), so a freeze with every thread waiting names the wake-up that did not come.
 		rsx_log.warning("PS5: the waiting PPU threads (the system call and its first arguments, the link register, the callers from the guest stack):");
