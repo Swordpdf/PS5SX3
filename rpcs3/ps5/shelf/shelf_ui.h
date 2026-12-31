@@ -286,6 +286,9 @@ namespace shelf
 		// The library page's words while there are no games: whether a scan is running, and where games are looked for.
 		void set_scanning(bool scanning) { m_scanning = scanning; }
 		void set_places(const std::vector<std::string>& places) { m_places = places; }
+		// Whether the PS3 firmware is missing: the empty library page says so first, with what to do. Without it no game starts, and
+		// before only a game in the library said it, so a new console was told to add games and nothing else. (AI-assisted)
+		void set_firmware_missing(bool missing) { m_firmware_missing = missing; }
 
 		// The Game folders page (Settings > Library Settings, PS5SX3 TB8): the folders games are looked for in, as the program has them (the
 		// usual places that are there, ps5.yml's Game Folders, the ones added on the page), and the picker's look at the console's storage
@@ -956,6 +959,7 @@ namespace shelf
 		float m_toast_total = 0.0f;
 		bool m_scanning = false;
 		std::vector<std::string> m_places;
+		bool m_firmware_missing = false;
 
 		// The Game folders page and its picker (TB8).
 		std::vector<game_folder> m_game_folders;    // set_game_folders()

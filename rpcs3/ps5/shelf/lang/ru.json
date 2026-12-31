@@ -226,6 +226,7 @@
   "PS3 firmware incomplete": "Прошивка PS3 неполная",
   "Not used": "Не используется",
   "The PS3 firmware is not installed. Put PS3UPDAT.PUP on a USB drive (or in the games folder) and choose Scan for games.": "Прошивка PS3 не установлена. Поместите PS3UPDAT.PUP на USB-накопитель (или в папку игр) и выберите «Найти игры».",
+  "Sony offers that file on playstation.com: it is the PS3 system software update.": "Sony предлагает этот файл на playstation.com: это обновление системного ПО PS3.",
   "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.": "Прошивка PS3 неполная. Поместите PS3UPDAT.PUP в папку «Файлы» RPCS3 (Настройки > О программе) и перезапустите RPCS3.",
   "Encrypted disc image without its key: put its .dkey file (named like the .iso) next to it": "Зашифрованный образ диска без ключа: поместите рядом его файл .dkey (с тем же именем, что и .iso)",
   "Encrypted disc image, and its .dkey file does not fit it: put the disc's own key next to it": "Зашифрованный образ диска, и его файл .dkey не подходит: поместите рядом ключ именно этого диска",

@@ -226,6 +226,7 @@
   "PS3 firmware incomplete": "PS3-Firmware unvollständig",
   "Not used": "Nicht verwendet",
   "The PS3 firmware is not installed. Put PS3UPDAT.PUP on a USB drive (or in the games folder) and choose Scan for games.": "Die PS3-Firmware ist nicht installiert. Legen Sie PS3UPDAT.PUP auf ein USB-Laufwerk (oder in den Spieleordner) und wählen Sie Nach Spielen suchen.",
+  "Sony offers that file on playstation.com: it is the PS3 system software update.": "Sony bietet diese Datei auf playstation.com an: Es ist das Update der PS3-Systemsoftware.",
   "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.": "Die PS3-Firmware ist unvollständig. Legen Sie PS3UPDAT.PUP in den Dateien-Ordner von RPCS3 (Einstellungen, Info) und starten Sie RPCS3 neu.",
   "Encrypted disc image without its key: put its .dkey file (named like the .iso) next to it": "Verschlüsseltes Disc-Image ohne seinen Schlüssel: Legen Sie seine .dkey-Datei (benannt wie die .iso) daneben",
   "Encrypted disc image, and its .dkey file does not fit it: put the disc's own key next to it": "Verschlüsseltes Disc-Image, und seine .dkey-Datei passt nicht dazu: Legen Sie den Schlüssel dieser Disc daneben",

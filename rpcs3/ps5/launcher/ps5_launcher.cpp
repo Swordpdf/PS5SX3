@@ -2509,6 +2509,7 @@ namespace ps5::launcher
 			std::set<std::string> told;
 			bool packages_stopped = false; // the person stopped installing: not again until "Scan for games" or the next start
 			std::atomic<bool> updates_done{false}; // PS5SX3 TB23: the scan's update pass ended (not cut by a game's start) in this run
+			std::atomic<bool> no_firmware{false};  // the last scan found no PS3 firmware (ui::set_firmware_missing)
 
 			// The games' trophies (game key -> their sets), read on the scan's thread after each scan, and whether the interface has the
 			// newest yet. Every session's interface is given them when it starts (a session after a game reads them again).
@@ -2933,7 +2934,9 @@ namespace ps5::launcher
 						}
 					}
 
-					if (!firmware_installed())
+					app.no_firmware = !firmware_installed() && !firmware_check_off();
+
+					if (app.no_firmware)
 					{
 						for (shelf::game_entry& g : games)
 						{
@@ -3898,6 +3901,7 @@ namespace ps5::launcher
 					pending.clear();
 					have_pending = false;
 					ui.set_scanning(false);
+					ui.set_firmware_missing(app.no_firmware);
 				}
 
 				// The trophies read after a scan, at the same kind of moment (the interface keeps them by game key).

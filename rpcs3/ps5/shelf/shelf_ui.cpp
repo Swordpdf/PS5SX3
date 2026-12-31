@@ -100,6 +100,8 @@ namespace shelf
 
 		// What the row and the page say when the libraries cannot be chosen. localize() finds their French by these very texts.
 		constexpr const char* k_libs_missing = "The PS3 firmware is not installed. Put PS3UPDAT.PUP on a USB drive (or in the games folder) and choose Scan for games.";
+		// ... and where the file comes from, after it on the empty library page. (AI-assisted)
+		constexpr const char* k_firmware_source = "Sony offers that file on playstation.com: it is the PS3 system software update.";
 		constexpr const char* k_libs_incomplete = "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.";
 		// PS5SX3 TB9 (the owner: the shelf's choices win): not a reason any more but a note under the help of every row of the options sheet (and on
 		// the libraries page): the options chosen go over such a file when the game boots (shelf_state.h, options_over_own_config).
@@ -10325,6 +10327,17 @@ namespace shelf
 
 			line(ring_box.cy() - 8.0f, [&] { p.text_shadowed(face::display_bold, title, tx, ring_box.cy() + 2.0f, 30.0f, k_white, align::left, -0.3f); });
 			float y = ring_box.cy() + 40.0f;
+
+			if (!m_folder && !m_scanning && m_firmware_missing)
+			{
+				for (const std::string& firmware_line : p.wrap(face::medium, localize(k_libs_missing) + " " + localize(k_firmware_source), 21.0f, 900.0f, 4))
+				{
+					line(y, [&] { p.text_mid(face::medium, firmware_line, tx, y, 21.0f, k_amber); });
+					y += 31.0f;
+				}
+
+				y += 8.0f;
+			}
 
 			for (const std::string& body_line : p.wrap(face::regular, body, 21.0f, 900.0f, 4))
 			{
