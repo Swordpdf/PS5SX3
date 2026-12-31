@@ -452,6 +452,23 @@ namespace ps5::pkg
 		return {};
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): the packages Emulator::Load found in those folders (`folders`, in its order, "" for one that is not there),
+	// each folder's by name, as a disc and its image list them. A copied folder lists its files as the drive holds them, and the Killzone Trilogy
+	// disc (BCUS98116) needs the order: INSDIR/DATA000.PKG is Killzone 2's update 1.28 with its data, DATA001.PKG the small 1.29 made for it. On
+	// one of the four consoles with such a copy whose log shows it the 1.29 went in first, the 1.28 was then left out as older (disc_not_newer), and
+	// the game crashed at every start for want of its data, for good: RPCS3's mark of the first start was there.
+	inline void sort_disc_packages(std::vector<std::string>& packages, const std::vector<std::string>& folders)
+	{
+		auto first = packages.begin();
+
+		for (const std::string& folder : folders)
+		{
+			const auto last = std::find_if(first, packages.end(), [&](const std::string& path) { return folder.empty() || !path.starts_with(folder); });
+			std::sort(first, last);
+			first = last;
+		}
+	}
+
 	// Whether a name in dev_hdd0/game/<full-width $>locks/ is RPCS3's mark of a first start of the title's disc: "<ID>_v<APP_VER>" (any version,
 	// an empty one too: RPCS3 writes the disc's APP_VER as it is), or the bare ID (.locks/<ID> of older builds).
 	inline bool names_title_lock(std::string_view name, std::string_view title_id)

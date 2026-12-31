@@ -2695,6 +2695,8 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				// RPCS3-PS5 (PS5SX3 TB9): these are the disc's own packages: the version checks for updates do not refuse them (one that what is
 				// installed is already past stays out instead), see ps5/platform/ps5_pkg_version.h. Nine discs never started because of those
 				// refusals, Gran Turismo 5 and Minecraft among them.
+				// By name in each folder: a disc's second update can need the first (the Killzone Trilogy disc). (AI-assisted)
+				ps5::pkg::sort_disc_packages(pkgs, {ins_dir, pkg_dir, extra_dir});
 				const ps5::pkg::disc_packages disc_own(pkgs, psf::get_string(disc_psf_obj, "TITLE_ID"), psf::get_string(disc_psf_obj, "APP_VER"));
 
 				// Installed only when the callback ran and said so. The main thread skips a call queued before the emulator stopped, and then the
