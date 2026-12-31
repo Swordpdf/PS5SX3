@@ -122,12 +122,14 @@ namespace ps5::launcher
 			return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 		}
 
-		// Folders that hold a game, or RPCS3's own trees: no packages in them, and possibly thousands of files.
+		// Folders that hold a game, or RPCS3's own trees: no packages in them, and possibly thousands of files. And a drive's recycle bin: a package
+		// deleted on a computer stays there for a while, and PS5SX3 1.0 installed it (Mortal Kombat Komplete Edition, just deleted on the shelf
+		// too, came back in part and ended PS5SX3). (AI-assisted)
 		bool skip_folder(const std::string& folder, const std::string& name)
 		{
 			return name == "dev_hdd0" || name == "dev_hdd1" || name == "dev_flash" || name == "dev_flash2" || name == "dev_flash3" || name == "cache" ||
-				name == "shaders" || name == "logs" || name == "PS3_GAME" || name == "USRDIR" || fs::is_file(folder + "PARAM.SFO") ||
-				fs::is_dir(folder + "PS3_GAME");
+				name == "shaders" || name == "logs" || name == "PS3_GAME" || name == "USRDIR" || lower(name) == "$recycle.bin" ||
+				fs::is_file(folder + "PARAM.SFO") || fs::is_dir(folder + "PS3_GAME");
 		}
 
 		void walk(const std::string& dir, int depth, const std::function<bool()>& stop, std::vector<found_file>& packages, std::vector<found_file>& licences,

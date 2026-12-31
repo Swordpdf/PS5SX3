@@ -592,7 +592,8 @@ namespace shelf
 				}
 				else
 				{
-					if (depth > 0)
+					// (not a drive's recycle bin: what is in it was deleted on a computer) (AI-assisted)
+					if (depth > 0 && !ends_with_nocase(entry.name, "$recycle.bin"))
 					{
 						collect(folder, depth - 1, cancel, out, others);
 					}
