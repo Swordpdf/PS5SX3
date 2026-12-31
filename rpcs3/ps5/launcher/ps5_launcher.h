@@ -115,6 +115,10 @@ namespace ps5::launcher
 	// "<path> is <path>" for the ones left out.
 	std::vector<std::string> game_folders(const settings& s, std::vector<std::string>* dropped = nullptr);
 
+	// The drives' tops that are there and not in `folders` already: a disc image or game folder that lies right there is found too, not only
+	// one in the drive's PS3ISO, GAMES or PS3 folder. (AI-assisted)
+	std::vector<std::string> drive_tops(const std::vector<std::string>& folders);
+
 	// TB8: the same places as the shelf's Game folders page lists them (shelf_folders.h): the usual ones that are there, then ps5.yml's and the
 	// added ones, each with where it comes from and whether it is there now.
 	std::vector<shelf::game_folder> folder_list(const settings& s);

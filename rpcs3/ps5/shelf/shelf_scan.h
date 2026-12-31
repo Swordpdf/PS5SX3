@@ -40,6 +40,7 @@ namespace shelf
 	struct scan_config
 	{
 		std::vector<std::string> game_dirs; // where disc images and game folders are looked for (each with a trailing '/')
+		std::vector<std::string> top_dirs;  // looked in after those, for what lies right in them only (a drive's top: not in its other folders)
 		std::string installed_dir;          // dev_hdd0/game/ (with a trailing '/'), or empty
 		std::string cache_dir;              // where the pictures and library.txt are kept (with a trailing '/')
 		std::set<std::string> fresh_ids;    // title IDs read again even when remembered (a package or an update just changed them)

@@ -106,6 +106,7 @@
   "The first look at a large library can take a while. What the launcher reads is remembered, so the next start is quick.": "Ο πρώτος έλεγχος μιας μεγάλης βιβλιοθήκης μπορεί να πάρει λίγη ώρα. Η εφαρμογή θυμάται ό,τι διαβάζει, οπότε η επόμενη εκκίνηση είναι γρήγορη.",
   "No games yet": "Δεν υπάρχουν ακόμα παιχνίδια",
   "Put game images (.iso, with the .dkey file of a Redump image next to it), game folders or packages (.pkg, installed for you) in one of these places, then choose Scan for games in Settings.": "Βάλτε εικόνες παιχνιδιών (.iso, με το αρχείο .dkey μιας εικόνας Redump δίπλα του), φακέλους παιχνιδιών ή πακέτα (.pkg, εγκαθίστανται αυτόματα) σε μία από αυτές τις θέσεις και μετά επιλέξτε Αναζήτηση παιχνιδιών στις Ρυθμίσεις.",
+  "or at the top of a USB drive": "ή στον αρχικό φάκελο μιας μονάδας USB",
   "Nothing played yet": "Δεν έχετε παίξει τίποτα ακόμα",
   "The games you start show up here, the latest first.": "Τα παιχνίδια που ξεκινάτε εμφανίζονται εδώ, τα πιο πρόσφατα πρώτα.",
   "No favorites yet": "Δεν υπάρχουν ακόμα αγαπημένα",

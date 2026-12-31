@@ -102,6 +102,8 @@ namespace shelf
 		constexpr const char* k_libs_missing = "The PS3 firmware is not installed. Put PS3UPDAT.PUP on a USB drive (or in the games folder) and choose Scan for games.";
 		// ... and where the file comes from, after it on the empty library page. (AI-assisted)
 		constexpr const char* k_firmware_source = "Sony offers that file on playstation.com: it is the PS3 system software update.";
+		// The last line of the places the empty library page lists (after the first two or three of them). (AI-assisted)
+		constexpr const char* k_or_usb_top = "or at the top of a USB drive";
 		constexpr const char* k_libs_incomplete = "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.";
 		// PS5SX3 TB9 (the owner: the shelf's choices win): not a reason any more but a note under the help of every row of the options sheet (and on
 		// the libraries page): the options chosen go over such a file when the game boots (shelf_state.h, options_over_own_config).
@@ -10349,11 +10351,13 @@ namespace shelf
 			{
 				y += 8.0f;
 
-				for (size_t i = 0; i < m_places.size() && i < 4; i++)
+				for (size_t i = 0; i < m_places.size() && i < (m_firmware_missing ? 2 : 3); i++)
 				{
 					line(y, [&] { p.text_mid(face::medium, m_places[i], tx, y, 21.0f, k_text_hi); });
 					y += 31.0f;
 				}
+
+				line(y, [&] { p.text_mid(face::medium, localize(k_or_usb_top), tx, y, 21.0f, k_text_hi); });
 			}
 
 			p.pop_alpha();

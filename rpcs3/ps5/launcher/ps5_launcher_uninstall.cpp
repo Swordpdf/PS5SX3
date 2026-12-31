@@ -33,6 +33,8 @@ namespace ps5::launcher
 		p.savedata = home + "savedata/";
 		p.pictures = library_dir() + "art/";
 		p.game_dirs = game_folders(s);
+		const std::vector<std::string> tops = drive_tops(p.game_dirs);
+		p.game_dirs.insert(p.game_dirs.end(), tops.begin(), tops.end());
 
 		// Never deleted, and neither is a folder that holds one: the console's own folders and its drives, RPCS3's root and its folders, the
 		// places above, every game folder.

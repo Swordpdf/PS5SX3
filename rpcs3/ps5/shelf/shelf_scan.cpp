@@ -1365,6 +1365,11 @@ namespace shelf
 			collect(with_slash(dir), 2, cancel, candidates);
 		}
 
+		for (const std::string& dir : cfg.top_dirs)
+		{
+			collect(with_slash(dir), 0, cancel, candidates);
+		}
+
 		// TB8: each file once. An image or a folder found again through another path (a game folder inside another one that is listed too,
 		// a symbolic link to a folder listed already) is left out, the first path found staying (the installed games, then the game folders
 		// in their order: the usual places, ps5.yml's, the person's). A file system whose inode numbers do not tell its files apart (two names

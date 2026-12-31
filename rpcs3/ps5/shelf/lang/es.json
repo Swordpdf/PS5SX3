@@ -106,6 +106,7 @@
   "The first look at a large library can take a while. What the launcher reads is remembered, so the next start is quick.": "El primer análisis de una biblioteca grande puede tardar un rato. El lanzador recuerda lo que lee, así que el siguiente inicio es rápido.",
   "No games yet": "Aún no hay juegos",
   "Put game images (.iso, with the .dkey file of a Redump image next to it), game folders or packages (.pkg, installed for you) in one of these places, then choose Scan for games in Settings.": "Coloca imágenes de juegos (.iso, con el archivo .dkey de una imagen Redump junto a ella), carpetas de juegos o paquetes (.pkg, se instalan automáticamente) en uno de estos lugares y luego elige Buscar juegos en Ajustes.",
+  "or at the top of a USB drive": "o en la raíz de una unidad USB",
   "Nothing played yet": "Aún no has jugado a nada",
   "The games you start show up here, the latest first.": "Los juegos que inicies aparecen aquí, primero el más reciente.",
   "No favorites yet": "Aún no hay favoritos",

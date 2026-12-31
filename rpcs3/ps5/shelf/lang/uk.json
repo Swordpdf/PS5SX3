@@ -106,6 +106,7 @@
   "The first look at a large library can take a while. What the launcher reads is remembered, so the next start is quick.": "Перший перегляд великої бібліотеки може тривати деякий час. Лаунчер запам’ятовує прочитане, тож наступний запуск буде швидким.",
   "No games yet": "Ігор поки немає",
   "Put game images (.iso, with the .dkey file of a Redump image next to it), game folders or packages (.pkg, installed for you) in one of these places, then choose Scan for games in Settings.": "Помістіть образи ігор (.iso з файлом .dkey образу Redump поруч), теки ігор або пакети (.pkg, вони встановляться автоматично) в одне з цих місць, потім виберіть «Знайти ігри» в розділі «Налаштування».",
+  "or at the top of a USB drive": "або в кореневу теку USB-накопичувача",
   "Nothing played yet": "Ви ще ні в що не грали",
   "The games you start show up here, the latest first.": "Тут з’являються ігри, які ви запускаєте, починаючи з останньої.",
   "No favorites yet": "Вибраного поки немає",

@@ -504,6 +504,21 @@ namespace ps5::launcher
 
 	namespace
 	{
+		// The console's USB drives and extended storage, there or not.
+		std::vector<std::string> drives()
+		{
+			std::vector<std::string> out;
+
+			for (int i = 0; i < 8; i++)
+			{
+				out.push_back("/mnt/usb" + std::to_string(i));
+			}
+
+			out.push_back("/mnt/ext0");
+			out.push_back("/mnt/ext1"); // TB13.2: the M.2 SSD (a tester's games there were neither scanned nor offered by the picker)
+			return out;
+		}
+
 		// Every place games may be looked for, in order (each with a trailing '/', and once): the usual ones, ps5.yml's Game Folders (relative
 		// to the root when not absolute), and (TB8) the ones the person added on the shelf.
 		std::vector<std::pair<std::string, shelf::game_folder::source>> folder_candidates(const settings& s)
@@ -515,15 +530,8 @@ namespace ps5::launcher
 
 			// The names PS3 people already use for their games (multiMAN and webMAN's PS3ISO and GAMES folders), on the console's
 			// USB drives and extended storage, and in /data.
-			std::vector<std::string> roots = {"/data"};
-
-			for (int i = 0; i < 8; i++)
-			{
-				roots.push_back("/mnt/usb" + std::to_string(i));
-			}
-
-			roots.push_back("/mnt/ext0");
-			roots.push_back("/mnt/ext1"); // TB13.2: the M.2 SSD (a tester's games there were neither scanned nor offered by the picker)
+			std::vector<std::string> roots = drives();
+			roots.insert(roots.begin(), "/data");
 
 			// (AI-assisted) The last three are README.md's folder for games, /data/homebrew/PPSA99303/rpcs3/games/: a title that runs from another
 			// place keeps its data in /data/rpcs3 (ps5_paths.cpp) and games_dir() with it, so whoever followed README.md found an empty library;
@@ -582,6 +590,23 @@ namespace ps5::launcher
 		// PS5SX3 TB8: each folder once, whatever the path to it (testers saw games twice: on a USB drive that ignores case, "ps3" and "PS3"
 		// are one folder; a folder of ps5.yml may be one of the usual places through a link or through /app0).
 		return shelf::unique_folders(out, folder_views(), dropped);
+	}
+
+	std::vector<std::string> drive_tops(const std::vector<std::string>& folders)
+	{
+		std::vector<std::string> out;
+
+		for (const std::string& drive : drives())
+		{
+			const std::string top = drive + "/";
+
+			if (fs::is_dir(top) && std::find(folders.begin(), folders.end(), top) == folders.end())
+			{
+				out.push_back(top);
+			}
+		}
+
+		return out;
 	}
 
 	std::vector<shelf::game_folder> folder_list(const settings& s)
@@ -650,6 +675,7 @@ namespace ps5::launcher
 		shelf::scan_config cfg;
 		std::vector<std::string> dropped;
 		cfg.game_dirs = game_folders(s, &dropped);
+		cfg.top_dirs = drive_tops(cfg.game_dirs);
 		cfg.views = folder_views();
 
 		for (const std::string& note : dropped)
