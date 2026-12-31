@@ -16,7 +16,8 @@
 // does not install those very files again by itself (boot.txt's "pkg" line, which asks for one, does).
 // PS5SX3 TB15.3: an update whose folder is there but no longer holds it (the folder's PARAM.SFO missing, another title's or below the update's
 // version: made again by the game's own data) is installed again too (ps5_pkg_version.h, installed_update_presence).
-// The package file itself is never changed or deleted.
+// The package file itself is never changed or deleted. An install that makes a game's folder anew deletes the markers of the packages that had
+// gone into it before (its updates and add-ons: forget_markers_of). (AI-assisted)
 //
 // m55: a game can come as two packages with one content ID and version, each with its own part of the files (inFamous, NPEA00252:
 // Part1.pkg with the program and Dutch dialogue, Part2.pkg with the English dialogue, the music and the movies; the owner's game froze
@@ -420,6 +421,56 @@ namespace
 		}
 
 		return marked::yes;
+	}
+
+	// An install made a game's folder anew (`target`: "game/<folder>/"): what other packages had put into the folder before is not in it any more,
+	// so their markers go (all but `own_marker`), and they install again too. They stayed until PS5SX3 1.0: of a game whose folder had been
+	// deleted only the first package came back, and the others counted as installed as soon as the folder was there again. Modern Warfare 3
+	// (NPUB30787) stayed at 1.19 with its updates to 1.24 "installed", and Mortal Kombat Komplete Edition, started from one package of five,
+	// ended PS5SX3. The marker of a game deleted on the shelf stays while its package file is still where it was then: that file is left alone
+	// (known_state). (AI-assisted)
+	void forget_markers_of(const std::string& target, const std::string& own_marker)
+	{
+		if (!target.starts_with("game/"))
+		{
+			return;
+		}
+
+		const std::string dir = marker_dir();
+		std::vector<std::string> old;
+
+		for (const auto& entry : fs::dir(dir))
+		{
+			if (entry.is_directory || !entry.name.ends_with(".installed") || entry.name == own_marker)
+			{
+				continue;
+			}
+
+			const fs::file f(dir + entry.name);
+			const std::string text = f ? f.to_string() : std::string{};
+
+			if (text.empty() || "game/" + ps5::pkg::marker::game_folder(text) + "/" != target)
+			{
+				continue;
+			}
+
+			const std::vector<ps5::pkg::marker::present_file> removed = ps5::pkg::marker::removed_files(text);
+
+			if (std::none_of(removed.begin(), removed.end(), [](const auto& r)
+			{
+				fs::stat_t st{};
+				return fs::get_stat(r.path, st) && !st.is_directory && st.size == r.size && st.mtime == r.mtime;
+			}))
+			{
+				old.push_back(entry.name);
+			}
+		}
+
+		for (const std::string& name : old)
+		{
+			ps5::log::info("PKG", "dev_hdd0/%s was made anew: %s no longer counts as installed%s", target.c_str(), name.c_str(),
+				fs::remove_file(dir + name) ? "" : " (its marker could not be deleted)");
+		}
 	}
 }
 
@@ -940,6 +991,11 @@ namespace ps5::pkg
 		}
 
 		const std::string id = package.content_id.empty() ? package.title_id : package.content_id;
+
+		if (!target_there && fs::is_dir(rpcs3::utils::get_hdd0_dir() + package.target))
+		{
+			forget_markers_of(package.target, marker_name(id, package.version));
+		}
 
 		if (!id.empty())
 		{
