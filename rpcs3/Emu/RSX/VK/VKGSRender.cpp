@@ -3058,7 +3058,32 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
 		return true;
 
 	if (data.is_current(m_current_command_buffer))
+	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the result can only come once this command buffer is submitted, and it can happen that nothing asks for that: a conditional
+		// draw's hint marks the query as submitted, but skips the submit when the last hint was less than 50 us ago (sync_hint, above), and with
+		// "Relaxed ZCULL Sync" nothing asks at all. When the game waits for the result while the RSX waits for the game (at a jump to itself),
+		// both waited for good: Assassin's Creed III, which went on when the in-game menu was opened, because that submits. So in the games that
+		// read results themselves it is submitted once the RSX has had nothing to do for 2 ms, the way that hint does it. (AI-assisted)
+		const bool read_by_game = zcull_ctrl->is_query_result_urgent(0) || zcull_ctrl->is_query_result_urgent(rsx::constants::local_mem_base);
+
+		if (read_by_game && performance_counters.state != rsx::FIFO::state::running && !m_flush_requests.pending() &&
+			get_system_time() - performance_counters.FIFO_idle_timestamp > 2'000)
+		{
+			// Schedule a sync on the next loop iteration
+			m_flush_requests.post(false);
+			m_flush_requests.remove_one();
+
+			static u32 s_count = 0; // RSX thread only
+
+			if (++s_count <= 4 || s_count % 1024 == 0)
+			{
+				rsx_log.notice("[PS5SX3] ZCULL: the RSX has nothing to do and a result was not submitted yet: submitting it (%u time(s) so far)", s_count);
+			}
+		}
+#endif
 		return false;
+	}
 
 	const u32 oldest = data.indices.front();
 	return m_occlusion_query_manager->check_query_status(oldest);
