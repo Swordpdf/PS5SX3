@@ -2117,11 +2117,17 @@ namespace rsx
 		template <typename ...Args>
 		void discard_framebuffer_memory_region(commandbuffer_type& /*cmd*/, const address_range32& rsx_range, Args&&... /*extras*/)
 		{
+			// PS5SX3 (AI-assisted): under the lock and with a new cache tag below, as every other change of a section. An SPU or PPU thread that reads back a
+			// render target lets go of the lock while it waits for this thread (VKGSRender::on_access_violation); flush_all() goes on with the sections it
+			// had found when the tag is still the same, and one that was unlocked here in between ended the game (merge_protected_ranges).
+			std::lock_guard lock(m_cache_mutex);
+
 			auto* region_ptr = find_cached_texture(rsx_range, { .gcm_format = RSX_GCM_FORMAT_IGNORED }, false, false, false);
 			if (region_ptr && region_ptr->is_locked() && region_ptr->get_context() == texture_upload_context::framebuffer_storage)
 			{
 				ensure(region_ptr->get_protection() == utils::protection::no);
 				region_ptr->discard(false);
+				update_cache_tag();
 			}
 		}
 
@@ -2381,6 +2387,7 @@ namespace rsx
 			}
 
 			unprotect_set(evicted_set);
+			update_cache_tag(); // PS5SX3 (AI-assisted): see discard_framebuffer_memory_region
 			return evicted_set.violation_handled;
 		}
 
