@@ -6,7 +6,7 @@
 // installed, downloads each (checked against the list's SHA-1 and the package's own), installs it with RPCS3's package reader
 // (ps5::pkg::install, oldest first: an update may need the one before it), and removes the download once it is in. A download
 // that came down but did not install stays in <root>/cache/updates/<ID>/ and is tried again at the next start without being
-// fetched again.
+// fetched again. After 1.0: so does the part of a download that was stopped or cut, and the next try goes on behind it.
 //
 // PS5SX3 TB18.1 (the owner: "Hold at patched version"): a game is not taken past the last version its recommended frame-rate patch fits
 // while the patch fits the version it runs now (DARK SOULS BLES01402: "Unlock FPS" is for the disc's 01.00 only; TB18 put 1.06 to 1.09 in,
@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <map>
 #include <set>
 
@@ -147,6 +148,31 @@ namespace ps5::launcher
 			}
 
 			return out;
+		}
+	}
+
+	void drop_old_downloads()
+	{
+		const std::string root = ps5::paths::cache_dir() + "updates/";
+
+		for (const auto& title : fs::dir(root))
+		{
+			if (!title.is_directory || title.name.size() != 9) // (a title ID, not "..")
+			{
+				continue;
+			}
+
+			for (const auto& entry : fs::dir(root + title.name))
+			{
+				if (entry.is_directory || !entry.name.ends_with(".part") || std::time(nullptr) - entry.mtime < 14 * 24 * 3600)
+				{
+					continue;
+				}
+
+				const bool ok = fs::remove_file(root + title.name + "/" + entry.name);
+				ps5::log::info("UPD", "%s: %s of %s, cut more than two weeks ago: %s", title.name.c_str(), shelf::format_size(entry.size).c_str(), entry.name.c_str(),
+					ok ? "removed" : "could not be removed");
+			}
 		}
 	}
 
@@ -359,14 +385,16 @@ namespace ps5::launcher
 					report(progress);
 					ps5::log::stage("downloading %s %s (%s): %s", id.c_str(), p.version.c_str(), shelf::format_size(p.size).c_str(), p.url.c_str());
 
+					u64 earlier = umax; // what an earlier try left of it: it did not come now
 					const auto t0 = std::chrono::steady_clock::now();
 					std::string error;
 					const bool ok = ps5::updates::download(p, path, [&](u64 done, u64 total)
 					{
+						earlier = std::min(earlier, done);
 						const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 						progress.permille = total ? static_cast<int>(done * 1000 / total) : 0;
 						progress.status = fmt::format("%s of %s%s", shelf::format_size(done), shelf::format_size(total),
-							secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done) / secs))) : std::string{});
+							secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done - earlier) / secs))) : std::string{});
 						report(progress);
 					}, stop, error);
 
@@ -391,7 +419,7 @@ namespace ps5::launcher
 
 					const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 					ps5::log::info("UPD", "%s %s downloaded in %.1f s (%.2f MB/s) and checked (SHA-1 %s)", id.c_str(), p.version.c_str(), secs,
-						secs > 0.0 ? static_cast<double>(p.size) / 1e6 / secs : 0.0, p.sha1.c_str());
+						secs > 0.0 ? static_cast<double>(p.size - std::min(earlier, p.size)) / 1e6 / secs : 0.0, p.sha1.c_str());
 				}
 
 				progress.kicker = newer.size() > 1 ? fmt::format("INSTALLING UPDATE %zu OF %zu", k + 1, newer.size()) : "INSTALLING AN UPDATE";

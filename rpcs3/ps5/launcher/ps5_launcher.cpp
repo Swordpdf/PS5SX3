@@ -3043,6 +3043,7 @@ namespace ps5::launcher
 				if (packages && !ctx.cancel.load())
 				{
 					ps5::pkg::empty_partials([&]() { return ctx.cancel.load() || ps5::platform::exit_requested(); });
+					drop_old_downloads();
 				}
 			});
 		}

@@ -376,6 +376,10 @@ namespace ps5::launcher
 		const std::function<void(const package_progress&)>& report, std::set<std::string>& told, const install_gate& may_install = {},
 		const frame_rate_source& frame_rate = {});
 
+	// After 1.0: what downloads that were stopped or cut left (ps5::updates::download goes on behind it), once nobody came back for it in two
+	// weeks. (AI-assisted)
+	void drop_old_downloads();
+
 	// What a game's run gave, for the play time and the message under the launcher.
 	struct game_run
 	{
