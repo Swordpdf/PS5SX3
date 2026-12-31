@@ -3957,6 +3957,18 @@ namespace ps5::launcher
 			auto next_sound_check = last + 500ms;
 			auto next_disc_check = last + 1s;
 			uint64_t frames = 0;
+			// After 1.0 (an open issue: the list stutters): the frames that came late, from the second second on, and what the longest one did. Said once, when
+			// the session is over. (AI-assisted)
+			struct
+			{
+				uint64_t count = 0;
+				double longest = 0.0, at = 0.0, menu = 0.0, pictures = 0.0;
+				shelf::text_atlas::work letters; // (of the longest frame, made while it was drawn)
+				int ahead = 0;                   // made ahead of time, in all frames (prepare_names)
+				double ahead_longest = 0.0;      // ... the most time in one frame
+			} late;
+			const double late_ms = 1500.0 / (disp.refresh_hz() > 1.0 ? disp.refresh_hz() : 60.0);
+			app.atlas.take_work();
 			std::vector<shelf::game_entry> pending; // a finished scan waiting for the person to be on a browsing screen
 			bool have_pending = false;
 			shelf::uninstall_plan delete_plan;       // TB9: the plan the Delete Game page shows (the deletion follows it, not the page's copy)
@@ -5261,7 +5273,9 @@ namespace ps5::launcher
 
 				int pins[2];
 				ui.pinned(pins);
+				const auto before_art = clock::now();
 				art.update(dt, ui.art_order(), ui.art_center(), pins);
+				const auto after_art = clock::now();
 
 				painter.begin(static_cast<float>(disp.width()), static_cast<float>(disp.height()));
 				shelf::frame frame;
@@ -5283,8 +5297,13 @@ namespace ps5::launcher
 					}
 				}
 
+				ui.prepare_names(app.atlas);
+				const shelf::text_atlas::work ahead = app.atlas.take_work(); // (made while nothing moves: not what a name that comes up waits for)
+				late.ahead += ahead.glyphs;
+				late.ahead_longest = std::max(late.ahead_longest, ahead.ms);
 				frame.ui = &painter;
 				frame.atlas = &app.atlas;
+				const auto before_draw = clock::now();
 
 				if (!disp.draw(frame))
 				{
@@ -5303,6 +5322,22 @@ namespace ps5::launcher
 					ps5::log::stage("launcher: first frame presented; splash screen hidden (0x%08x)", static_cast<unsigned>(hidden));
 				}
 
+				if (const shelf::text_atlas::work letters = app.atlas.take_work(); now - session_start >= 1s)
+				{
+					const auto ms = [](clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+					const double took = ms(clock::now() - now);
+					late.count += took > late_ms;
+
+					if (took > late.longest)
+					{
+						late.longest = took;
+						late.at = ms(now - session_start) / 1000.0;
+						late.menu = ms(before_draw - now);
+						late.pictures = ms(after_art - before_art);
+						late.letters = letters;
+					}
+				}
+
 				save_state(app, false);
 
 				if (now >= next_flush)
@@ -5319,6 +5354,9 @@ namespace ps5::launcher
 			}
 
 			ps5::log::info("LAUNCHER", "session over after %llu frame(s)", static_cast<unsigned long long>(frames));
+			ps5::log::info("LAUNCHER", "late frames: %llu took more than %.1f ms; the longest %.1f ms, %.1f s after the start: %.1f ms the menu's work (pictures %.1f ms), the rest "
+				"drawing (%d new letter(s) %.1f ms) and waiting for the screen; %d letter(s) made ahead of time, at most %.1f ms in a frame", static_cast<unsigned long long>(late.count), late_ms, late.longest, late.at, late.menu,
+				late.pictures, late.letters.glyphs, late.letters.ms, late.ahead, late.ahead_longest);
 
 			if (account_action)
 			{

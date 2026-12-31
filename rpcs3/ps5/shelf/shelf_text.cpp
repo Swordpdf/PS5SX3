@@ -427,6 +427,7 @@ namespace shelf
 			return &it->second;
 		}
 
+		const auto start = std::chrono::steady_clock::now();
 		glyph g{};
 		bool ok = false;
 		const int primary = m_face_font[face_index];
@@ -440,12 +441,26 @@ namespace shelf
 		{
 			for (const int font : m_fallbacks)
 			{
+				// (A fallback's glyph is the same in every face: made once, not again for the bold face of the focused game's name.)
+				const uint64_t shared = (static_cast<uint64_t>(static_cast<int>(face::count) + font) << 32) | cp;
+
+				if (const auto made = m_glyphs.find(shared); made != m_glyphs.end())
+				{
+					g = made->second;
+					ok = true;
+					break;
+				}
+
 				if ((ok = make_glyph(font, cp, g)))
 				{
+					m_glyphs.emplace(shared, g);
 					break;
 				}
 			}
 		}
+
+		m_work.glyphs++;
+		m_work.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
 		if (!ok)
 		{
@@ -473,12 +488,33 @@ namespace shelf
 		return static_cast<float>(stbtt_GetGlyphKernAdvance(&f.info, prev_index, index)) * f.base_scale;
 	}
 
-	void text_atlas::warm(face f, const char* utf8)
+	bool text_atlas::warm(face f, const char* utf8, std::chrono::steady_clock::time_point until)
 	{
 		for (const char* p = utf8; *p;)
 		{
-			find(static_cast<int>(f), next_codepoint(p));
+			const uint32_t cp = next_codepoint(p);
+
+			if (m_glyphs.contains((static_cast<uint64_t>(static_cast<int>(f)) << 32) | cp))
+			{
+				continue;
+			}
+
+			if (std::chrono::steady_clock::now() >= until)
+			{
+				return false;
+			}
+
+			find(static_cast<int>(f), cp);
 		}
+
+		return true;
+	}
+
+	text_atlas::work text_atlas::take_work()
+	{
+		const work w = m_work;
+		m_work = {};
+		return w;
 	}
 
 	bool text_atlas::take_dirty()

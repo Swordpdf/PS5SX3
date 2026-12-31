@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -79,8 +80,18 @@ namespace shelf
 		// in its own fonts (a fallback's Cyrillic or Greek may be a different design, or lack the accents).
 		bool face_has(face f, uint32_t cp) const;
 
-		// Makes the fields of a string's glyphs now (so that drawing it later costs nothing).
-		void warm(face f, const char* utf8);
+		// Makes the fields of a string's glyphs now (so that drawing it later costs nothing), until `until` has come: false when there are more
+		// to make. (A glyph takes about a millisecond, a Japanese or Chinese one ten.)
+		bool warm(face f, const char* utf8, std::chrono::steady_clock::time_point until = std::chrono::steady_clock::time_point::max());
+
+		// How many glyphs were made since the last call, and how long that took (for the log). (AI-assisted)
+		struct work
+		{
+			int glyphs = 0;
+			double ms = 0.0;
+		};
+
+		work take_work();
 
 		// Width in pixels of the text at px (the em size in pixels), letter-spaced by `tracking` pixels.
 		float measure(face f, const char* utf8, float px, float tracking = 0.0f);
@@ -135,6 +146,7 @@ namespace shelf
 		int m_w = 2048, m_h = 2048;
 		int m_pen_x = 0, m_pen_y = 0, m_row_h = 0;
 		bool m_dirty = true;
+		work m_work;
 		bool m_full_logged = false;
 	};
 

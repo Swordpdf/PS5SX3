@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -1234,6 +1235,7 @@ namespace shelf
 	void ui::set_games(const std::vector<game_entry>* games)
 	{
 		m_games = games;
+		m_names_ready.assign(games ? games->size() : 0, 0);
 		m_art.set_games(games);
 		m_sorted.clear();
 		// (TB10: the disc's game is an index in the old list: none until the program gives the disc again)
@@ -1571,6 +1573,43 @@ namespace shelf
 		}
 
 		return 0;
+	}
+
+	void ui::prepare_names(text_atlas& atlas)
+	{
+		constexpr int ahead = 12; // (what the art cache asks the tiles for)
+
+		if (!m_games || !idle() || m_cat_x.t < 1.0f || std::fabs(m_xmb_scroll.target - m_xmb_scroll.x) > 0.01f)
+		{
+			return;
+		}
+
+		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+		const std::vector<int>& order = art_order();
+		const int center = art_center();
+
+		for (int i = 0; i <= 2 * ahead; i++)
+		{
+			const int pos = center + (i % 2 ? (i + 1) / 2 : -(i / 2)); // the nearest first: 0, 1, -1, 2, -2, ...
+
+			if (pos < 0 || pos >= static_cast<int>(order.size()) || m_names_ready[static_cast<size_t>(order[static_cast<size_t>(pos)])])
+			{
+				continue;
+			}
+
+			// The faces draw_xmb_item draws a game's row in: its name, the focused one's, and the line under that one.
+			const size_t game = static_cast<size_t>(order[static_cast<size_t>(pos)]);
+			const game_entry& g = (*m_games)[game];
+			const std::string line = g.problem.empty() ? game_line(g, "  ·  ") : problem_text(g.problem);
+
+			if (!atlas.warm(face::semibold, g.title.c_str(), until) || !atlas.warm(face::display_bold, g.title.c_str(), until) ||
+				!atlas.warm(face::medium, line.c_str(), until))
+			{
+				return; // (the rest in the next frames)
+			}
+
+			m_names_ready[game] = 1;
+		}
 	}
 
 	const game_entry* ui::current() const

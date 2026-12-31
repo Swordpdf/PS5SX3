@@ -411,6 +411,11 @@ namespace shelf
 		const std::vector<int>& art_order() const { return m_view.empty() ? m_sorted : m_view; }
 		int art_center() const;
 
+		// After 1.0 (an open issue: the list stutters the first time each game's name comes up): once a frame, a few letters of the names near the
+		// selection, made while nothing moves. A name is drawn in another face when it gets the focus, and all its letters that were new to that face
+		// were made in that one frame. (AI-assisted)
+		void prepare_names(text_atlas& atlas);
+
 		// The games whose pictures the cache must not let go of.
 		void pinned(int out[2]) const
 		{
@@ -798,6 +803,7 @@ namespace shelf
 		art_cache& m_art;
 		user_state& m_state;
 		const std::vector<game_entry>* m_games = nullptr;
+		std::vector<char> m_names_ready;            // for each game: prepare_names is done with it
 		std::vector<int> m_sorted;                    // all games by title
 		std::vector<int> m_view;                      // what the current tab shows (game indices)
 		std::vector<ui_action> m_actions;
