@@ -533,6 +533,21 @@ void VKVertexProgram::Compile()
 	handle = shader.compile();
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+VkShaderModule VKVertexProgram::get_module() const
+{
+	std::lock_guard lock(m_module_mutex);
+
+	if (!handle)
+	{
+		// The program cache hands its programs out as const, but owns them as they are
+		const_cast<VKVertexProgram*>(this)->Compile();
+	}
+
+	return handle;
+}
+#endif
+
 void VKVertexProgram::Delete()
 {
 	shader.destroy();

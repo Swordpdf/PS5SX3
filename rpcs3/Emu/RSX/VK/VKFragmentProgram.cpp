@@ -637,6 +637,21 @@ void VKFragmentProgram::Compile()
 	handle = shader.compile();
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+VkShaderModule VKFragmentProgram::get_module() const
+{
+	std::lock_guard lock(m_module_mutex);
+
+	if (!handle)
+	{
+		// The program cache hands its programs out as const, but owns them as they are
+		const_cast<VKFragmentProgram*>(this)->Compile();
+	}
+
+	return handle;
+}
+#endif
+
 void VKFragmentProgram::Delete()
 {
 	shader.destroy();

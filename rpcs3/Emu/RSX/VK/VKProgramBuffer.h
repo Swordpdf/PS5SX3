@@ -7,6 +7,10 @@
 #include "ps5/video/ps5_rsx_time.h"
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/RSX/RSXThread.h"
+#endif
+
 namespace vk
 {
 	struct VKTraits
@@ -25,7 +29,14 @@ namespace vk
 #endif
 			fragmentProgramData.Decompile(RSXFP);
 			fragmentProgramData.id = static_cast<u32>(ID);
+#ifdef RPCS3_PLATFORM_PS5
+			if (!compiles_with_pipeline())
+			{
+				fragmentProgramData.get_module();
+			}
+#else
 			fragmentProgramData.Compile();
+#endif
 		}
 
 		static
@@ -36,7 +47,14 @@ namespace vk
 #endif
 			vertexProgramData.Decompile(RSXVP);
 			vertexProgramData.id = static_cast<u32>(ID);
+#ifdef RPCS3_PLATFORM_PS5
+			if (!compiles_with_pipeline())
+			{
+				vertexProgramData.get_module();
+			}
+#else
 			vertexProgramData.Compile();
+#endif
 		}
 
 		static
@@ -69,6 +87,18 @@ namespace vk
 			}
 
 			auto compiler = vk::get_pipe_compiler();
+#ifdef RPCS3_PLATFORM_PS5
+			// The programs stay in the program cache until the workers are gone (VKGSRender::on_exit, ~VKGSRender)
+			auto result = compiler->compile(
+				pipelineProperties,
+				[vs = &vertexProgramData, fs = &fragmentProgramData]() -> std::array<VkShaderModule, 2>
+				{
+					return { vs->get_module(), fs->get_module() };
+				},
+				compiler_flags, callback,
+				vertexProgramData.uniforms,
+				fragmentProgramData.uniforms);
+#else
 			auto result = compiler->compile(
 				pipelineProperties,
 				vertexProgramData.handle,
@@ -76,9 +106,23 @@ namespace vk
 				compiler_flags, callback,
 				vertexProgramData.uniforms,
 				fragmentProgramData.uniforms);
+#endif
 
 			return callback(result);
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+	private:
+		// PS5SX3: true on the graphics thread. Of a shader the game uses for the first time that thread needs only what decompiling gives
+		// (bindings, constants, output masks), but it also ran glslang (GLSL to SPIR-V), and the frame waited for both: 13.7 ms for a new
+		// fragment shader, 22.1 ms for a new vertex and a new fragment shader (medians of 38 reports of 1.0). The worker that makes the pipeline
+		// runs glslang now, as the first part of its job (build_pipeline). The threads that load the shader cache at the start still compile
+		// at once (AI-assisted).
+		static bool compiles_with_pipeline()
+		{
+			return !!cpu_thread::get_current<rsx::thread>();
+		}
+#endif
 	};
 
 	struct program_cache : public program_state_cache<VKTraits>

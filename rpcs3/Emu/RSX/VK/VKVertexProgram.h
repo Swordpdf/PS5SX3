@@ -3,6 +3,10 @@
 #include "VKProgramPipeline.h"
 #include "vkutils/pipeline_binding_table.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Utilities/mutex.h"
+#endif
+
 namespace vk
 {
 	class shader_interpreter;
@@ -81,10 +85,19 @@ public:
 	void Compile();
 	void SetInputs(std::vector<vk::glsl::program_input>& inputs);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: the shader module, compiled by the first thread that needs it (see VKTraits::build_pipeline, AI-assisted)
+	VkShaderModule get_module() const;
+#endif
+
 	u32 Flags() const { return m_ctrl; }
 
 private:
 	void Delete();
 
 	u32 m_ctrl = 0u;
+
+#ifdef RPCS3_PLATFORM_PS5
+	mutable shared_mutex m_module_mutex;
+#endif
 };

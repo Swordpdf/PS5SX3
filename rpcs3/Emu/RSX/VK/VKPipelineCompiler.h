@@ -67,6 +67,11 @@ namespace vk
 		using callback_t = std::function<void(std::unique_ptr<glsl::program>&)>;
 		using graphics_pipe_create_callback_t = std::function<VkGraphicsPipelineCreateInfo()>;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: gives the vertex and the fragment shader module; called on the thread that makes the pipeline (AI-assisted)
+		using shader_modules_callback_t = std::function<std::array<VkShaderModule, 2>()>;
+#endif
+
 		pipe_compiler();
 		~pipe_compiler();
 
@@ -97,6 +102,15 @@ namespace vk
 			const std::vector<glsl::program_input>& vs_inputs,
 			const std::vector<glsl::program_input>& fs_inputs);
 
+#ifdef RPCS3_PLATFORM_PS5
+		std::unique_ptr<glsl::program> compile(
+			const vk::pipeline_props &create_info,
+			shader_modules_callback_t get_modules,
+			op_flags flags, callback_t callback,
+			const std::vector<glsl::program_input>& vs_inputs,
+			const std::vector<glsl::program_input>& fs_inputs);
+#endif
+
 		void operator()();
 
 	private:
@@ -124,6 +138,9 @@ namespace vk
 			vk::pipeline_props graphics_data;
 			compute_pipeline_props compute_data;
 			VkShaderModule graphics_modules[2];
+#ifdef RPCS3_PLATFORM_PS5
+			shader_modules_callback_t graphics_modules_func; // fills graphics_modules before the pipeline is made
+#endif
 			std::vector<glsl::program_input> inputs;
 
 			op_flags flags;
@@ -147,6 +164,20 @@ namespace vk
 				inputs.insert(inputs.end(), vs_in.begin(), vs_in.end());
 				inputs.insert(inputs.end(), fs_in.begin(), fs_in.end());
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			pipe_compiler_job(
+				const vk::pipeline_props& props,
+				shader_modules_callback_t get_modules,
+				const std::vector<glsl::program_input>& vs_in,
+				const std::vector<glsl::program_input>& fs_in,
+				op_flags flags_,
+				callback_t func)
+				: pipe_compiler_job(props, std::array<VkShaderModule, 2>{}.data(), vs_in, fs_in, flags_, std::move(func))
+			{
+				graphics_modules_func = std::move(get_modules);
+			}
+#endif
 
 			pipe_compiler_job(
 				graphics_pipe_create_callback_t pipe_info_create_fn,
