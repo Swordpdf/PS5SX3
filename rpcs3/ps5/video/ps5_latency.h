@@ -132,6 +132,39 @@ namespace ps5::latency
 		return {wait_us, std::max(time, target_us) + needed_us};
 	}
 
+	// (AI-assisted) The frame limiter's sleep, in slices of 1 ms between which the RSX thread answers the threads that wait for it. With Write
+	// Color Buffers a game's thread that touches a colour buffer waits until the RSX thread has handed the picture's work to the GPU; the RSX
+	// thread slept to the flip's time first, up to a whole frame, and the game with it: FIFA Street lost 8 % of its sound at 60 fps with the
+	// limits Auto and 60 (reports of 1.0), next to nothing with PS3 Native, whose flip waits without a sleep. `sleep` takes microseconds (false:
+	// the thread has to stop), `serve` does what others wait for; not in the last millisecond, so that the flip keeps its time. Returns how long
+	// it slept, without the time `serve` took.
+	template <typename Now, typename Sleep, typename Serve>
+	std::uint64_t limiter_sleep(std::uint64_t wait_us, Now now, Sleep sleep, Serve serve)
+	{
+		const std::uint64_t start = now();
+		const std::uint64_t end = start + wait_us;
+		std::uint64_t served_us = 0;
+
+		for (std::uint64_t t = start; t < end;)
+		{
+			if (!sleep(std::min<std::uint64_t>(end - t, 1000)))
+			{
+				break;
+			}
+
+			t = now();
+
+			if (t + 1000 < end)
+			{
+				serve();
+				served_us += now() - t;
+				t = now();
+			}
+		}
+
+		return wait_us - std::min(wait_us, served_us);
+	}
+
 	// PS5SX3 TB18: frame generation's hold over a flip at a frame limit of PS3 Native that waits for its vblank (RSXThread.cpp), in whole
 	// vblanks. At a vblank the flip goes when the hold's time (`target_us`) is at most 1 ms away (RPCS3's limiter's margin); otherwise it waits
 	// for the next vblank. So the flip goes at the first vblank at or after the hold's time, never between two vblanks: a sleep there took its

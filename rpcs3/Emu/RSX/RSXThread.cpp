@@ -3949,6 +3949,30 @@ namespace rsx
 		return true;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	void thread::ps5_limiter_sleep(u64 delay_us)
+	{
+		// As in a semaphore acquire's wait, but not once the game is being closed: the hook gives the graphics memory back then, and this flip
+		// still needs it. The flip counts as in progress meanwhile, so that no other one starts inside it (handle_emu_flip).
+		m_queued_flip.in_progress = true;
+
+		const u64 slept_us = ps5::latency::limiter_sleep(delay_us, []() { return get_system_time(); },
+			[](u64 usec) { return lv2_obj::wait_timeout(usec, nullptr, false); },
+			[this]()
+			{
+				if (!is_stopped())
+				{
+					on_semaphore_acquire_wait();
+				}
+			});
+
+		m_queued_flip.in_progress = false;
+
+		performance_counters.idle_time += slept_us;
+		ps5::latency::add_limiter_wait_us(slept_us); // TB13.2: frame generation's Auto (ps5/launcher/ps5_launcher_framegen.h)
+	}
+#endif
+
 	void thread::handle_emu_flip(u32 buffer)
 	{
 		if (m_queued_flip.in_progress)
@@ -4022,10 +4046,11 @@ namespace rsx
 					const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::limit);
 #endif
 					const auto delay_us = target_rsx_flip_time - time;
+#ifdef RPCS3_PLATFORM_PS5
+					ps5_limiter_sleep(delay_us);
+#else
 					lv2_obj::wait_timeout(delay_us, nullptr, false);
 					performance_counters.idle_time += delay_us;
-#ifdef RPCS3_PLATFORM_PS5
-					ps5::latency::add_limiter_wait_us(delay_us); // TB13.2: frame generation's Auto (ps5/launcher/ps5_launcher_framegen.h)
 #endif
 				}
 			}
@@ -4098,9 +4123,7 @@ namespace rsx
 
 					if (step.wait_us)
 					{
-						lv2_obj::wait_timeout(step.wait_us, nullptr, false);
-						performance_counters.idle_time += step.wait_us;
-						ps5::latency::add_limiter_wait_us(step.wait_us);
+						ps5_limiter_sleep(step.wait_us);
 					}
 
 					target_rsx_flip_time = step.next_target_us;

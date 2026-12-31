@@ -439,6 +439,9 @@ namespace rsx
 		shared_mutex m_mtx_task;
 
 		void handle_emu_flip(u32 buffer);
+#ifdef RPCS3_PLATFORM_PS5
+		void ps5_limiter_sleep(u64 delay_us); // the frame limiter's sleep before a flip (ps5::latency::limiter_sleep)
+#endif
 		void handle_invalidated_memory_range();
 
 	public:
