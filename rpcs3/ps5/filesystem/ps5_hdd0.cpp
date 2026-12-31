@@ -2367,6 +2367,80 @@ namespace ps5::hdd0
 		return t;
 	}
 
+	folder_sum sum_folder(const std::string& folder, const std::string& part, const std::function<bool()>& go_on)
+	{
+		folder_sum t;
+
+		if (!is_dir(folder))
+		{
+			return t;
+		}
+
+		const auto unreadable = [&t](const std::string& path)
+		{
+			if (t.unreadable++ == 0)
+			{
+				t.problem = path + ": " + std::strerror(errno);
+			}
+		};
+
+		std::vector<std::pair<std::string, bool>> todo{{folder, false}}; // a folder still to look into, and whether it is `part` or in it
+		std::vector<std::pair<std::string, unsigned char>> names;
+
+		while (!todo.empty())
+		{
+			const auto [here, in_part] = std::move(todo.back());
+			todo.pop_back();
+
+			if (!read_names(here, names))
+			{
+				unreadable(here);
+			}
+
+			for (const auto& [name, type] : names)
+			{
+				if (go_on && !go_on())
+				{
+					return t;
+				}
+
+				const std::string path = here + "/" + name;
+				uint64_t size = 0;
+				int64_t mtime = 0;
+
+				switch (classify(path, type, size, mtime))
+				{
+				case kind::folder:
+				{
+					const bool is_part = path == part;
+					t.part_there |= is_part;
+					todo.emplace_back(path, in_part || is_part);
+					break;
+				}
+				case kind::file:
+					t.bytes += size;
+					t.files++;
+
+					if (in_part)
+					{
+						t.part_bytes += size;
+						t.part_files++;
+					}
+
+					break;
+				case kind::link:
+				case kind::other:
+					break;
+				case kind::unreadable:
+					unreadable(path);
+					break;
+				}
+			}
+		}
+
+		return t;
+	}
+
 	bool confirm_switch(const config_files& cfg, const std::string& current_folder)
 	{
 		const pending p = read_pending(cfg);

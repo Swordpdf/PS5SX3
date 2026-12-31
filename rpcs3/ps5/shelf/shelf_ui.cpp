@@ -14135,7 +14135,8 @@ namespace shelf
 	{
 		if (pl.current && !m_gd.root_missing)
 		{
-			return m_gd.missing ? localize("Not connected") : localize("In use") + "  ·  " + size_text(m_gd.current_bytes);
+			// (AI-assisted, 2026-12-31: no figure while a size is not known yet, here and below: with very many files that takes minutes)
+			return m_gd.missing ? localize("Not connected") : localize("In use") + (m_gd.current_bytes ? "  ·  " + size_text(m_gd.current_bytes) : std::string());
 		}
 
 		if (!pl.there)
@@ -14146,7 +14147,7 @@ namespace shelf
 		// TB15: all of PS5SX3's data is here (the game data elsewhere)
 		if (pl.root_here && !m_gd.root_missing)
 		{
-			return localize("PS5SX3 data") + "  ·  " + size_text(m_gd.root_bytes);
+			return localize("PS5SX3 data") + (m_gd.root_bytes ? "  ·  " + size_text(m_gd.root_bytes) : std::string());
 		}
 
 		if (pl.kind == game_data_place::fs::fat32)
@@ -14565,7 +14566,8 @@ namespace shelf
 				const gd_choice c = choices[static_cast<size_t>(i)];
 				label = localize(c == gd_choice::move ? "Move my game data" : c == gd_choice::empty ? "Start empty" : c == gd_choice::move_all ? "Move everything" :
 					"Use the console's storage");
-				value = c == gd_choice::move && !m_gd.missing ? size_text(m_gd.current_bytes) : c == gd_choice::move_all ? size_text(m_gd.root_bytes) : std::string();
+				const uint64_t bytes = c == gd_choice::move && !m_gd.missing ? m_gd.current_bytes : c == gd_choice::move_all ? m_gd.root_bytes : 0;
+				value = bytes ? size_text(bytes) : std::string();
 				dim = (c == gd_choice::move && (m_gd.missing || !gd_move_fits())) || (c == gd_choice::move_all && (!gd_all_fits() || !m_gd.root_why_not.empty()));
 			}
 			else if (rows[static_cast<size_t>(i)] < 0)
