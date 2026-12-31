@@ -9,6 +9,10 @@
 
 namespace vk
 {
+#ifdef RPCS3_PLATFORM_PS5
+	bool is_uninterruptible(); // VKHelpers.h
+#endif
+
 	// PS5SX3 TB19.6: which failed allocation gets the memory-pressure relief and one more try. RPCS3 does that for
 	// VK_ERROR_OUT_OF_DEVICE_MEMORY only; RADV on the PS5 answers VK_ERROR_INITIALIZATION_FAILED when the kernel refuses the allocation's
 	// mapping into the GPU window, and every C-RSX-VRAM report TB18.7-TB19.4 died on that error at the first failure with direct memory
@@ -16,6 +20,14 @@ namespace vk
 	static bool recoverable_alloc_error(VkResult error_code)
 	{
 #ifdef RPCS3_PLATFORM_PS5
+		if (is_uninterruptible())
+		{
+			// PS5SX3 (AI-assisted): a texture is half uploaded or a pipeline half made: nothing can be given back now, and VKGSRender::on_vram_exhausted would
+			// end the game with "Verification failed (object: 0x0)" (5 of 1.0's reports), which names neither the memory nor what wanted it.
+			// It ends all the same, but with "Out of video memory" and the line below; a caller that can do without gets its null.
+			return false;
+		}
+
 		return error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY || error_code == VK_ERROR_INITIALIZATION_FAILED ||
 			error_code == VK_ERROR_OUT_OF_HOST_MEMORY;
 #else
@@ -29,16 +41,16 @@ namespace vk
 	// small, or held by blocks that are mostly empty.
 	static void log_failed_allocation(VmaAllocator allocator, const memory_allocation_request& request, VkResult error_code)
 	{
-		std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> heaps{};
-		vmaGetHeapBudgets(allocator, heaps.data());
+		static atomic_t<u32> s_lines{0};
 
-		u64 block_bytes = 0, used_bytes = 0;
-
-		for (const VmaBudget& heap : heaps)
+		if (!request.throw_on_fail && s_lines++ >= 20)
 		{
-			block_bytes += heap.statistics.blockBytes;
-			used_bytes += heap.statistics.allocationBytes;
+			return; // the caller goes on without it, and may ask again at every draw
 		}
+
+		VmaTotalStatistics statistics{};
+		vmaCalculateStatistics(allocator, &statistics);
+		const VmaDetailedStatistics& blocks = statistics.total;
 
 		const char* const kind =
 			request.pool == VMM_ALLOCATION_POOL_SYSTEM ? "a buffer" :
@@ -51,10 +63,12 @@ namespace vk
 			return vmm_get_application_pool_usage(pool) / 0x100000;
 		};
 
-		rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x after the memory-pressure relief (%s; RPCS3 holds %lluM: render targets %lluM, textures %lluM, buffers %lluM, "
-			"scratch %lluM; the allocator's blocks have %lluM, %lluM of it in use; the console's largest free block has %lluM, all of them about %lluM)",
-			request.size, static_cast<u32>(error_code), kind, vmm_ps5_total_usage() / 0x100000, held(VMM_ALLOCATION_POOL_SURFACE_CACHE), held(VMM_ALLOCATION_POOL_TEXTURE_CACHE),
-			held(VMM_ALLOCATION_POOL_SYSTEM), held(VMM_ALLOCATION_POOL_SCRATCH), block_bytes / 0x100000, used_bytes / 0x100000, ps5::mem::largest_free_direct_block() / 0x100000,
+		rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x %s (%s; RPCS3 holds %lluM: render targets %lluM, textures %lluM, buffers %lluM, scratch %lluM; "
+			"the allocator's %u blocks have %lluM, %lluM of it in use, the rest in %u pieces of %lluM at most; the console's largest free block has %lluM, all of them about %lluM)",
+			request.size, static_cast<u32>(error_code), is_uninterruptible() ? "in the middle of a texture's upload or a pipeline's making, where nothing can be given back" :
+			"after the memory-pressure relief", kind, vmm_ps5_total_usage() / 0x100000, held(VMM_ALLOCATION_POOL_SURFACE_CACHE), held(VMM_ALLOCATION_POOL_TEXTURE_CACHE),
+			held(VMM_ALLOCATION_POOL_SYSTEM), held(VMM_ALLOCATION_POOL_SCRATCH), blocks.statistics.blockCount, blocks.statistics.blockBytes / 0x100000,
+			blocks.statistics.allocationBytes / 0x100000, blocks.unusedRangeCount, blocks.unusedRangeSizeMax / 0x100000, ps5::mem::largest_free_direct_block() / 0x100000,
 			ps5::mem::free_direct_bytes() / 0x100000);
 	}
 #endif
