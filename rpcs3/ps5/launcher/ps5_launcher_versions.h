@@ -15,6 +15,7 @@
 
 #include "ps5_launcher.h"
 
+#include "ps5/platform/ps5_pkg.h"
 #include "ps5/shelf/shelf_library.h"
 #include "ps5/shelf/shelf_versions.h"
 
@@ -42,15 +43,27 @@ namespace ps5::launcher
 		bool tracked = false;           // the record held (or began): the game's own files it writes over were kept
 		std::vector<std::string> originals;
 		bool sfo_kept = false;          // the game's PARAM.SFO from before was copied (it says which version the game counts as)
+		bool no_room = false;           // the storage had no room for that copy: the update is not to be installed (no_room_for_update())
 	};
 
 	// Before an update's package (`path`, of `title_id`) installs: its file list recorded, and (while the record holds) the game's own files it
 	// writes over kept. `listed`: the versions Sony's list has for the title (how a game with no record is known to have no update yet), may be
-	// empty. Logged; never stops the install.
+	// empty. Logged; stops the install (no_room) only when the storage is full.
 	version_note versions_before_update(const std::string& title_id, const std::string& path, const std::vector<std::string>& listed);
 
 	// After it: the record goes on (installed), or the originals and the PARAM.SFO go back (not installed: the update is offered again).
 	void versions_after_update(const version_note& note, bool installed);
+
+	// An update PS5SX3 was closed in (or the power went) never got to versions_after_update(), and the game counts as that update: its PARAM.SFO goes
+	// back here, and the game's own files it had set aside. True when the game counts as its version from before again. (Not for an update that was
+	// cut short again and again: ps5_pkg_start.h.)
+	bool versions_after_cut(const std::string& title_id);
+
+	// versions_after_cut() for every game: once when PS5SX3 starts, before the shelf looks for games (never while a package goes in).
+	void versions_after_cuts();
+
+	// The result of an update that is not begun (version_note::no_room); its package is kept, as after an install that failed.
+	ps5::pkg::result no_room_for_update();
 
 	// The package pass: an update package found in a folder, for a title whose pin does not allow its version, is left alone (true; logged once
 	// through `told`).

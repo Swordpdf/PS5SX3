@@ -1207,4 +1207,21 @@ namespace ps5::pkg
 
 		return ids;
 	}
+
+	cut cut_short(const std::string& content_id, const std::string& version)
+	{
+		info p;
+		p.content_id = content_id;
+		p.version = version;
+		ps5::pkg::start::record r;
+
+		const fs::file f(record_path(p));
+
+		if (!f || !ps5::pkg::start::parse_record(f.to_string(), r))
+		{
+			return cut::none;
+		}
+
+		return ps5::pkg::start::try_again(r) ? cut::again : cut::too_often;
+	}
 }

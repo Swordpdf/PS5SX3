@@ -138,6 +138,16 @@ namespace ps5::pkg
 	// ps5_pkg_start.h): the shelf does not offer those games as finished (the next install of the package takes the folder over).
 	std::vector<std::string> unfinished_installs();
 
+	// Whether an install of this package was cut short (PS5SX3 closed, the power gone; its record is still there), and may be tried again.
+	enum class cut
+	{
+		none,
+		again,
+		too_often,
+	};
+
+	cut cut_short(const std::string& content_id, const std::string& version);
+
 	// PS5SX3 TB15.3 (the shelf's Game version, ps5/shelf/shelf_versions.h): the marker an install of this content ID and version writes
 	// (config/packages/<content ID>-<version>.installed), whether it is there or not.
 	std::string marker_file(const std::string& content_id, const std::string& version);

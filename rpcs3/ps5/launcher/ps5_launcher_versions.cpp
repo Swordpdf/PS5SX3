@@ -426,6 +426,77 @@ namespace ps5::launcher
 		}
 	}
 
+	bool versions_after_cut(const std::string& title_id)
+	{
+		if (!shelf::standard_title_id(title_id) || !fs::is_file(sfo_copy(title_id)))
+		{
+			return false;
+		}
+
+		const std::string version = read_chain(title_id).trying;
+
+		if (version.empty())
+		{
+			return false;
+		}
+
+		const shelf::version_files list = shelf::parse_version_files(text_of(list_path(title_id, version)));
+		const ps5::pkg::cut cut = ps5::pkg::cut_short(list.content_id, version);
+
+		if (cut == ps5::pkg::cut::too_often)
+		{
+			// (the copy goes, so this is said once)
+			ps5::log::warning(k_tag, "%s %s: PS5SX3 was closed in its installation again and again: it is not tried any more, and its files are not all there "
+				"(Triangle > Game version installs it again)", title_id.c_str(), version.c_str());
+			fs::remove_file(sfo_copy(title_id));
+			return false;
+		}
+
+		if (cut == ps5::pkg::cut::none)
+		{
+			return false;
+		}
+
+		// The game's own files that the update was to write over: without them (its USRDIR/EBOOT.BIN is mostly one) it is no game to the shelf.
+		const shelf::move_result back = shelf::put_back_originals(game_dir(title_id), list.originals, vroot(title_id) + "originals");
+
+		if (!back.ok)
+		{
+			ps5::log::warning(k_tag, "%s %s: PS5SX3 was closed in its installation, and %s could not be put back (%s)", title_id.c_str(), version.c_str(),
+				back.error_path.c_str(), errno_text(back.error_number).c_str());
+		}
+
+		bool changed = false;
+
+		if (!shelf::put_back_sfo(game_dir(title_id) + "/PARAM.SFO", sfo_copy(title_id), changed) || !changed)
+		{
+			return false;
+		}
+
+		ps5::log::info(k_tag, "%s %s: PS5SX3 was closed in its installation: the game counts as %s again, so the update is installed again", title_id.c_str(),
+			version.c_str(), shown(read_sfo(title_id).app_ver).c_str());
+		return true;
+	}
+
+	void versions_after_cuts()
+	{
+		for (const auto& entry : fs::dir(hdd0() + ".ps5sx3-versions/"))
+		{
+			if (entry.is_directory)
+			{
+				versions_after_cut(entry.name);
+			}
+		}
+	}
+
+	ps5::pkg::result no_room_for_update()
+	{
+		ps5::pkg::result r;
+		r.text = "the storage is full";
+		r.no_room = true;
+		return r;
+	}
+
 	version_note versions_before_update(const std::string& title_id, const std::string& path, const std::vector<std::string>& listed)
 	{
 		version_note note;
@@ -446,7 +517,22 @@ namespace ps5::launcher
 			return note;
 		}
 
+		versions_after_cut(title_id);
 		note.sfo_kept = shelf::keep_sfo(game_dir(title_id) + "/PARAM.SFO", sfo_copy(title_id));
+
+		if (const int error = errno; !note.sfo_kept)
+		{
+			// No room for a file of a few KB: the update would not go in, and the game would count as updated all the same. (Another reason than
+			// that does not stop the install; it may well go in.)
+			note.no_room = error == ENOSPC || error == EDQUOT;
+			ps5::log::warning(k_tag, "%s %s: the game's PARAM.SFO could not be copied (%s)%s", title_id.c_str(), info.version.c_str(), errno_text(error).c_str(),
+				note.no_room ? ": the update is not installed now, the game stays as it is" : "");
+
+			if (note.no_room)
+			{
+				return note;
+			}
+		}
 
 		shelf::version_files list;
 		list.version = info.version;
@@ -1270,7 +1356,7 @@ namespace ps5::launcher
 				report(progress);
 			};
 
-			const ps5::pkg::result r = ps5::pkg::install(path, opt);
+			const ps5::pkg::result r = note.no_room ? no_room_for_update() : ps5::pkg::install(path, opt);
 			versions_after_update(note, r.ok);
 			res.changed = true;
 

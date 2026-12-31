@@ -1009,7 +1009,9 @@ namespace shelf
 
 		if (!wrote || !closed || ::rename(tmp.c_str(), path.c_str()) != 0)
 		{
+			const int error = errno; // (why it failed, for the caller)
 			::unlink(tmp.c_str());
+			errno = error;
 			return false;
 		}
 

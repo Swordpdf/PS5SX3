@@ -12,7 +12,7 @@
 //     "Scan for games" (the person's choice) installs it anyway with the title's writes (decide());
 //   - an install keeps a record (config/packages/<content ID>-<version>.installing) while it runs, which says whether its folder in dev_hdd0
 //     was new: an install of the same package that finds the record and the folder takes the folder as its own (a stop may remove it), and a
-//     game whose folder has such a record is not offered as a finished game;
+//     game whose folder has such a record is not offered as a finished game; an update whose record is still there comes again (try_again());
 //   - a stopped install's folder is moved aside in one rename (dev_hdd0/.ps5sx3-partial/) and deleted from there a little at a time, by a
 //     thread that stops when asked (ps5::pkg::empty_partials).
 //
@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -80,6 +81,7 @@ namespace ps5::pkg::start
 		std::string content_id;
 		std::string target; // the package's folder under dev_hdd0/ ("game/BLUS30127/"), or empty
 		bool fresh = false; // that folder was not there when the install started (or was the folder of an earlier install of it that did not end)
+		int tries = 1;      // the installs of this package begun since the last one that ended, this one too
 	};
 
 	inline std::string format_record(const record& r)
@@ -90,6 +92,7 @@ namespace ps5::pkg::start
 		out += "content " + r.content_id + "\n";
 		out += "target " + r.target + "\n";
 		out += std::string("fresh ") + (r.fresh ? "1" : "0") + "\n";
+		out += "tries " + std::to_string(r.tries) + "\n";
 		return out;
 	}
 
@@ -135,6 +138,8 @@ namespace ps5::pkg::start
 				out.target = value;
 			else if (key == "fresh")
 				out.fresh = value == "1";
+			else if (key == "tries")
+				out.tries = std::atoi(std::string(value).c_str());
 		}
 
 		return !first;
@@ -152,11 +157,19 @@ namespace ps5::pkg::start
 	{
 		record r;
 		r.fresh = !target.empty() && (!target_there || own_partial(earlier, target, target_there));
+		r.tries = earlier ? earlier->tries + 1 : 1;
 		r.title_id = std::move(title_id);
 		r.version = std::move(version);
 		r.content_id = std::move(content_id);
 		r.target = std::move(target);
 		return r;
+	}
+
+	// An update that PS5SX3 was closed in is installed again at the next start (versions_after_cuts). Not for ever: if it is this update that ends
+	// PS5SX3, every start would end in it.
+	inline bool try_again(const record& r)
+	{
+		return r.tries <= 3;
 	}
 
 	// How an install ended, and whether its record stays: it stays only while the folder holds what an install that did not end left of a new

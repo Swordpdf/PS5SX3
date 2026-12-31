@@ -1600,7 +1600,7 @@ namespace ps5::launcher
 			// PS5SX3 TB15.3: an update's file list recorded first, for Game version (ps5_launcher_versions.h)
 			const game_files_change change(t.info.kind == "Update" || (t.info.title_id.size() == 9 && fs::is_file(rpcs3::utils::get_hdd0_game_dir() + t.info.title_id + "/PARAM.SFO")));
 			const version_note note = t.info.kind == "Update" ? versions_before_update(t.info.title_id, t.file.path, {}) : version_note{};
-			const ps5::pkg::result r = ps5::pkg::install(t.file.path, opt);
+			const ps5::pkg::result r = note.no_room ? no_room_for_update() : ps5::pkg::install(t.file.path, opt);
 			versions_after_update(note, r.ok && !r.skipped);
 
 			if (r.ok)

@@ -3133,6 +3133,13 @@ namespace ps5::launcher
 				std::set<std::string> changed;
 				keep_title_patches(); // (first: packages can take minutes)
 
+				// An update that the last run was closed in: the game is as it was before it, before the first look for games. Once: later in this
+				// run such a record can be that of an install that is still going on.
+				if (static bool s_cuts = false; !std::exchange(s_cuts, true))
+				{
+					versions_after_cuts();
+				}
+
 				if (packages)
 				{
 					// PS5SX3 TB18.1: the library, for the pass to see whether a disc game's disc carries data of its own (its updates and DLC then
