@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "shelf_image.h"
 #include "shelf_library.h"
 #include "shelf_state.h"
 
@@ -104,6 +105,18 @@ namespace shelf
 	// EBOOT.BIN still encrypted. PS5SX3 TB25: "Nothing to boot": an install disc's image (or the disc) whose packages
 	// went in, an install disc's folder, or a disc folder without its EBOOT.BIN. Empty when the files do not explain it.
 	start_failure explain_start_failure(const std::string& path, start_error error, const std::string& installed_firmware);
+
+	// A disc image that is not all there (shelf_image.h): whether `path` is one. An image as long as its disc costs one small read; the file table
+	// is read only for a shorter one. (AI-assisted)
+	image_shortage image_shortage_of(const std::string& path);
+
+	// What the start of such an image says when it fails, in the words of game_entry::problem. (AI-assisted)
+	std::string incomplete_image_problem(const image_shortage& shortage);
+
+	// What the start of an encrypted disc image without its key says, and whether an image needs none: its PS3_GAME/USRDIR/EBOOT.BIN reads as a
+	// program. (AI-assisted)
+	extern const char* const k_problem_image_without_key;
+	bool image_program_reads(const std::string& path);
 
 	// PS5SX3 TB18.10: the languages a game lists in its PARAM.SFO (`path` as RPCS3 is given it: a disc image, a game's folder, its
 	// USRDIR/EBOOT.BIN), for shelf::for_game_languages: bit n for a TITLE_%02d n that is not empty, in the game's PARAM.SFO or in its update's

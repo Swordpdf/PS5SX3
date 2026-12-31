@@ -983,6 +983,7 @@
   "problem_licence": "PSN-Spiel ohne seine Lizenz: Legen Sie %s auf ein USB-Laufwerk (oder in den Spieleordner) und wählen Sie Nach Spielen suchen",
   "start_firmware": "Das Spiel benötigt die PS3-Firmware %s oder neuer, installiert ist %s: Legen Sie PS3UPDAT.PUP (4.92 oder neuer) auf ein USB-Laufwerk (oder in den Spieleordner) und wählen Sie Nach Spielen suchen",
   "problem_licence_wrong": "PSN-Spiel, dessen Lizenz %s es nicht freischaltet (von einer anderen Kopie oder beschädigt): Legen Sie die .rap dieses Spiels auf ein USB-Laufwerk (oder in den Spieleordner) und wählen Sie Nach Spielen suchen",
+  "start_incomplete": "Das Disc-Image ist unvollständig (%s von %s GB): Warten Sie, bis es fertig kopiert ist, oder kopieren Sie es erneut",
   "update_current": "PS5SX3 ist auf dem neuesten Stand (%s).",
   "update_available": "%s ist verfügbar: jetzt installieren?",
   "update_badge": "Update verfügbar: %s",

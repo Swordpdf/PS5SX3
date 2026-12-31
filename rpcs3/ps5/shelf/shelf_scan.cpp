@@ -1834,6 +1834,61 @@ namespace shelf
 		}
 	}
 
+	const char* const k_problem_image_without_key = k_problem_no_key;
+
+	bool image_program_reads(const std::string& path)
+	{
+		return image_eboot_reads(path) == 1;
+	}
+
+	image_shortage image_shortage_of(const std::string& path)
+	{
+		image_shortage out;
+
+		if (!ends_with_nocase(path, ".iso"))
+		{
+			return out;
+		}
+
+		const fs::file image(path);
+		unsigned char pvd[136] = {};
+
+		if (!image || image.read_at(ISO_DESCRIPTORS_OFFSET, pvd, sizeof(pvd)) != sizeof(pvd))
+		{
+			return out;
+		}
+
+		const uint64_t need = volume_size(pvd);
+		out.have = image.size();
+
+		if (need <= out.have)
+		{
+			return out;
+		}
+
+		out.need = need;
+
+		if (const iso_archive archive(path); archive.is_valid())
+		{
+			uint64_t first_at = UINT64_MAX;
+			count_missing_files(archive.root(), {}, out, first_at);
+		}
+		else
+		{
+			out.files = 1;
+			out.first = "its file table";
+		}
+
+		return out;
+	}
+
+	std::string incomplete_image_problem(const image_shortage& shortage)
+	{
+		// (a copy that lacks its last megabytes is not "15.3 of 15.3 GB")
+		const char* const digits = shortage.need - shortage.have < 100'000'000 ? "%.3f" : "%.1f";
+		return format_text(formats(lang::en).start_incomplete, format_text(digits, shortage.have / 1e9).c_str(), format_text(digits, shortage.need / 1e9).c_str());
+	}
+
 	std::optional<uint32_t> title_languages(const std::string& path)
 	{
 		const psf::registry sfo = param_sfo_of(path);

@@ -50,6 +50,8 @@ FORMAT_FIELDS = [
     ("problem_licence", "text"), ("start_firmware", "text"),
     # PS5SX3 TB10: a PSN game whose .rap is there and does not unlock it (%s: the file).
     ("problem_licence_wrong", "text"),
+    # a disc image that is not all there (%s: the GB there are, then the disc's)
+    ("start_incomplete", "text"),
     # PS5SX3 TB10: Settings > System Update.
     ("update_current", "text"), ("update_available", "text"), ("update_badge", "text"), ("update_failed", "text"),
     ("update_start_failed", "text"), ("update_installing", "text"),

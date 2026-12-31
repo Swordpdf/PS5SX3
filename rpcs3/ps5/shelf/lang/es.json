@@ -983,6 +983,7 @@
   "problem_licence": "Juego de PSN sin su licencia: coloca %s en una unidad USB (o en la carpeta de juegos) y elige Buscar juegos",
   "start_firmware": "El juego necesita el firmware de PS3 %s o posterior, y está instalado el %s: coloca PS3UPDAT.PUP (4.92 o posterior) en una unidad USB (o en la carpeta de juegos) y elige Buscar juegos",
   "problem_licence_wrong": "Juego de PSN cuya licencia %s no lo desbloquea (de otra copia, o dañada): coloca el .rap de este juego en una unidad USB (o en la carpeta de juegos) y elige Buscar juegos",
+  "start_incomplete": "La imagen de disco está incompleta (%s de %s GB): espera a que termine la copia o vuelve a copiarla",
   "update_current": "PS5SX3 está actualizado (%s).",
   "update_available": "%s está disponible: ¿instalarla ahora?",
   "update_badge": "Actualización disponible: %s",

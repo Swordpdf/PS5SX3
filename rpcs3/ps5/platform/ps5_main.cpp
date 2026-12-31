@@ -1688,39 +1688,6 @@ namespace
 		return !iso_file_decryption::has_key_candidates(path);
 	}
 
-	// True for a disc image shorter than the ISO 9660 volume it holds (its primary volume descriptor, sector 16: the volume's size in
-	// blocks at byte 80, the block size at byte 128): an incomplete copy, whose files near its end cannot be read. TB5: one console's
-	// GTA IV image, whose EBOOT.BIN lay past the end of the file, failed eight boots in a row with an error that did not say so. A hint
-	// for a boot that failed, with both sizes in bytes.
-	bool iso_truncated(const std::string& path, u64& have, u64& need)
-	{
-		if (path.size() < 5)
-		{
-			return false;
-		}
-
-		const std::string ext = path.substr(path.size() - 4);
-
-		if (ext != ".iso" && ext != ".ISO")
-		{
-			return false;
-		}
-
-		const fs::file f(path);
-		u8 pvd[136]{};
-
-		if (!f || f.read_at(16 * 2048, pvd, sizeof(pvd)) != sizeof(pvd) || pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
-		{
-			return false;
-		}
-
-		const u64 blocks = u64{pvd[80]} | u64{pvd[81]} << 8 | u64{pvd[82]} << 16 | u64{pvd[83]} << 24;
-		const u64 block_size = u64{pvd[128]} | u64{pvd[129]} << 8;
-		have = f.size();
-		need = blocks * (block_size ? block_size : 2048);
-		return need > have;
-	}
-
 	// A line of boot.txt: a test program (short, must end by itself), with the prefix "game " a game, or with the prefix
 	// "pkg " a PS3 package to install (a game, its update, a licence) before the lines after it. "crash-test <what>"
 	// ends the title on purpose, to see what the crash report says (terminate, throw, abort or bus; see ps5_crash.cpp).
@@ -3252,6 +3219,19 @@ namespace
 		// PS5SX3 TB8: the patches an earlier program had applied are not this boot's (the session log names this boot's below).
 		ps5::patchdefaults::take_applied();
 
+		// A disc image that is not all there (TB5: one console's GTA IV image, whose EBOOT.BIN lay past the end of the file, failed eight boots in
+		// a row with an error that did not say so; 1.0: 60 starts on 39 consoles). When the EBOOT.BIN is there the game starts, and stops or
+		// crashes where it reads a file that is not (43 reports on 28 consoles). So it is looked at before the start: the log says it at once, and
+		// the screen once the game runs. (AI-assisted)
+		const shelf::image_shortage shortage = target.game && !ps5::discplay::is_image_path(path) ? shelf::image_shortage_of(path) : shelf::image_shortage{};
+
+		if (shortage.need)
+		{
+			ps5::log::warning("BOOT", "%s is %llu of the %llu bytes of its disc: %s", path.c_str(), static_cast<unsigned long long>(shortage.have),
+				static_cast<unsigned long long>(shortage.need), !shortage.files ? "only padding after its last file is missing" :
+				fmt::format("%u file(s) missing or cut, the first %s (an incomplete copy, or one that is still being written)", shortage.files, shortage.first).c_str());
+		}
+
 		if (const game_boot_result result = Emu.BootGame(path, savestate_title_id); result != game_boot_result::no_errors)
 		{
 			const std::string why = fmt::format("%s", result);
@@ -3259,14 +3239,15 @@ namespace
 			// PS5SX3 TB25: not after a boot that read the disc: "Firmware is too old" comes from the image's PARAM.SFO, and "Nothing to boot"
 			// after an install disc's packages went in, so a missing key is not what went wrong (TB24.1: 9 starts of decrypted images without a
 			// key file were told "encrypted, its key is missing" instead of the firmware they need, and the shelf's explanation was left out).
-			const bool no_key = result != game_boot_result::firmware_version && result != game_boot_result::nothing_to_boot && iso_without_key(path);
-			u64 iso_have = 0, iso_need = 0;
-			const bool truncated = iso_truncated(path, iso_have, iso_need);
+			// (Nor for an image whose EBOOT.BIN reads: it is not encrypted. 1.0: 11 failed starts on 7 consoles were told so all the same. AI-assisted)
+			const bool truncated = shortage.files != 0 && result != game_boot_result::firmware_version;
+			const bool no_key = !truncated && result != game_boot_result::firmware_version && result != game_boot_result::nothing_to_boot && iso_without_key(path) &&
+				!shelf::image_program_reads(path);
 
 			if (truncated)
 			{
 				ps5::log::error("BOOT", "%s is %llu bytes, but the disc it holds is %llu bytes: an incomplete copy (copy the disc image again)", path.c_str(),
-					static_cast<unsigned long long>(iso_have), static_cast<unsigned long long>(iso_need));
+					static_cast<unsigned long long>(shortage.have), static_cast<unsigned long long>(shortage.need));
 			}
 
 			if (no_key)
@@ -3281,8 +3262,10 @@ namespace
 				: result == game_boot_result::decryption_error ? shelf::start_error::decryption
 				: result == game_boot_result::invalid_file_or_folder ? shelf::start_error::invalid_file
 				: result == game_boot_result::nothing_to_boot ? shelf::start_error::nothing_to_boot : shelf::start_error::other; // (PS5SX3 TB25)
-			const shelf::start_failure failure = truncated || no_key ? shelf::start_failure{} :
-				shelf::explain_start_failure(path, kind, ps5::firmware::installed_version());
+			// (An incomplete image and a missing key are said by the launcher's message too: until 1.0 it had only RPCS3's words for them. AI-assisted)
+			const shelf::start_failure failure = truncated ? shelf::start_failure{shelf::incomplete_image_problem(shortage), {}}
+				: no_key ? shelf::start_failure{shelf::k_problem_image_without_key, {}}
+				: shelf::explain_start_failure(path, kind, ps5::firmware::installed_version());
 
 			if (!failure.log.empty())
 			{
@@ -3297,10 +3280,7 @@ namespace
 			{
 				// TB7: the key's case says what to do (TB6: one player started an encrypted Redump iso without its key four times in 25 minutes,
 				// the pop-up then said "did not boot: Nothing to boot. No .dkey next to the iso?").
-				ps5::platform::notify(truncated ? fmt::format("RPCS3: the disc image is incomplete (%.1f of %.1f GB): copy it again", iso_have / 1e9, iso_need / 1e9)
-					: no_key ? std::string("RPCS3: this disc image is encrypted and its key is missing: put its .dkey file next to it (any name works)")
-					: !failure.problem.empty() ? "RPCS3: " + ascii(failure.problem, 400)
-					: fmt::format("RPCS3: the game did not boot: %s", ascii(why)));
+				ps5::platform::notify(!failure.problem.empty() ? "RPCS3: " + ascii(failure.problem, 400) : fmt::format("RPCS3: the game did not boot: %s", ascii(why)));
 			}
 
 			const bool stopped = stop_emulator();
@@ -3311,6 +3291,12 @@ namespace
 		ps5::log::stage("booted: title ID '%s', PPU decoder %s, SPU decoder %s, renderer %s", Emu.GetTitleID().c_str(),
 			fmt::format("%s", g_cfg.core.ppu_decoder.get()).c_str(), fmt::format("%s", g_cfg.core.spu_decoder.get()).c_str(),
 			fmt::format("%s", g_cfg.video.renderer.get()).c_str());
+
+		if (shortage.files)
+		{
+			ps5::platform::notify(fmt::format("RPCS3: this disc image is not complete (%.1f of %.1f GB): the game can stop or crash where the rest is missing. Copy it again",
+				shortage.have / 1e9, shortage.need / 1e9));
+		}
 
 		// Which executable runs: a disc game boots its update from /dev_hdd0/game/<ID>/ when one is installed, and patches
 		// (patches/patch.yml, on in config/patch_config.yml) match the executable's hash and the app version.
