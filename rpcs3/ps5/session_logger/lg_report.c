@@ -199,6 +199,68 @@ static size_t ipv6_len(const char* p, const char* end, const char* start)
 	return colons >= 2 && len >= 3 && (double_colon || colons >= 5 || (colons >= 3 && letters)) ? len : 0;
 }
 
+static int hex_value(char c)
+{
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+// The secret as a crash dump prints memory: hex digits in words with a space between them, 16 bytes to a line that begins with its offset
+// ("[0x10] "). Returns the length of the text from p that spells the secret, or its first 4 bytes and more where the dump ends in the middle
+// of it; 0: it does not. (AI-assisted)
+static size_t hex_secret_len(const char* p, const char* end, const char* secret, size_t secret_len)
+{
+	const char* q = p;
+	const char* last = p;
+	size_t i = 0;
+
+	while (i < secret_len)
+	{
+		if (end - q >= 2 && hex_value(q[0]) >= 0 && hex_value(q[1]) >= 0)
+		{
+			if (hex_value(q[0]) * 16 + hex_value(q[1]) != (unsigned char)secret[i])
+			{
+				return 0;
+			}
+
+			last = q += 2;
+			i++;
+			continue;
+		}
+
+		if (!i || q == end)
+		{
+			break;
+		}
+
+		if (*q == ' ')
+		{
+			q++;
+			continue;
+		}
+
+		// The next line of the same dump
+		if (*q == '\n' && end - q > 3 && q[1] == '[' && q[2] == '0' && q[3] == 'x')
+		{
+			const char* s = q + 4;
+
+			while (s < end && s - q < 12 && is_hex(*s))
+			{
+				s++;
+			}
+
+			if (s < end && *s == ']')
+			{
+				q = s + 1;
+				continue;
+			}
+		}
+
+		break;
+	}
+
+	return i == secret_len || i >= 4 ? (size_t)(last - p) : 0;
+}
+
 void lg_redact(lg_buf* b, const char* const* secrets, int count)
 {
 	if (!b->len)
@@ -223,6 +285,10 @@ void lg_redact(lg_buf* b, const char* const* secrets, int count)
 			if (sl >= 4 && (size_t)(end - p) >= sl && *p == secrets[i][0] && memcmp(p, secrets[i], sl) == 0)
 			{
 				n = sl;
+				with = "<hidden>";
+			}
+			else if (sl >= 4 && is_hex(*p) && (n = hex_secret_len(p, end, secrets[i], sl)))
+			{
 				with = "<hidden>";
 			}
 		}
@@ -1460,7 +1526,7 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 	lg_buf_printf(out, "Logs: %s\n", names.p ? names.p : "");
 	lg_buf_free(&names);
-	lg_buf_str(out, "IP and MAC addresses in this report are replaced with x.x.x.x and x:x:x:x; config/rpcn.yml is never included and its values are hidden.\n");
+	lg_buf_str(out, "IP and MAC addresses in this report are replaced with x.x.x.x and x:x:x:x; config/rpcn.yml is never included and its values are hidden, in memory dumps too.\n");
 	lg_buf_add(out, body.p, body.len);
 	lg_buf_free(&body);
 	lg_buf_str(out, "\n===== end of the report =====\n");
