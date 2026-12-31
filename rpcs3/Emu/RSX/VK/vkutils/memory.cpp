@@ -3,6 +3,9 @@
 
 #include "Emu/RSX/Utils/algorithm.hpp"
 #include "Emu/system_config.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h"
+#endif
 
 namespace vk
 {
@@ -19,6 +22,42 @@ namespace vk
 		return error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY;
 #endif
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): an allocation failed for good: what it was for, what RPCS3 holds, how much of the allocator's blocks is in use, and what
+	// the console has free. 1.0's line had the size alone, so that its reports could not tell whether the memory was gone, in pieces that were too
+	// small, or held by blocks that are mostly empty.
+	static void log_failed_allocation(VmaAllocator allocator, const memory_allocation_request& request, VkResult error_code)
+	{
+		std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> heaps{};
+		vmaGetHeapBudgets(allocator, heaps.data());
+
+		u64 block_bytes = 0, used_bytes = 0;
+
+		for (const VmaBudget& heap : heaps)
+		{
+			block_bytes += heap.statistics.blockBytes;
+			used_bytes += heap.statistics.allocationBytes;
+		}
+
+		const char* const kind =
+			request.pool == VMM_ALLOCATION_POOL_SYSTEM ? "a buffer" :
+			request.pool == VMM_ALLOCATION_POOL_SURFACE_CACHE ? "a render target" :
+			request.pool == VMM_ALLOCATION_POOL_TEXTURE_CACHE ? "a texture" :
+			request.pool == VMM_ALLOCATION_POOL_SCRATCH ? "a scratch image or buffer" : "something else";
+
+		const auto held = [](vmm_allocation_pool pool)
+		{
+			return vmm_get_application_pool_usage(pool) / 0x100000;
+		};
+
+		rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x after the memory-pressure relief (%s; RPCS3 holds %lluM: render targets %lluM, textures %lluM, buffers %lluM, "
+			"scratch %lluM; the allocator's blocks have %lluM, %lluM of it in use; the console's largest free block has %lluM, all of them about %lluM)",
+			request.size, static_cast<u32>(error_code), kind, vmm_ps5_total_usage() / 0x100000, held(VMM_ALLOCATION_POOL_SURFACE_CACHE), held(VMM_ALLOCATION_POOL_TEXTURE_CACHE),
+			held(VMM_ALLOCATION_POOL_SYSTEM), held(VMM_ALLOCATION_POOL_SCRATCH), block_bytes / 0x100000, used_bytes / 0x100000, ps5::mem::largest_free_direct_block() / 0x100000,
+			ps5::mem::free_direct_bytes() / 0x100000);
+	}
+#endif
 
 	memory_type_info::memory_type_info(u32 index, u64 size)
 	{
@@ -297,7 +336,7 @@ namespace vk
 					return vma_alloc;
 				}
 			}
-			rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x after the memory-pressure relief", request.size, static_cast<u32>(error_code));
+			log_failed_allocation(m_allocator, request, error_code);
 #endif
 		}
 
