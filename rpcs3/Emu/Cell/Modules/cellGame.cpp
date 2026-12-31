@@ -448,8 +448,13 @@ error_code cellHddGameCheck(ppu_thread& ppu, u32 version, vm::cptr<char> dirName
 
 	std::string game_dir = dirName.get_ptr();
 
+#ifndef RPCS3_PLATFORM_PS5
 	// TODO: Find error code
 	ensure(game_dir.size() == 9);
+#else
+	// PS5SX3: any name that passed the check above: a downloaded title may have a longer one (Qore's episodes: NPUA80191_QOREISSUE...), and nothing
+	// below needs nine letters (1.0: this ended it at each of its starts). (AI-assisted)
+#endif
 
 	const std::string dir = "/dev_hdd0/game/" + game_dir;
 
@@ -853,8 +858,28 @@ error_code cellGameBootCheck(vm::ptr<u32> type, vm::ptr<u32> attributes, vm::ptr
 
 	if (_type == u32{CELL_GAME_GAMETYPE_HDD} && dirName)
 	{
-		ensure(dir.size() < CELL_GAME_DIRNAME_SIZE);
-		strcpy_trunc(*dirName, dir);
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: a folder's name of 32 letters or more (named after the package, or with the game's name in it) does not fit the game's buffer,
+		// and the check below ended the game at its start (1.0: Hatsune Miku: Project DIVA F, The Simpsons Arcade Game). The game gets its title
+		// ID instead, and its files are found under that name too. (AI-assisted)
+		if (const std::string& id = Emu.GetTitleID(); dir.size() >= CELL_GAME_DIRNAME_SIZE && !id.empty() && id.size() < CELL_GAME_DIRNAME_SIZE)
+		{
+			const std::string by_id = "/dev_hdd0/game/" + id;
+			cellGame.warning("cellGameBootCheck(): the name of the game's folder is too long for the game (%s): it gets %s", dir, id);
+
+			if (!fs::is_dir(vfs::get(by_id)))
+			{
+				vfs::mount(by_id, vfs::get("/dev_hdd0/game/" + dir));
+			}
+
+			strcpy_trunc(*dirName, id);
+		}
+		else
+#endif
+		{
+			ensure(dir.size() < CELL_GAME_DIRNAME_SIZE);
+			strcpy_trunc(*dirName, dir);
+		}
 	}
 
 	perm.dir = std::move(dir);
