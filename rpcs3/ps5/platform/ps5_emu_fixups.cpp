@@ -222,6 +222,31 @@ namespace
 		}
 	}
 
+	// SPU Block Size Giga is not a choice in Game Settings any more either. Giga alone turns the routines of an SPU program into functions called the
+	// usual way, which hand-written ones do not follow ("frameless call", "bad fallthrough" in RPCS3's log). Of the sessions of 1.0 with it 47 of 87
+	// ended in a crash or a freeze (on the same console and game 50 %, with Safe or Mega 16 %), also from the second one on, and none was faster.
+	// RPCS3's own settings per game never name it. One in a configuration file of the game's own runs as Safe, RPCS3's default, unless ps5.yml asks
+	// for Giga. (AI-assisted)
+	spu_block_size_type s_global_spu_block_size = spu_block_size_type::safe; // what the global stage left
+	std::string s_told_giga;                                                 // the title ID the PS5 log last said it for
+
+	void drop_spu_giga_blocks()
+	{
+		if (g_cfg.core.spu_block_size.get() != spu_block_size_type::giga || s_global_spu_block_size == spu_block_size_type::giga)
+		{
+			return;
+		}
+
+		g_cfg.core.spu_block_size.set(spu_block_size_type::safe);
+		sys_log.warning("PS5: SPU Block Size '%s' in the game's configuration (%s) is not used, games crash with it: '%s'", spu_block_size_type::giga, g_cfg.name, spu_block_size_type::safe);
+
+		if (const std::string& title_id = Emu.GetTitleID(); std::exchange(s_told_giga, title_id) != title_id)
+		{
+			ps5::log::warning("CFG", "SPU Block Size Giga in %s's own configuration file is not used: games crash with it. It runs with Safe "
+				"(\"Core: SPU Block Size\" in ps5.yml brings Giga back for every game)", title_id.c_str());
+		}
+	}
+
 	void apply_ps5_yml()
 	{
 		const std::string path = ps5::paths::ps5_config_file();
@@ -651,6 +676,7 @@ void ps5_fixup_settings(bool global_stage)
 		apply_ps5_defaults();
 		apply_ps5_yml();
 		s_global_shader_mode = g_cfg.video.shadermode.get();
+		s_global_spu_block_size = g_cfg.core.spu_block_size.get();
 		apply_frontend_renderer();
 		apply_game_language();
 		apply_multithreaded_rsx(); // PS5SX3 TB19
@@ -661,6 +687,7 @@ void ps5_fixup_settings(bool global_stage)
 		ps5::platform::apply_fifo_get_read_pointer(Emu.GetTitleID()); // PS5SX3 TB19.5: ps5.yml's FIFO GET Read Pointer Games (ps5_fifo_get.h)
 		apply_options_over_own_config(); // PS5SX3 TB9: the shelf's choices over a configuration file of the game's own
 		drop_shader_interpreter(); // (AI-assisted) a shader interpreter, kept by a save while Game Settings still offered it
+		drop_spu_giga_blocks(); // (AI-assisted) and SPU Block Size Giga
 		drop_framegen_second_limit(); // PS5SX3 TB18: frame generation's hold, kept by a save while it ran
 		tell_game_language();
 		ps5::gowa_debug::start(Emu.GetTitleID()); // PS5SX3 TB19.2: God of War: Ascension's trap debug log, with flags/gowadebug only (ps5_gowa_debug.h)

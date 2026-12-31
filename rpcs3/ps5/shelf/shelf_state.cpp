@@ -349,9 +349,10 @@ namespace shelf
 				{{"Game default", ""}, {"Fast", "Fast"}, {"Accurate", "Atomic"}, {"Accurate, ordered", "Ordered & Atomic"}, {"As on PS3", "PS3"}}},
 			// PS5SX3 TB15.3: RPCS3's "SPU Block Size" (spu_block_size_type: Safe, the default, Mega, Giga), how far the SPU recompilers
 			// (SPUCommonRecompiler.cpp, both ASMJIT and LLVM) follow a program's branches into one compiled block. The SPU cache file is named after
-			// it (spu-<size>-v1-tane.dat), so a change starts a new one.
-			{"spu_block", "SPU block size", "How much SPU code is compiled as one block. Mega and Giga make bigger blocks: faster in some games, but they can break others. Safe is RPCS3's default. A change compiles the game's SPU code again.", "Core", "SPU Block Size", true,
-				{{"Game default", ""}, {"Safe", "Safe"}, {"Mega", "Mega"}, {"Giga", "Giga"}}},
+			// it (spu-<size>-v1-tane.dat), so a change starts a new one. (Giga is no choice after 1.0: games crashed with it, see drop_spu_giga_blocks in
+			// ps5_emu_fixups.cpp; a stored one is Game default now. AI-assisted)
+			{"spu_block", "SPU block size", "How much SPU code is compiled as one block. Mega makes bigger blocks: faster in some games, but it can break others. Safe is RPCS3's default. A change compiles the game's SPU code again.", "Core", "SPU Block Size", true,
+				{{"Game default", ""}, {"Safe", "Safe"}, {"Mega", "Mega"}}},
 			// PS5SX3 TB16.5 (the owner: a switch per game, off by default, rather than on for every game): RPCS3's "Compatible Savestate Mode"
 			// (system_config.h, savestate section; the desktop's "SPU Savestates-Compatible Mode"). Without it the SPU recompiler marks an SPU
 			// unsavable for the whole of an SPU_RdEventStat read and of an MFC command (SPULLVMRecompiler.cpp), where SPURS kernels spend their idle
