@@ -5,5 +5,8 @@
 # serial (api.rpcs3.net/config: "SPU Decoder: Interpreter (static)"); make-wiki-configs.py leaves decoders out, so it never reached
 # game_configs_wiki. The static interpreter needs no LLVM (old_interpreter through the asmjit trampolines LLVM mode already uses).
 # Expect it to run slower than with the recompiler.
+# After 1.0 (AI-assisted): the interpreter is required ("# required"): it stays when the game's "Recommended settings" switch is off, and goes
+# over a configuration file of the person's own. Reports of 1.0: with the switch off 14 of 14 sessions (5 consoles) stopped with this error,
+# 1 to 276 s into play; with the interpreter none of 77 (25 consoles).
 Core:
-  SPU Decoder: "Interpreter (static)"
+  SPU Decoder: "Interpreter (static)"  # required
