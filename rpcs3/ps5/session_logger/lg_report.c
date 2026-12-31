@@ -35,9 +35,9 @@
 #define RPCS3_WHOLE (3u << 20)    // ... (or all of it when it is this small), and a summary of what is between
 #define SUMMARY_LINES 300
 #define FATAL_WINDOWS 3             // the places in the part between with a fatal line, whole: at most so many, ...
-#define FATAL_BEFORE (64ll << 10)   // ... from so much before the first fatal line of a place ...
+#define FATAL_BEFORE (96ll << 10)   // ... from so much before the first fatal line of a place ...
 #define FATAL_AFTER (16ll << 10)    // ... to so much after its last, ...
-#define FATAL_WINDOW (192ll << 10)  // ... each at most this long
+#define FATAL_WINDOW (256ll << 10)  // ... each at most this long
 #define CONFIG_BLOCKS 4             // the configurations in the part between: at most so many, the last ones, ...
 #define CONFIG_BLOCK (32ll << 10)   // ... each at most this long (1.0: 8 KB)
 #define MESSAGE_LINES 8             // the lines after a fatal line of boot.log that belong to its message
@@ -475,12 +475,14 @@ static void add_log_place(FILE* f, log_place place, const char* what, lg_buf* ou
 
 // The places in the part of RPCS3.log that is left out which say why a game failed (AI-assisted):
 //   - of a run that crashed, what RPCS3 writes around its fatal line: before it the thread's registers, call stack, last calls and code (11 to
-//     21 KB for a PPU thread, about 52 KB for the RSX, more for a group of SPU threads), after it the other threads' fatal lines. A player
+//     21 KB for a PPU thread, about 54 KB for the RSX, 52 KB for a group of SPU threads; 112 of 117 dumps of 1.0 begin at most 82 KB before
+//     the fatal line, and the main thread's last calls, at their start, add up to 7 KB), after it the other threads' fatal lines. A player
 //     who starts another game after the crash pushes all of it out of the log's end: 312 of the 1,831 crash reports of 1.0 with a fatal
 //     line had lost it. The first FATAL_WINDOWS of them;
 //   - the configuration each game started with ("Used configuration:"), which is written once at its start: a run's second game has it here
 //     when the log is long (in a sample of 70 bad reports of 1.0, 11 did not have the last game's, 3 not the failed game's). The last
 //     CONFIG_BLOCKS of them.
+// A dump can also begin in this part and have its fatal line in the log's end: so much is looked through for fatal lines as well.
 static void middle_places(const char* path, long long from, long long to, int crashed, lg_buf* out)
 {
 	log_place w[FATAL_WINDOWS], c[CONFIG_BLOCKS];
@@ -496,7 +498,7 @@ static void middle_places(const char* path, long long from, long long to, int cr
 	char line[4096];
 	int starts = from <= 0; // `line` is the start of a line (a longer one comes in pieces, the first one may start before `from`)
 
-	for (long long at = from; at < to && fgets(line, sizeof(line), f);)
+	for (long long at = from; at < to + (full ? 0 : FATAL_BEFORE) && fgets(line, sizeof(line), f);)
 	{
 		const size_t len = strlen(line);
 		const char level = starts ? record_level(line, len) : 0;
@@ -504,10 +506,10 @@ static void middle_places(const char* path, long long from, long long to, int cr
 		if (level && in_config)
 		{
 			in_config = 0;
-			c[(configs - 1) % CONFIG_BLOCKS].to = at;
+			c[(configs - 1) % CONFIG_BLOCKS].to = at < to ? at : to;
 		}
 
-		if (level && strstr(line, "SYS: Used configuration:"))
+		if (level && at < to && strstr(line, "SYS: Used configuration:"))
 		{
 			in_config = 1;
 			c[configs % CONFIG_BLOCKS].from = at;
@@ -529,8 +531,13 @@ static void middle_places(const char* path, long long from, long long to, int cr
 			else if (!count || at >= w[count - 1].to)
 			{
 				const long long least = count ? w[count - 1].to : from;
-				w[count].from = at - FATAL_BEFORE > least ? at - FATAL_BEFORE : least;
-				w[count++].to = at + FATAL_AFTER;
+				const long long first = at - FATAL_BEFORE > least ? at - FATAL_BEFORE : least;
+
+				if (first < to)
+				{
+					w[count].from = first;
+					w[count++].to = at + FATAL_AFTER;
+				}
 			}
 		}
 
