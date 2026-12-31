@@ -5769,12 +5769,17 @@ std::pair<std::optional<error_code>, shared_ptr<score_transaction_ctx>> get_scor
 		// Check for games reusing score transaction context
 		// Unsure about the actual behaviour, only one game does this afaik(Marvel vs Capcom Origins)
 		// For now we just clean the context and pretend it's a new one
-		std::lock_guard lock(trans_ctx->mutex);
+		std::unique_lock lock(trans_ctx->mutex);
 		if (trans_ctx->result)
 		{
 			if (trans_ctx->thread.joinable())
+			{
+				// The thread needs the lock to end (AI-assisted)
+				lock.unlock();
 				trans_ctx->thread.join();
-			
+				lock.lock();
+			}
+
 			trans_ctx->result = {};
 			trans_ctx->tdata = {};
 		}
