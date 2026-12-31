@@ -9545,6 +9545,19 @@ struct spu_llvm_worker
 
 	void operator()()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// After 1.0 (AI-assisted): low priority, as the workers that fill the cache at a game's boot (SPU Worker, above) and upstream's shader workers
+		// (9dd8e64) have it. The console runs threads by strict priority without time slices: a thread is not interrupted by another of the same
+		// priority. With "SPU Placement: Spread" each SPU thread has one CPU, and the compile workers may use every CPU ("Worker": 0x1fff), so an
+		// SPU thread that slept a moment can find a worker on its CPU and has to wait for it while the other SPUs go on with their job.
+		// God of War: Ascension 01.00, first starts, at the first 3D picture: its five SPUs start the picture's MLAA job within 3.3 ms of each
+		// other in all 44 starts that went on, and in 18 of the 41 that froze there; in the other 23 one of them came 3.3 to 38.7 ms late. With a
+		// full SPU cache (nothing to compile) none of 87 starts froze. (No log names the thread that had the CPU: SPUThread.cpp's ps5_look_late
+		// says from now on when an SPU comes late.) An SPU or PPU thread that wakes now takes its CPU at once, and the worker goes on when it
+		// sleeps, or on a free CPU: 10 or more of the 13 are busy in 0.2 % of 1.0's sessions.
+		thread_ctrl::scoped_priority low_prio(-1);
+#endif
+
 		// SPU LLVM Recompiler instance
 		std::unique_ptr<spu_recompiler_base> compiler;
 

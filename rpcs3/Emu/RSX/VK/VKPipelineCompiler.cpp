@@ -43,6 +43,11 @@ namespace vk
 
 	void pipe_compiler::operator()()
 	{
+		// Upstream RPCS3 9dd8e64 ("Force shader compilation threads to run in with background priority"). It matters more on the PS5: a thread there
+		// is not interrupted by another of the same priority, so an SPU or PPU thread that wakes up where a worker compiles has to wait for that CPU
+		// (see spu_llvm_worker, SPUCommonRecompiler.cpp).
+		thread_ctrl::scoped_priority low_prio(-1);
+
 		while (thread_ctrl::state() != thread_state::aborting)
 		{
 			usz dropped = 0;
