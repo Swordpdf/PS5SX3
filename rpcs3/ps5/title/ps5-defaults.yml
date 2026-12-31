@@ -111,7 +111,15 @@ PS5:
   # on the Patches page the list still keeps frame generation on). The
   # game's own row in Game Settings, Settings > Display's On or Off and your ps5.yml's Frame Generation still win. Your own key replaces the
   # list whole ("" for none).
-  Frame Generation Auto On: "BCES01741 BCES01742 BCUS98232 BCAS25016 BCJS37008 NPEA00445 NPUA80918 NPHA80258"
+  # A person's On stays on for the whole run for these games too (AI-assisted). For any other game On at a display below 100 Hz first measures
+  # the game and then checks it every few minutes, as Auto does. Two games are here for their On alone; Auto still leaves it off for them there,
+  # because the Auto Off list goes first:
+  # - Blur (BLES00759, BLUS30295, BLJM60244, NPEB90250, NPUB90428) runs at 30 by itself, so such checks would only turn frame generation off and
+  #   on, which the precaution above is about. In 1.0 its On had none (147 sessions below 100 Hz, 55 consoles).
+  # - Need for Speed ProStreet (BLUS30066, BLES00175, BLES00176, BLES00177, BLJM60059, NPEB90042, NPJB90068, NPUB90033) crashes at 60 and hardly
+  #   at 30: in the reports of 1.0 in 26 of 38 starts at its own speed (17 consoles), in 1 of 12 with On (3 consoles). A frame limit of 30 for
+  #   the game would do the same; then it need not be here.
+  Frame Generation Auto On: "BCES01741 BCES01742 BCUS98232 BCAS25016 BCJS37008 NPEA00445 NPUA80918 NPHA80258 BLES00759 BLUS30295 BLJM60244 NPEB90250 NPUB90428 BLUS30066 BLES00175 BLES00176 BLES00177 BLJM60059 NPEB90042 NPJB90068 NPUB90033"
   # Faster SPU float maths (Approximate) for the SPU programs measured safe on the test console: GTA IV's audio and jobs (52 programs, the
   # same in every version), and Call of Duty: Modern Warfare 2. The one-digit prefixes 8 to f (half of all of a game's programs) only for
   # the executable they were measured on, GTA IV EU (NPEB00882 01.09 and BLES00229 01.08 run one executable): the US NPUB30702 01.06 with

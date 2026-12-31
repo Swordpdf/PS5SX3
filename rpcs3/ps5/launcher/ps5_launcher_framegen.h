@@ -6,7 +6,8 @@
 // Settings > Display > "Frame generation": Auto (the default while ps5.yml does not set "Frame Generation"), On or Off. Auto is on, except on a
 // display below 100 Hz for the games ps5.yml's "Frame Generation Auto Off" lists (the title ships the list in ps5-defaults.yml: made by
 // rps5s3-agent/tuning/best_settings.py from the logs, it grows as they show more games; a person's own key replaces it whole). On and Off are
-// what they say. Nothing here reads a file or knows the console: tools/ps5/tests/test-framegen-auto-ps5.sh tests it as it ships.
+// what they say (On at a display below 100 Hz: the last paragraph here). Nothing here reads a file or knows the console:
+// tools/ps5/tests/test-framegen-auto-ps5.sh tests it as it ships.
 //
 // TB13.2: Auto also decides while the game runs, for every game, on a display below 100 Hz (a tester: PlayStation All-Stars Battle Royale ran at
 // half speed, "like x0.5 playback"; Splatterhouse the same with its recommended 60 FPS patch). The logs of 147 games show it: 59.8 real frames a
@@ -18,7 +19,6 @@
 //     ready for its next frame long before frame generation lets it) for 20 s in a row turns it off; a game that then runs at 30 by itself
 //     for 30 s in a row gets it back, and then keeps it for the rest of the run (TB14.1: it switched up to five times in a 30 fps game)
 //     (native_rate_watch below; rpcs3/Emu/RSX/VK/VKPresent.cpp).
-// On (the person's choice or ps5.yml's) is never changed: there the game can still be held at 30.
 //
 // TB18: a game Auto would hold at 30 can never show that it would run at 60 (it is held), and RPCS3's frame limiter's sleep is no measure of it:
 // in TB17.x, 357 sessions (163 games) were held at ~30 by Auto on a 60 Hz display; the watch turned frame generation off in 523 sessions, and 200 of
@@ -47,6 +47,22 @@
 // Auto's part at ~60 in 68 of 72 of them); its Auto Off row stays. Without the session log's thread clocks (Session Log or Session Log Threads
 // off) every second is judged, as in TB18.
 //
+// A person's On at a display below 100 Hz (AI-assisted). It held every game at 30 real frames there, whatever the game could do. In the reports of
+// 1.0 that is 13.9% of all play time (5,980 sessions, 1,496 consoles), a third of it in games that run at 50 or more by themselves: on the same
+// console, in the same version of the game, 59.8 without it and 29.9 with it (248 pairs), and 6.7 frames of 50 ms or more a minute instead of 2.3.
+// So On now lets the game show its own rate first, with the same judge and On's numbers (auto_judge::for_on): on after 20 s in a row under 50
+// fps, films and menus too (60 s once the game has held 50 for 20 s); a check after a minute with it, then after 4 and every 8, and sooner when
+// the limiter's sleep hints at a faster game, until three hints in a row were wrong; a game at 50 or more keeps its real frames. Unlike Auto it
+// takes games between 31.5 and 50 too, and nothing (the Auto Off list, a frame-rate patch, a minute at 60) keeps it off for the run. The games of
+// the Auto On list have it for the whole run, and so has any game with a frame limit of 30. This judge replayed on the rows of 309 sessions without
+// frame generation, of consoles that had the same game with On too: games at 55 or more lose 1 to 3% of their frames (49% with the old On), games
+// under 33 have frame generation in 91 to 94% of their seconds under 50 fps, from about 25 s after the first frame.
+// A check is about 6 s without it and no hitch (141 checks in 37 Auto sessions: the longest frame around one 46 ms, elsewhere 49). What the
+// switches do to stability is not known: Auto, which makes them, had 1.10 times the crashes and freezes an hour of the old On, which never did, in
+// the same games under 33 fps (0.81 to 1.49), and 1.27 times the freezes alone (0.90 to 1.93). And On's first switch comes earlier than Auto's:
+// about 25 s after the first frame, not 53.
+// At 100 Hz and more On is what it was: games at 57 or more lose nothing with it there (58 pairs: 59.8 without, 59.6 with it).
+//
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -64,6 +80,7 @@ namespace ps5::launcher
 	{
 		bool on = true;
 		bool auto_may_change = false; // TB13.2: Auto decides in the run (TB18: from off: auto_judge) at a display below 100 Hz
+		bool chosen = false; // a person's On; with auto_may_change the run decides with On's numbers (auto_judge::for_on), not Auto's
 		std::string reason; // for the log: "Auto: BLUS30902 is one of the games it stays off for at the display's 60 Hz, from the testers' logs (...)"
 	};
 
@@ -75,8 +92,8 @@ namespace ps5::launcher
 
 	// PS5SX3 TB17.4 (the owner: "can we have a per game option for framegen?"): the game's own row of Game Settings, "Frame generation"
 	// (opt.frame_gen in launcher.txt: "on" or "off"; absent, or another word, is Game default). The game's On or Off wins over Settings >
-	// Display, ps5.yml's Frame Generation and Auto with its Auto Off list, and the run never changes it (as Settings' On and Off); on Game
-	// default the decision is decide_frame_generation's with the rest of the arguments.
+	// Display, ps5.yml's Frame Generation and Auto with its Auto Off list (below 100 Hz an On waits for the game's own frame rate, as Settings'
+	// On does; the run never changes an Off); on Game default the decision is decide_frame_generation's with the rest of the arguments.
 	framegen_decision decide_game_frame_generation(std::string_view game_choice, std::string_view setting, bool from_yml, double refresh_hz,
 		std::string_view title_id, const std::set<std::string>& auto_off, bool have_list);
 
@@ -108,7 +125,8 @@ namespace ps5::launcher
 	// turns it off for them: neither the judge (auto_judge) nor a frame-rate patch (frame_rate_patch). God of War: Ascension, whose 1.12 runs
 	// RPCS3's Unlock FPS with a 60 cap: a frame-rate patch otherwise ends Auto's part with it off at a display below 100 Hz. Only Auto's own
 	// decision changes: the game's own row, Settings > Display's On or Off and ps5.yml's Frame Generation still win, and "Frame Generation Off
-	// Required" (and below 100 Hz the Below 100 Hz and Auto Off lists) still go first.
+	// Required" (and below 100 Hz the Below 100 Hz and Auto Off lists) still go first. A person's On stays on for the whole run for them too: that is
+	// why the title lists Blur and Need for Speed ProStreet here (Auto leaves it off for them below 100 Hz all the same: its Auto Off list).
 	framegen_decision decide_game_frame_generation(std::string_view game_choice, std::string_view setting, bool from_yml, double refresh_hz,
 		std::string_view title_id, const std::set<std::string>& auto_off, bool have_list, const std::set<std::string>& off_required,
 		const std::set<std::string>& off_below_100hz, const std::set<std::string>& auto_on);
@@ -323,6 +341,7 @@ namespace ps5::launcher
 	// lasts (a 5-minute film): the counts go on with the next play. A window at 50 or more counts as in TB18, play or not (see the top of this
 	// file). A step's `left_out` says how many seconds were left out inside the count behind it. The `on` phase (its schedule, the hint, missed
 	// refreshes) and a frame limit of 30 do not look at it: a check only switches frame generation off for a few seconds to measure.
+	// A person's On at a display below 100 Hz is judged with other numbers: for_on() below.
 	struct auto_judge
 	{
 		enum class phase
@@ -380,12 +399,41 @@ namespace ps5::launcher
 		double missed_after_s = 10.0;
 		double steady_fps = 29.0;
 		unsigned check_windows = 2;
+		double check_growth = 2.0; // the wait for the next check, after one that found the game slow: this many times the last
+		bool ends_at_60 = true;    // ~60 by itself ends it for the run (Auto); false: the first time is said (action::none, why::runs_at_60), it goes on
+		double on_again_after_s = 30.0; // then: how long it must be slow in a row once it has held ~60
+		unsigned hint_tries = ~0u; // this many hints in a row that found the game slow: the hint is not listened to any more
 
 		phase ph = phase::measuring;
+
+		// A person's On at a display below 100 Hz (the last paragraph at the top of this file). There is no rate in between (under 50 is slow, 50 or
+		// more is not), every second counts (the caller passes second_kind::unknown) and a game under 20 fps gets it too. No check on missed
+		// refreshes (a game under 30 has them all the time). The hint until it was wrong three times in a row: in 1.0 it freed 35 of the 44 Auto
+		// sessions of games at 50 or more in which frame generation had come on, 34 of them by its third try; in 124 of games at 30 it asked for
+		// 395 checks and was wrong every time.
+		static auto_judge for_on()
+		{
+			auto_judge j;
+			j.floor_fps = 5.0;
+			j.slow_fps = j.fast_fps;
+			j.on_after_s = 20.0;
+			j.on_again_after_s = 60.0;
+			j.check_growth = 4.0;
+			j.hint_tries = 3;
+			j.missed_after_s = 1e9;
+			j.ends_at_60 = false;
+			return j;
+		}
 
 		phase state() const
 		{
 			return ph;
+		}
+
+		// Measuring: how long the game must be slow in a row for frame generation to come on.
+		double on_after() const
+		{
+			return said_60 ? on_again_after_s : on_after_s;
 		}
 
 		step add(double dt_ms, double waited_ms, bool capped, second_kind kind = second_kind::unknown)
@@ -412,7 +460,7 @@ namespace ps5::launcher
 				return out;
 			}
 
-			if (ph == phase::on && !capped && hint.add(dt_ms, waited_ms, true) == native_rate_watch::verdict::would_run_faster)
+			if (ph == phase::on && !capped && wrong_hints < hint_tries && hint.add(dt_ms, waited_ms, true) == native_rate_watch::verdict::would_run_faster)
 			{
 				hinted = true;
 			}
@@ -467,10 +515,11 @@ namespace ps5::launcher
 					fast_frames += frames;
 					slow_s = slow_frames = 0.0;
 
-					if (fast_s + 1e-9 >= sixty_after_s)
+					if (fast_s + 1e-9 >= sixty_after_s && (ends_at_60 || !said_60))
 					{
-						ph = phase::off_for_run;
-						return {action::end_off, why::runs_at_60, fast_frames / fast_s, 0.0, fast_s, 0.0, left_out_s};
+						said_60 = true;
+						ph = ends_at_60 ? phase::off_for_run : ph;
+						return {ends_at_60 ? action::end_off : action::none, why::runs_at_60, fast_frames / fast_s, 0.0, fast_s, 0.0, left_out_s};
 					}
 				}
 				else if (rate <= slow_fps)
@@ -484,7 +533,7 @@ namespace ps5::launcher
 					slow_frames += frames;
 					fast_s = fast_frames = 0.0;
 
-					if (slow_s + 1e-9 >= on_after_s)
+					if (slow_s + 1e-9 >= on_after())
 					{
 						const step s{action::turn_on, why::runs_at_30, slow_frames / slow_s, 0.0, slow_s, check_gap, left_out_s};
 						enter_on();
@@ -575,13 +624,14 @@ namespace ps5::launcher
 				if (r > slow_fps)
 				{
 					ph = phase::measuring;
+					wrong_hints = 0;
 					slow_s = slow_frames = 0.0;
 					fast_s = r >= fast_fps ? chk_s : 0.0;
 					fast_frames = r >= fast_fps ? chk_frames : 0.0;
 					const double left = left_out_s;
 					left_out_s = fast_s > 0.0 ? left_out_s : 0.0;
 
-					if (fast_s > 0.0 && fast_s + 1e-9 >= sixty_after_s)
+					if (ends_at_60 && fast_s > 0.0 && fast_s + 1e-9 >= sixty_after_s)
 					{
 						ph = phase::off_for_run;
 						return {action::end_off, why::runs_at_60, r, 0.0, fast_s, 0.0, left};
@@ -596,8 +646,9 @@ namespace ps5::launcher
 					return {action::end_off, why::check_missed_off, r, rate_with, chk_s, 0.0, left_out_s};
 				}
 
-				check_gap = std::min(check_gap * 2.0, max_check_s);
+				check_gap = std::min(check_gap * check_growth, max_check_s);
 				early_gap = std::min(early_gap * 2.0, max_check_s);
+				wrong_hints += checking_for == why::check_hint;
 				const double left = left_out_s;
 				enter_on();
 				return {action::turn_on, why::check_30, r, 0.0, chk_s, check_gap, left};
@@ -611,6 +662,8 @@ namespace ps5::launcher
 
 	private:
 		bool started = false;
+		bool said_60 = false;
+		unsigned wrong_hints = 0; // the checks in a row that a hint asked for and that found the game slow
 		double win_s = 0.0;
 		unsigned win_frames = 0;
 		bool win_other = false;  // PS5SX3 TB19: a frame of the window fell in a second that is not gameplay

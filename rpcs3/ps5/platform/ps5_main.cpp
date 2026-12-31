@@ -3330,8 +3330,10 @@ namespace
 #ifdef HAVE_VULKAN
 			const ps5::video::display_mode shown = ps5::video::last_display_mode();
 			const bool framegen_wanted = ps5::framegen::wanted();
-			// TB18: "auto" while Auto decides in the run (it starts off at a display below 100 Hz: ps5/launcher/ps5_launcher_framegen.h)
+			// TB18: "auto" while Auto decides in the run (it starts off at a display below 100 Hz: ps5/launcher/ps5_launcher_framegen.h); "chosen"
+			// while the run decides for a person's On there
 			const bool framegen_auto = !framegen_wanted && ps5::framegen::auto_may_change();
+			const bool framegen_chosen = ps5::framegen::chosen_on() && ps5::framegen::auto_may_change();
 			const std::uint32_t framegen_limit = ps5::framegen::limit();
 			const std::uint32_t framegen_multiplier = ps5::framegen::multiplier();
 			const char* const framegen_method = ps5::framegen::method_name(ps5::framegen::wanted_method());
@@ -3339,13 +3341,13 @@ namespace
 			// The host harness: no Vulkan for games, so no display and no frame generation (zeros).
 			const struct { unsigned width = 0, height = 0; double hz = 0.0; } shown;
 			const bool framegen_wanted = false;
-			const bool framegen_auto = false;
+			const bool framegen_auto = false, framegen_chosen = false;
 			const std::uint32_t framegen_limit = 0, framegen_multiplier = 0;
 			const char* const framegen_method = "none";
 #endif
 			ps5::sessionlog::event("settings: display %ux%u at %.2f Hz; frame generation %s (limit %u, x%u, %s); frame limit %s, V-Sync %s, shader mode %s, output scaling %s, "
 				"RSX FIFO %s; GPU profile %s; frozen values %zu; HUD %s; vblank rate %d; dedicated PPU core %s; multithreaded RSX %s; %s",
-				shown.width, shown.height, shown.hz, framegen_wanted ? "wanted" : framegen_auto ? "auto" : "off", framegen_limit, framegen_multiplier, framegen_method,
+				shown.width, shown.height, shown.hz, framegen_chosen ? "chosen" : framegen_wanted ? "wanted" : framegen_auto ? "auto" : "off", framegen_limit, framegen_multiplier, framegen_method,
 				fmt::format("%s", g_cfg.video.frame_limit.get()).c_str(), fmt::format("%s", g_cfg.video.vsync.get()).c_str(),
 				fmt::format("%s", g_cfg.video.shadermode.get()).c_str(), fmt::format("%s", g_cfg.video.output_scaling.get()).c_str(),
 				fmt::format("%s", g_cfg.core.rsx_fifo_accuracy.get()).c_str(), ps5::gpuprof::wanted() ? "on" : "off", ps5::memtools::count_applying(), ps5_hud_state_text(),
@@ -5126,7 +5128,7 @@ int main(int argc, char** argv)
 			return ps5::launcher::game_run{result.booted, result.left, seconds, result.text, result.stuck, result.problem};
 		};
 #ifdef HAVE_VULKAN
-		hooks.set_frame_generation = [](bool on, bool by_auto) { ps5::framegen::set_wanted_by_auto(on, by_auto); };
+		hooks.set_frame_generation = [](bool on, bool by_auto, bool chosen) { ps5::framegen::set_wanted_by_auto(on, by_auto, chosen); };
 #endif
 		// PS5SX3 TB23: Button Mapping for the USB guitars, drums and pads (ps5_usb_pad_handler.h)
 		hooks.set_usb_button_map = [](std::vector<std::pair<std::string, std::string>> map) { ps5_usb_pad_handler::set_button_map(std::move(map)); };

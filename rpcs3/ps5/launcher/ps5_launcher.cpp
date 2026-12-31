@@ -3338,10 +3338,10 @@ namespace ps5::launcher
 
 			if (h.set_frame_generation)
 			{
-				h.set_frame_generation(d.on, d.auto_may_change);
+				h.set_frame_generation(d.on, d.auto_may_change, d.chosen);
 			}
 
-			// TB18: Auto at a display below 100 Hz starts it off and decides in the run (ps5_launcher_framegen.h, auto_judge)
+			// TB18: Auto at a display below 100 Hz starts it off and decides in the run (ps5_launcher_framegen.h, auto_judge); a person's On too
 			ps5::log::info("LAUNCHER", "frame generation for this game: %s (%s)%s", d.on ? "on" : d.auto_may_change ? "off at the start" : "off", d.reason.c_str(),
 				h.set_frame_generation ? "" : " (no renderer with it here)");
 

@@ -395,8 +395,9 @@ namespace ps5::launcher
 
 		// Frame generation (ps5/video/ps5_framegen.h): switching it before a game (Settings' "Frame generation" row; TB8: its default is ps5.yml's
 		// "Frame Generation" when ps5.yml sets it, settings::frame_generation, else Auto). Empty where the renderer has none (the host harness).
-		// TB13.2: `by_auto`: Auto turned it on at a display below 100 Hz, and the run may turn it off (ps5_launcher_framegen.h).
-		std::function<void(bool on, bool by_auto)> set_frame_generation;
+		// TB13.2: `by_auto`: Auto turned it on at a display below 100 Hz, and the run may turn it off (ps5_launcher_framegen.h). `chosen`: a
+		// person's On, which the run decides for with its own numbers there.
+		std::function<void(bool on, bool by_auto, bool chosen)> set_frame_generation;
 		// PS5SX3 TB23: Button Mapping for the USB pads of the game about to start (ps5/input/ps5_usb_pad_handler.h set_button_map): PS3 button ->
 		// the USB pad's button that presses it, the changed ones only; empty for none. Empty where the title reads no USB pads (the host harness).
 		std::function<void(std::vector<std::pair<std::string, std::string>>)> set_usb_button_map;

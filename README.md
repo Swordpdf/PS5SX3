@@ -153,7 +153,7 @@ Every `rpcs3/` path is inside `/data/homebrew/PPSA99303/`, unless you moved the 
 
 ### Frame generation and upscaling
 
-- **Frame generation** adds an extra frame between two real ones. Set it in **Settings > Display Settings**, or for one game in its Game Settings. **Auto** leaves it off for games that already run at full speed. Moving edges can smear and controls react a little later, so turn it off for fighting and rhythm games.
+- **Frame generation** adds an extra frame between two real ones. Set it in **Settings > Display Settings**, or for one game in its Game Settings. On a 60 Hz display it leaves a game 30 real frames a second, so it stays off in games that reach 50 by themselves, with **On** too. (To have it there all the same, choose **On** and set the game's **Frame rate limit** to 30 fps.) **Auto** adds it there only to games at about 30. Moving edges can smear and controls react a little later, so turn it off for fighting and rhythm games.
 - **Upscaling** (Bilinear, FSR 1, NIS or SGSR) is in each game's Game Settings. It matters when the game is drawn smaller than your screen. At 300%, a 720p game is already 4K.
 
 ### Playing online

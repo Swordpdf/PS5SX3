@@ -56,6 +56,7 @@ namespace
 		bool busy = false;     // TB19.6: the flip is using the interpolator (ps5_framegen_drop_for_memory waits for the next relief)
 		bool saved = false;    // the frame limits it changed, to put back
 		bool display_held = false; // the display is as it needs it: V-Sync Full (saved_vsync: to put back) and its kind of swapchain; also through a check
+		                           // and while a person's On waits for the game to run under 50
 		frame_limit_type saved_limit = frame_limit_type::_auto;
 		vsync_mode saved_vsync = vsync_mode::off;
 		f64 saved_second_limit = 0.0; // m74: RPCS3's "Second Frame Limit", which the latency hold uses
@@ -90,6 +91,7 @@ namespace
 		ps5::launcher::auto_judge judge;
 		std::chrono::steady_clock::time_point watch_last{};
 		bool judge_said = false; // PS5SX3 TB19: the log said which seconds the judge takes
+		bool judge_picked = false; // Auto's judge, or a person's On's (auto_judge::for_on)
 	};
 
 	frame_limit_type ps5_framegen_limit_type(u32 fps)
@@ -904,6 +906,13 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			fgs.watch_last = now;
 			const double hz_auto = ps5::video::last_display_mode().hz;
 
+			// The launcher decided for a display below 100 Hz, but the game got a faster one: on from here, as it would have decided for that one.
+			if (hz_auto >= 100.0 && !fgs.failed && ps5::framegen::auto_switch(true))
+			{
+				ps5::log::info("FRAMEGEN", "%s: frame generation on: the display runs at %.2f Hz, not below 100 Hz as expected when the game started",
+					ps5::framegen::chosen_on() ? "On" : "Auto", hz_auto);
+			}
+
 			// (a display rate not known yet counts as 60 Hz, as the launcher's decision counted it: Auto started the game off and must decide)
 			if (ps5::framegen::auto_may_change() && hz_auto < 100.0 && !fgs.failed)
 			{
@@ -926,10 +935,19 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 					(own_second >= 0.1 && own_second <= 30.5);
 
 				using judge_t = ps5::launcher::auto_judge;
+				// a person's On: the same judge with On's numbers (ps5_launcher_framegen.h, for_on), and every second counts
+				const bool chosen = ps5::framegen::chosen_on();
+				const char* const who = chosen ? "On" : "Auto";
+
+				if (!std::exchange(fgs.judge_picked, true) && chosen)
+				{
+					fgs.judge = judge_t::for_on();
+				}
+
 				// PS5SX3 TB19: only seconds of play turn it on (the session log's word on the last second: ps5_sessionlog.h, g_last_second);
 				// films, menus, loads, compiles and the first 20 s after the first frame under 50 fps pause the counts
 				const u8 last = ps5::sessionlog::g_last_second.load(std::memory_order_relaxed);
-				const ps5::launcher::second_kind kind = last <= 2 ? static_cast<ps5::launcher::second_kind>(last) : ps5::launcher::second_kind::unknown;
+				const ps5::launcher::second_kind kind = last <= 2 && !chosen ? static_cast<ps5::launcher::second_kind>(last) : ps5::launcher::second_kind::unknown;
 				const bool gated = kind != ps5::launcher::second_kind::unknown;
 
 				if (!fgs.judge_said && gated)
@@ -955,12 +973,18 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 					if (st.reason == judge_t::why::capped_at_30)
 					{
-						ps5::log::info("FRAMEGEN", "Auto: frame generation on: a frame limit of 30 holds the game at 30 fps with or without it on the %.2f Hz display", hz_auto);
+						ps5::log::info("FRAMEGEN", "%s: frame generation on: a frame limit of 30 holds the game at 30 fps with or without it on the %.2f Hz display", who, hz_auto);
 					}
 					else if (st.reason == judge_t::why::check_30)
 					{
-						ps5::log::info("FRAMEGEN", "Auto: the check: the game ran at %.1f fps by itself%s: frame generation on again; the next check after %.0f s of play with it",
-							st.rate, left_out.c_str(), st.next_s);
+						ps5::log::info("FRAMEGEN", "%s: the check: the game ran at %.1f fps by itself%s: frame generation on again; the next check after %.0f s of play with it",
+							who, st.rate, left_out.c_str(), st.next_s);
+					}
+					else if (chosen)
+					{
+						ps5::log::info("FRAMEGEN", "On: frame generation on: the game ran at %.1f fps by itself for %.0f s in a row (under 50) on the %.2f Hz display; a check "
+							"after %.0f s of play with it turns it off for a few seconds to see whether the game runs at 50 or more by itself", st.rate, st.seconds,
+							hz_auto, st.next_s);
 					}
 					else
 					{
@@ -976,7 +1000,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 						break;
 					}
 
-					ps5::log::info("FRAMEGEN", "Auto: a check: frame generation off for a few seconds to see the game's own frame rate (%s)",
+					ps5::log::info("FRAMEGEN", "%s: a check: frame generation off for a few seconds to see the game's own frame rate (%s)", who,
 						st.reason == judge_t::why::check_missed ? fmt::format("with it the game ran at %.1f fps for %.0f s: frames of three refreshes, not two",
 							st.rate, st.seconds).c_str() :
 						st.reason == judge_t::why::check_hint ? "RPCS3's frame limiter slept through much of each frame for 10 s: the game may be ready faster" :
@@ -1002,7 +1026,12 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 					break;
 				case judge_t::action::none:
-					if (st.reason == judge_t::why::check_faster)
+					if (chosen && (st.reason == judge_t::why::check_faster || st.reason == judge_t::why::runs_at_60))
+					{
+						ps5::log::info("FRAMEGEN", "On: %sthe game ran at %.1f fps by itself and keeps its real frames: on the %.2f Hz display frame generation would hold it "
+							"at 30 (on after %.0f s in a row under 50)", st.reason == judge_t::why::check_faster ? "the check: " : "", st.rate, hz_auto, fgs.judge.on_after());
+					}
+					else if (st.reason == judge_t::why::check_faster)
 					{
 						ps5::log::info("FRAMEGEN", "Auto: the check: the game ran at %.1f fps by itself%s: frame generation stays off (on again after 30 %s at 31.5 or less "
 							"by itself)", st.rate, left_out.c_str(), secs);
@@ -1028,8 +1057,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		const bool want = ps5::framegen::wanted() && !fgs.failed;
 		// Auto's checks turn it off for a few seconds and mostly on again. The display stays as it is through them: a console's surface offers FIFO
 		// alone and gave both kinds of swapchain the same three images (the logs of 10 consoles), so each check made that swapchain twice, the
-		// device idle for it. (AI-assisted)
-		const bool hold_display = want || (!fgs.failed && ps5::framegen::auto_may_change() && fgs.judge.state() == ps5::launcher::auto_judge::phase::checking);
+		// device idle for it. A person's On keeps the display from the start, also while it waits for the game to run under 50. (AI-assisted)
+		const bool hold_display = want || (!fgs.failed && ps5::framegen::auto_may_change() &&
+			(ps5::framegen::chosen_on() || fgs.judge.state() == ps5::launcher::auto_judge::phase::checking));
 
 		if (hold_display != fgs.display_held)
 		{
@@ -1090,7 +1120,10 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 				fmt::format("%s", g_cfg.video.vsync.get()).c_str());
 		}
 
-		if (fgs.active && image_to_flip && !image_to_flip2 && queue_ok && !swapchain_unavailable && m_vsync_mode == vsync_mode::full)
+		// (An On that still waits gets its interpolator built here at the game's first frames, as when it was on from the start: its shaders take
+		// about 0.4 s when they are not compiled yet, a hitch in the middle of the game.)
+		if ((fgs.active || (fgs.display_held && !fgs.fg)) && image_to_flip && !image_to_flip2 && queue_ok && !swapchain_unavailable &&
+			m_vsync_mode == vsync_mode::full)
 		{
 			const u32 w = m_swapchain_dims.width;
 			const u32 h = m_swapchain_dims.height;
@@ -1144,7 +1177,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 				}
 			}
 
-			if (fgs.fg && fgs.fg->ready())
+			if (fgs.active && fgs.fg && fgs.fg->ready())
 			{
 				// TB19.6: while this block uses the interpolator, ps5_framegen_drop_for_memory leaves it alone
 				struct busy_mark
