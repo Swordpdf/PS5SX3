@@ -85,6 +85,8 @@ class Policy:
         for r in raw.get("reported") or []:
             self.reported.append((r["id"], r["hash"], r["name"], set(r["serials"]) if r.get("serials") else None, r.get("why", "")))
         self.fps_rules = fps_pairing.Rules(raw["fps"])
+        # {(hash, name): Notes} for frame-rate patches that need a setting and have no Notes of their own (AI-assisted)
+        self.fps_notes = {(n["hash"], n["name"]): n["notes"] for n in raw["fps"].get("missing_notes") or []}
         known = {f for f, _ in self.note_rules}
         for flag in known:
             if flag in self.needs or flag in ("unstable", "quality", "conflict") or flag.startswith("dep:"):
@@ -261,7 +263,8 @@ def build_units(patches, policy):
     for i, e in enumerate(patches):
         kind = policy.kind_of(e["name"])
         flags = policy.note_flags(e["notes"])
-        fps = fps_pairing.parse(policy.fps_rules, e["notes"], e["config_values"]) if kind == "fps" else None
+        fps_notes = e["notes"] or policy.fps_notes.get((e["hash"], e["name"]), "")
+        fps = fps_pairing.parse(policy.fps_rules, fps_notes, e["config_values"]) if kind == "fps" else None
         for title, serial, versions in e["games"]:
             for version in versions:
                 units.append({"i": i, "hash": e["hash"], "name": e["name"], "title": title, "serial": serial, "ver": version, "kind": kind,

@@ -355,6 +355,25 @@ fps:
   # A requirement that names an option the pairing does not set (only in a sentence no rule read, with a word that makes it a requirement).
   unsupported: '(?=.*\b(?:requires?|required|must|needs? to|has to|have to|enable[ds]?|disable[ds]?)\b)(?=.*\b(?:anti.?aliasing|msaa|resolution scale|(?:write|read) colou?r buffers?|stretch to display|shader (?:mode|interpreter)|(?:ppu|spu) decoder|accurate (?:rsx|spu)|second frame limit|console language|extracted game files)\b)'
   config_values_hold: 'the patch has a configurable value tied to the display''s frame rate (the pairing cannot choose it)'
+  # Frame-rate patches that say nothing in RPCS3's list although they do nothing without a setting: the words RPCS3's authors have for the same patch of
+  # another version or game, read by the rules above. Only while the patch has no Notes of its own (theirs win). (AI-assisted)
+  missing_notes:
+    - hash: PPU-d8376f500c89feb12500754ba0ec1483c4aeb5da
+      name: '60 FPS'
+      notes: 'Set VBlank to 120'
+      why: 'Army of TWO: The Devil''s Cartel 01.01. The Notes are those of the same patch for the game''s demo (PPU-17a273d6). In 1.0''s reports all 51 sessions with the patch (42 reports, 27 consoles) ran with Vblank Rate 60 at a median of 31 fps or less, with room left: the graphics thread was busy for a third of the time.'
+    - hash: PPU-534e146dfb4206ec2ae9272e00ff73c7739451f8
+      name: '60 FPS'
+      notes: 'Set Vblank Frequency to 120 Hz, otherwise the game stays at 30 FPS with slow controls.'
+      why: 'Need for Speed Rivals 01.00. The Notes are those of RPCS3''s patch for 01.03 (PPU-f0ddbfed, in its list of 2026-12-31), which writes the same values. All 4 sessions with the patch (4 consoles) stayed at 30 fps.'
+    - hash: PPU-82ad502dc7b001917942c412905c4c02f69a8423
+      name: 'Unlock FPS'
+      notes: 'Maximum framerate with the patch is half the Vblank frequency.'
+      why: 'Batman: Arkham City from the PlayStation Store. The Notes are those of Arkham Asylum''s patch, the same one instruction. All 13 sessions with the patch (11 reports, 7 consoles) stayed at 29.9 fps.'
+    - hash: PPU-51b2e261b4195fd5d4b645c2cdd46b0588825202
+      name: 'Unlock FPS'
+      notes: 'Maximum framerate with the patch is half the Vblank frequency.'
+      why: 'Batman: Arkham City''s demo. One console ran this patch with both rates: 29.9 fps with Vblank Rate 60, up to 60 with 120.'
   # A sentence that names a frame-rate setting and an instruction, that no rule read and that is not one of the reviewed ones, is "unparsed": the patch is
   # held back and listed (make-patch-defaults.py --strict fails). The reviewed ones are advice for going beyond the patch's frame rate, or the game's own
   # options, or facts: they set nothing.
