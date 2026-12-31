@@ -32,6 +32,7 @@
 
 #include "util/asm.hpp"
 
+#include <shared_mutex>
 #include <span>
 #include <thread>
 #include <unordered_set>
@@ -3147,7 +3148,17 @@ namespace rsx
 		u32 waiting = 0;
 		std::vector<std::string> waits;
 
-		idm::select<named_thread<ppu_thread>>([&](u32, named_thread<ppu_thread>& ppu)
+		// PS5SX3 (AI-assisted): the id table's lock is tried, not waited for as idm::select() does: a freeze can be a deadlock on that very
+		// lock, and this thread then hung here before it had written a line (LittleBigPlanet, 22 reports of 1.0).
+		std::shared_lock ids(id_manager::g_mutex, std::try_to_lock);
+
+		for (u32 tries = 0; !ids && tries < 50; tries++)
+		{
+			std::this_thread::sleep_for(1ms);
+			ids.try_lock();
+		}
+
+		const auto look = [&](u32, named_thread<ppu_thread>& ppu)
 		{
 			if (ppu.state & (cpu_flag::wait + cpu_flag::exit))
 			{
@@ -3203,7 +3214,17 @@ namespace rsx
 			{
 				fmt::append(ppus, ", code %08x %08x %08x %08x", vm::read32(cia), vm::read32(cia + 4), vm::read32(cia + 8), vm::read32(cia + 12));
 			}
-		});
+		};
+
+		if (ids)
+		{
+			idm::select<named_thread<ppu_thread>>(look, idm::unlocked);
+			ids.unlock();
+		}
+		else
+		{
+			ppus = ": not listed, another thread keeps the id table locked";
+		}
 
 		rsx_log.warning("PS5: the FIFO has been empty for %u s while the game runs: GET=0x%x, PUT=0x%x, REF=0x%x, the FIFO at 0x%x; "
 			"the last label 0x%x = 0x%x by the command at 0x%x (GET just before it 0x%x); PPU threads outside a system call%s (%u waiting)",
