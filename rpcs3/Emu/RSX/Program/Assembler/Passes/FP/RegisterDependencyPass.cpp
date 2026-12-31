@@ -15,6 +15,10 @@ namespace rsx::assembler::FP
 	{
 		std::unordered_map<BasicBlock*, register_file_t> exec_register_map;
 		std::unordered_map<BasicBlock*, register_file_t> sync_register_map;
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): the lanes for which the blocks above a block have been searched, for 32-bit [0] and 16-bit reads [1]
+		std::unordered_map<BasicBlock*, register_file_t> searched_register_map[2];
+#endif
 	};
 
 	enum Register32BarrierFlags
@@ -403,6 +407,13 @@ namespace rsx::assembler::FP
 			auto& sync_register_file = ctx.sync_register_map[target];
 			const auto& exec_register_file = ctx.exec_register_map[target];
 			const auto clobber_type = f16 ? content_float32 : content_float16;
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (AI-assisted): the block before a branch is reached twice from the block after it: through the branch and past it. With n
+			// branches in a row the first block was searched 2^n times: a single shader of Oblivion took 10 to 32 s, with a picture that stood
+			// still (22 stops in 14 of 1.0's reports, 8 consoles). A second search for the same lane changes nothing: every block that needs a
+			// barrier for it got one the first time.
+			auto& searched = ctx.searched_register_map[f16 ? 1 : 0][target];
+#endif
 
 			lanes_to_search.clear();
 			clobbered_lanes.clear();
@@ -419,6 +430,12 @@ namespace rsx::assembler::FP
 
 				if (exec_register_file[lane] == content_unknown)
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					if (std::exchange(searched[lane], content_dual) != content_unknown)
+					{
+						continue;
+					}
+#endif
 					lanes_to_search.insert(lane);
 				}
 			}
