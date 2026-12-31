@@ -1310,7 +1310,10 @@ namespace ps5::launcher
 					continue;
 				}
 
-				if (best.empty() || ps5::updates::version_number(version) > ps5::updates::version_number(best_version))
+				// (AI-assisted) Of two with one number Sony's own ("4.93"), not a modified one ("4.93.2 HFW").
+				const double number = ps5::updates::version_number(version), best_number = ps5::updates::version_number(best_version);
+
+				if (best.empty() || number > best_number || (number == best_number && version.size() < best_version.size()))
 				{
 					best = f.path;
 					best_version = version;

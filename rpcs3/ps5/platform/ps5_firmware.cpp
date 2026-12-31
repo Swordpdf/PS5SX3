@@ -141,6 +141,17 @@ namespace
 
 		return {};
 	}
+
+	// (AI-assisted) Whether a PUP's name for its version fits the version its files say once they are installed. A modified firmware adds to
+	// Sony's ("4.93.2 HFW", where its files say "4.93"): it went in whole, counted as failed all the same, and was installed again at every start
+	// while no game started (41 consoles with 1.0). RPCS3's own installer does not compare them.
+	bool names_version(std::string_view pup, std::string_view files)
+	{
+		return !files.empty() && pup.starts_with(files) && (pup.size() == files.size() || !(pup[files.size()] >= '0' && pup[files.size()] <= '9'));
+	}
+
+	// Such a firmware's name, kept in dev_flash: so its PUP is known again, and Sony's own PUP of the same version still replaces it.
+	constexpr std::string_view k_modified = ".ps5-firmware-modified";
 }
 
 namespace ps5::firmware
@@ -153,6 +164,12 @@ namespace ps5::firmware
 	std::string installed_version()
 	{
 		return utils::get_firmware_version();
+	}
+
+	std::string modified_name()
+	{
+		const fs::file file(g_cfg_vfs.get_dev_flash() + std::string(k_modified));
+		return file && !installed_version().empty() ? file.to_string() : std::string();
 	}
 
 	std::string pup_version(const std::string& path, std::string* error)
@@ -375,7 +392,7 @@ namespace ps5::firmware
 			ps5::log::warning("FW", "PS3 firmware %s is not complete: dev_flash/%s is not there", installed.c_str(), std::string(missing).c_str());
 		}
 
-		if (version == installed && !incomplete)
+		if (const std::string modified = modified_name(); version == (modified.empty() ? installed : modified) && !incomplete)
 		{
 			ps5::log::info("FW", "PS3 firmware %s is installed (%s holds the same version)", installed.c_str(), path.c_str());
 			return true;
@@ -509,10 +526,21 @@ namespace ps5::firmware
 		const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		const std::string now_installed = utils::get_firmware_version();
 
-		if (now_installed != version)
+		if (!names_version(version, now_installed))
 		{
 			ps5::log::error("FW", "after the installation the firmware reads as '%s', not %s", now_installed.c_str(), version.c_str());
 			return fail("the installed firmware does not read as the PUP's version");
+		}
+
+		if (version != now_installed)
+		{
+			ps5::log::warning("FW", "%s is a modified PS3 firmware (its files say %s): it is used as it is. If games do not run with it, put Sony's own PS3UPDAT.PUP at %s",
+				version.c_str(), now_installed.c_str(), pup_path().c_str());
+			fs::write_file(dev_flash + std::string(k_modified), fs::rewrite, version);
+		}
+		else
+		{
+			fs::remove_file(dev_flash + std::string(k_modified));
 		}
 
 		fs::remove_file(marker);

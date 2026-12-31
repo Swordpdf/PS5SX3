@@ -5088,6 +5088,12 @@ int main(int argc, char** argv)
 
 	const std::string firmware = utils::get_firmware_version();
 	ps5::log::stage("%s", firmware.empty() ? "PS3 firmware not installed" : ("PS3 firmware " + firmware).c_str());
+
+	if (const std::string modified = ps5::firmware::modified_name(); !modified.empty())
+	{
+		ps5::log::info("FW", "the PS3 firmware is a modified one: %s", modified.c_str());
+	}
+
 	sys_log.always()("%s", firmware.empty() ? "Missing Firmware" : ("Firmware version: " + firmware));
 	ps5::mem::log_report("after Emu.Init()", true);
 

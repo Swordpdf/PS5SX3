@@ -21,6 +21,9 @@ namespace ps5::firmware
 	// The installed firmware's version, or empty.
 	std::string installed_version();
 
+	// The name its PUP gave the installed firmware when it is a modified one ("4.93.2 HFW"; installed_version() is "4.93" then), or empty. (AI-assisted)
+	std::string modified_name();
+
 	struct install_options
 	{
 		bool notify = true;                                        // the console's notifications
