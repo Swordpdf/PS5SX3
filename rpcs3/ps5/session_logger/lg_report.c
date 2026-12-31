@@ -38,6 +38,8 @@
 #define FATAL_BEFORE (64ll << 10)   // ... from so much before the first fatal line of a place ...
 #define FATAL_AFTER (16ll << 10)    // ... to so much after its last, ...
 #define FATAL_WINDOW (192ll << 10)  // ... each at most this long
+#define CONFIG_BLOCKS 4             // the configurations in the part between: at most so many, the last ones, ...
+#define CONFIG_BLOCK (32ll << 10)   // ... each at most this long (1.0: 8 KB)
 #define MESSAGE_LINES 8             // the lines after a fatal line of boot.log that belong to its message
 #define HANG_CAP (512u << 10)
 
@@ -434,14 +436,55 @@ void lg_log_summary(const char* path, long long from, long long to, lg_buf* out)
 	free(table);
 }
 
-// What RPCS3 writes about a crash stands around its fatal line: before it the thread's registers, call stack, last calls and code (11 to
-// 21 KB for a PPU thread, about 52 KB for the RSX, more for a group of SPU threads), after it the other threads' fatal lines. A player who
-// starts another game after the crash pushes all of it out of the log's end: 312 of the 1,831 crash reports of 1.0 with a fatal line had
-// lost it. So the places with a fatal line in the part that is left out go in whole, the first FATAL_WINDOWS of them (AI-assisted).
-static void fatal_windows(const char* path, long long from, long long to, lg_buf* out)
+// The start of one of RPCS3's log records, "·F 0:01:02.345678 ...": its level, or 0 for a line that belongs to the record before.
+static char record_level(const char* line, size_t len)
 {
-	struct { long long from, to; } w[FATAL_WINDOWS];
-	int count = 0;
+	return len > 3 && (unsigned char)line[0] == 0xC2 && (unsigned char)line[1] == 0xB7 ? line[2] : 0;
+}
+
+typedef struct
+{
+	long long from, to;
+} log_place;
+
+static void add_log_place(FILE* f, log_place place, const char* what, lg_buf* out)
+{
+	char line[4096];
+	fseek(f, (long)(place.from > 0 ? place.from - 1 : 0), SEEK_SET);
+	int starts = place.from <= 0 || fgetc(f) == '\n'; // a place that starts inside a line starts with the next one
+	lg_buf_printf(out, "[... of the bytes left out, the %lld %s: ...]\n", place.to - place.from, what);
+
+	for (long long at = place.from; at < place.to && fgets(line, sizeof(line), f);)
+	{
+		const size_t len = strlen(line);
+
+		if (starts)
+		{
+			lg_buf_add(out, line, len);
+		}
+
+		starts |= len && line[len - 1] == '\n';
+		at += (long long)len;
+	}
+
+	if (out->len && out->p[out->len - 1] != '\n')
+	{
+		lg_buf_str(out, "\n");
+	}
+}
+
+// The places in the part of RPCS3.log that is left out which say why a game failed (AI-assisted):
+//   - of a run that crashed, what RPCS3 writes around its fatal line: before it the thread's registers, call stack, last calls and code (11 to
+//     21 KB for a PPU thread, about 52 KB for the RSX, more for a group of SPU threads), after it the other threads' fatal lines. A player
+//     who starts another game after the crash pushes all of it out of the log's end: 312 of the 1,831 crash reports of 1.0 with a fatal
+//     line had lost it. The first FATAL_WINDOWS of them;
+//   - the configuration each game started with ("Used configuration:"), which is written once at its start: a run's second game has it here
+//     when the log is long (in a sample of 70 bad reports of 1.0, 11 did not have the last game's, 3 not the failed game's). The last
+//     CONFIG_BLOCKS of them.
+static void middle_places(const char* path, long long from, long long to, int crashed, lg_buf* out)
+{
+	log_place w[FATAL_WINDOWS], c[CONFIG_BLOCKS];
+	int count = 0, full = !crashed, configs = 0, in_config = 0;
 	FILE* f = fopen(path, "rb");
 
 	if (!f)
@@ -456,9 +499,22 @@ static void fatal_windows(const char* path, long long from, long long to, lg_buf
 	for (long long at = from; at < to && fgets(line, sizeof(line), f);)
 	{
 		const size_t len = strlen(line);
-		const int fatal = starts && len > 3 && (unsigned char)line[0] == 0xC2 && (unsigned char)line[1] == 0xB7 && line[2] == 'F'; // "·F 0:01:02 ..."
+		const char level = starts ? record_level(line, len) : 0;
 
-		if (fatal)
+		if (level && in_config)
+		{
+			in_config = 0;
+			c[(configs - 1) % CONFIG_BLOCKS].to = at;
+		}
+
+		if (level && strstr(line, "SYS: Used configuration:"))
+		{
+			in_config = 1;
+			c[configs % CONFIG_BLOCKS].from = at;
+			c[configs++ % CONFIG_BLOCKS].to = to;
+		}
+
+		if (level == 'F' && !full)
 		{
 			const int same_place = count && at - FATAL_BEFORE <= w[count - 1].to;
 
@@ -466,13 +522,12 @@ static void fatal_windows(const char* path, long long from, long long to, lg_buf
 			{
 				w[count - 1].to = at + FATAL_AFTER;
 			}
+			else if (count == FATAL_WINDOWS && at >= w[count - 1].to)
+			{
+				full = 1;
+			}
 			else if (!count || at >= w[count - 1].to)
 			{
-				if (count == FATAL_WINDOWS)
-				{
-					break;
-				}
-
 				const long long least = count ? w[count - 1].to : from;
 				w[count].from = at - FATAL_BEFORE > least ? at - FATAL_BEFORE : least;
 				w[count++].to = at + FATAL_AFTER;
@@ -483,30 +538,28 @@ static void fatal_windows(const char* path, long long from, long long to, lg_buf
 		at += (long long)len;
 	}
 
-	for (int i = 0; i < count; i++)
+	// In the order of the log; a configuration inside one of the places around a fatal line is there already
+	for (int i = 0, k = configs > CONFIG_BLOCKS ? configs - CONFIG_BLOCKS : 0; i < count || k < configs;)
 	{
-		const long long end = w[i].to < to ? w[i].to : to;
-		lg_buf_printf(out, "[... of the bytes left out, the %lld around a fatal line: ...]\n", end - w[i].from);
-		fseek(f, (long)w[i].from, SEEK_SET);
-		starts = w[i].from <= 0;
+		log_place config = k < configs ? c[k % CONFIG_BLOCKS] : (log_place){to, to};
 
-		for (long long at = w[i].from; at < end && fgets(line, sizeof(line), f);)
+		if (i < count && w[i].from <= config.from)
 		{
-			const size_t len = strlen(line);
+			log_place fatal = w[i++];
+			fatal.to = fatal.to < to ? fatal.to : to;
+			add_log_place(f, fatal, "around a fatal line", out);
 
-			if (starts)
+			while (k < configs && c[k % CONFIG_BLOCKS].to <= fatal.to)
 			{
-				lg_buf_add(out, line, len);
+				k++;
 			}
 
-			starts |= len && line[len - 1] == '\n';
-			at += (long long)len;
+			continue;
 		}
 
-		if (out->len && out->p[out->len - 1] != '\n')
-		{
-			lg_buf_str(out, "\n");
-		}
+		config.to = config.to - config.from > CONFIG_BLOCK ? config.from + CONFIG_BLOCK : config.to;
+		add_log_place(f, config, "with the configuration a game started with", out);
+		k++;
 	}
 
 	fclose(f);
@@ -1334,11 +1387,7 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 			lg_buf_printf(&text, "\n[... %lld bytes left out; what they hold, summarised: ...]\n", rpcs3_size - (long long)(RPCS3_HEAD + RPCS3_TAIL));
 			lg_log_summary(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, &text);
 
-			if (!strcmp(end, "crash"))
-			{
-				fatal_windows(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, &text);
-			}
-
+			middle_places(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, !strcmp(end, "crash"), &text);
 			lg_buf_str(&text, "[... the end of the log: ...]\n");
 
 			if (cut)
