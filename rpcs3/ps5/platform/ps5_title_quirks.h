@@ -28,6 +28,13 @@
 //     they are done first, as on a PS3. So a free the grace holds also waits while SPU functions are being compiled (spu_thread::
 //     g_spu_work_count), at most k_memory_free_compile_wait_ms, then k_memory_free_compile_margin_ms more, and in all at most
 //     k_memory_free_compile_budget_ms a run.
+//   - thread_join_compile_wait (after 1.0): neither reached the cause. In 1.0 at least 56 starts of Alice's AI had to compile the jobs'
+//     programs: 46 crashed (27 consoles), and in ten the game went on without that job ("CanGo Task failed init"). 11 reports whose SPU cache
+//     had them all show neither. The game joins the AsyncManager thread, takes
+//     its end as the end of the three jobs, and frees each job's descriptor and then its block: the first descriptor is gone before the
+//     first sys_memory_free, where TB22 waits, and the job reads the allocator's list pointers instead (SPU HALT at 0x07f44, or a DMA from
+//     address 0 further on). So the wait comes before all of them: the thread that joined the AsyncManager thread goes on once no SPU
+//     program has been compiled for k_thread_join_compile_quiet_ms, at the latest after k_thread_join_compile_wait_ms (sys_ppu_thread.cpp).
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
@@ -120,6 +127,26 @@ namespace ps5::quirks
 	constexpr bool memory_free_compile_wait(std::string_view title_id, unsigned long long size, unsigned spu_compiles, unsigned waited_ms)
 	{
 		return spu_compiles != 0 && waited_ms < k_memory_free_compile_budget_ms && memory_free_grace_holds(title_id, size);
+	}
+
+	// (AI-assisted) The thread whose end Alice takes as the end of its AI's SPU jobs, how long no SPU program may have been compiled before
+	// the join returns, and the longest wait. In the 46 crashed starts of 1.0 the jobs asked for 18-61 programs one after the other: the first 0.1 ms
+	// before to 0.7 ms after the thread's end, never more than 6.1 ms with none being compiled, the last done after 85-525 ms (two consoles
+	// whose compiles all stood still for half a second: 629 and 951 ms). With the programs in the cache it costs the quiet time, once a level.
+	inline constexpr std::string_view k_thread_join_compile_wait_thread = "Kynapse AsyncManager Thread";
+	inline constexpr unsigned k_thread_join_compile_quiet_ms = 50;
+	inline constexpr unsigned k_thread_join_compile_wait_ms = 3000;
+
+	// Whether the thread that joined `thread_name` waits for the SPU compiles: the games of memory_free_grace.
+	constexpr bool thread_join_compile_wait(std::string_view title_id, std::string_view thread_name)
+	{
+		return thread_name == k_thread_join_compile_wait_thread && memory_free_grace(title_id);
+	}
+
+	// Whether that wait is over, `waited_ms` after it began and `quiet_ms` after an SPU program was last being compiled.
+	constexpr bool thread_join_compile_wait_over(unsigned waited_ms, unsigned quiet_ms)
+	{
+		return quiet_ms >= k_thread_join_compile_quiet_ms || waited_ms >= k_thread_join_compile_wait_ms;
 	}
 
 	// PS5SX3 TB22 (every game): RSX's FIFO recovery (rsx::thread::recover_fifo) gives up with "Dead FIFO commands queue state" when the

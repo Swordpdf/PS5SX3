@@ -19,6 +19,13 @@
 
 #include <thread>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Emu/Cell/SPUThread.h"
+#include "ps5/platform/ps5_title_quirks.h"
+
+#include <chrono>
+#endif
+
 LOG_CHANNEL(sys_ppu_thread);
 
 // Simple structure to cleanup previous thread, because can't remove its own thread
@@ -193,6 +200,56 @@ s32 sys_ppu_thread_yield(ppu_thread& ppu)
 	return success;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: Alice: Madness Returns frees what its AI's SPU jobs still read once the AI's thread has ended. On a PS3 they are done by then;
+// here the thread that joined it goes on when their programs are compiled (ps5_title_quirks.h thread_join_compile_wait). The end of the other
+// thread has put it back into LV2's queue, so it gives its turn away first (as sys_fs_open() does): asked to make room meanwhile, it could not
+// answer, and LV2 would start no other thread until then. The caller's test_stopped() queues it again. (AI-assisted)
+static void ps5_wait_for_spu_compiles(ppu_thread& ppu, const ppu_thread& joined)
+{
+	const auto name = joined.ppu_tname.load();
+
+	if (!name || !ps5::quirks::thread_join_compile_wait(Emu.GetTitleID(), *name))
+	{
+		return;
+	}
+
+	// (test_stopped() first: sleep() does not take a thread that has not answered its wake-up yet)
+	if (ppu.test_stopped())
+	{
+		return;
+	}
+
+	lv2_obj::sleep(ppu);
+
+	using clock = std::chrono::steady_clock;
+	const auto since = [](clock::time_point from) { return static_cast<u32>(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - from).count()); };
+	const auto start = clock::now();
+	auto last_compile = start;
+
+	while (!ppu.is_stopped())
+	{
+		if (spu_thread::g_spu_work_count)
+		{
+			last_compile = clock::now();
+		}
+
+		if (ps5::quirks::thread_join_compile_wait_over(since(start), since(last_compile)))
+		{
+			break;
+		}
+
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+
+	// (in boot.log too: of a long RPCS3.log a report has the beginning and the end only)
+	sys_ppu_thread.always()("PS5: \"%s\" ended: the thread that joined it waited %u ms, SPU programs were compiled for %u ms of them (%s; "
+		"ps5_title_quirks.h thread_join_compile_wait)", *name, since(start),
+		static_cast<u32>(std::chrono::duration_cast<std::chrono::milliseconds>(last_compile - start).count()),
+		spu_thread::g_spu_work_count ? "they were still running" : "they were done");
+}
+#endif
+
 error_code sys_ppu_thread_join(ppu_thread& ppu, u32 thread_id, vm::ptr<u64> vptr)
 {
 	lv2_obj::prepare_for_sleep(ppu);
@@ -259,6 +316,10 @@ error_code sys_ppu_thread_join(ppu_thread& ppu, u32 thread_id, vm::ptr<u64> vptr
 		ppu.state += cpu_flag::again;
 		return {};
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_wait_for_spu_compiles(ppu, *thread.ptr);
+#endif
 
 	static_cast<void>(ppu.test_stopped());
 

@@ -9727,6 +9727,12 @@ struct spu_llvm
 		u32 compile_pending = 0;
 		std::vector<u8> notify_compile(worker_count);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): no worker of the last game is left. One that died in the middle of a compile never took itself off this count,
+		// and everything that waits for the compiles' end (sys_ppu_thread_join, sys_memory_free, the RSX's label) waited its longest from then on.
+		spu_thread::g_spu_work_count = 0;
+#endif
+
 		m_workers = make_single<named_thread_group<spu_llvm_worker>>("SPUW.", worker_count);
 		auto workers_ptr = m_workers.load();
 		auto& workers = *workers_ptr;
