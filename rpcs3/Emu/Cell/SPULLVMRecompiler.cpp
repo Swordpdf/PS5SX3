@@ -1728,9 +1728,46 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 				const auto dest = raddr | (ls_dst & 127);
 				const auto _dest = vm::get_super_ptr<atomic_t<nse_t<v128>>>(dest);
 
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 (AI-assisted, 2026-12-31): a PUTLLC must fail when anything in its 128 bytes was stored since the GETLLAR. RPCS3's code here
+				// only asks whether the 16 bytes it writes are as they were, and asks nothing when it has nothing to write: a store elsewhere in the
+				// line goes unnoticed, and so does a lock that was taken and given back meanwhile. The job then works on with old data. Now the rules
+				// of do_putllc, which runs the same PUTLLC while the program is not compiled yet: GETLLAR's time and the whole line it read.
+				const u64 rtime = _spu->rtime;
+				const auto line_as_read = [&]() { return std::memcmp(vm::get_super_ptr(raddr), _spu->rdata, 128) == 0; };
+
+				const auto refuse = [&]()
+				{
+					// Would RPCS3's code have called it a success? Logged the 1st, 2nd, 4th, 8th ... time, to learn whether games run into this at all
+					if (vm::reservation_acquire(raddr) % 128 == 0 && !line_as_read() && (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)) || rdata == _dest->load()))
+					{
+						static atomic_t<u32> s_count{0};
+
+						if (const u32 count = ++s_count; !(count & (count - 1)))
+						{
+							spu_log.notice("PUTLLC16: refused, its line changed outside the 16 bytes it writes (line=0x%x, bytes at 0x%x, %u so far)", raddr, ls_dst & 0x70, count);
+						}
+					}
+
+					return false;
+				};
+
+				if (vm::reservation_acquire(raddr) != rtime)
+				{
+					return refuse();
+				}
+#endif
+
 				if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					if (!line_as_read() || !vm::reservation_acquire(raddr).compare_and_swap_test(rtime, rtime + 128))
+					{
+						return refuse();
+					}
+#else
 					vm::reservation_update(raddr);
+#endif
 					_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
 					_spu->raddr = 0;
 					return true;
@@ -1751,7 +1788,11 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 
 					auto [old_res, ok] = res.fetch_op([&](u64& rval)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						if (rval != rtime)
+#else
 						if (rval % 128)
+#endif
 						{
 							return false;
 						}
@@ -1764,6 +1805,14 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 					{
 						return false;
 					}
+
+#ifdef RPCS3_PLATFORM_PS5
+					if (!line_as_read())
+					{
+						res.release(old_res);
+						return refuse();
+					}
+#endif
 
 					if (!_dest->compare_and_swap_test(rdata, to_write))
 					{
