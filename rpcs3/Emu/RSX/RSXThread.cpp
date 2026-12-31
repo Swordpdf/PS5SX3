@@ -58,6 +58,7 @@ extern bool ps5_gpuprof_rsx_timing();
 // What the game's SPU threads run, for the FIFO-empty report (rpcs3/Emu/Cell/SPUThread.cpp, rpcs3/ps5/platform/ps5_spu_dump.h).
 extern std::vector<std::string> ps5_spu_dump_lines();
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/platform/ps5_poll_dump.h"
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_title_quirks.h"
 #include "ps5/video/ps5_latency.h"
@@ -3177,6 +3178,9 @@ namespace rsx
 			return;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		ps5::poll::watched watched; // PS5SX3 (AI-assisted): the threads whose code and memory the report shows (ps5_poll_dump.h)
+#endif
 		std::string ppus;
 		u32 waiting = 0;
 		std::vector<std::string> waits;
@@ -3235,11 +3239,15 @@ namespace rsx
 					}
 
 					waits.push_back(std::move(line));
+					watched.look(ppu.get_name(), ppu.current_function, ppu.syscall_args[0], ppu.gpr, ppu.cia, ppu.lr);
 				}
 #endif
 				return;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			watched.look(ppu.get_name(), nullptr, 0, ppu.gpr, ppu.cia, ppu.lr);
+#endif
 			const u32 cia = ppu.cia;
 			fmt::append(ppus, "; %s: CIA 0x%x, LR 0x%x", ppu.get_name(), cia, static_cast<u32>(ppu.lr));
 
@@ -3315,6 +3323,17 @@ namespace rsx
 		for (const std::string& line : waits)
 		{
 			rsx_log.warning("%s", line);
+		}
+
+		for (const ps5::poll::thread_state& thread : watched.threads)
+		{
+			for (const std::string& line : ps5::poll::describe(thread, [](u32 addr, void* out, u32 size)
+			{
+				return vm::check_addr(addr, vm::page_readable, size) && std::memcpy(out, vm::g_sudo_addr + addr, size);
+			}))
+			{
+				rsx_log.warning("%s", line);
+			}
 		}
 
 		for (const std::string& line : sys_rsx_ps5_trail_lines())
