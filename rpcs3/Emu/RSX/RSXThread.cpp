@@ -1312,6 +1312,13 @@ namespace rsx
 			manager->stop_audio();
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5::quirks::frame_end_jump_game(Emu.GetTitleID()))
+		{
+			ps5_frame_end.emplace();
+		}
+#endif
+
 		while (!test_stopped())
 		{
 			// Wait for external pause events

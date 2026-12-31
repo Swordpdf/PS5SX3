@@ -212,6 +212,8 @@ namespace rsx
 			RSX(ctx)->fifo_wake_delay();
 			RSX(ctx)->performance_counters.idle_time += (get_system_time() - start);
 #ifdef RPCS3_PLATFORM_PS5
+			RSX(ctx)->ps5_idle_look = last_check_val;
+
 			// (at most one line a second: each needs a wait longer than the time-out)
 			if (const u64 waited = get_system_time() - start; compiled_at && sema == arg && waited > static_cast<u64>(g_cfg.video.driver_recovery_timeout))
 			{

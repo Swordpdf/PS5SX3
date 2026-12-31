@@ -338,4 +338,73 @@ namespace ps5::quirks
 	{
 		return draw_calls == 0 && fifo_ahead > k_empty_flip_bytes && listed(k_late_empty_flips, title_id);
 	}
+
+	// PS5SX3 (AI-assisted): Ridge Racer 7, every release. The game fills two command buffers in turn. A frame ends with a wait for the
+	// game's label 0x800, which the next VBLANK resets, and behind the wait stands the jump into the other buffer: written when the frame there
+	// is handed over (PUT), and overwritten soon after, because the game builds the frame after it over the one the RSX has just left (40 us for
+	// a simple picture, 3 ms for a full one). A PS3's RSX has read the jump long before. RPCS3's RSX thread reads it when it gets there; if it is late
+	// and the new frame is longer than the old one, it finds the middle of that frame instead: "FIFO error" lines and a "Dead FIFO" crash, or it
+	// runs on into the unfinished frame and writes the label for a frame it never drew, and picture and game wait for each other for good.
+	// 1.0: 16 of 121 sessions (14 reports, 8 consoles; three consoles have 11 of them). Upstream RPCS3 #9380, #15880.
+	inline constexpr std::string_view k_frame_end_jump_games[] = {"BCES00009", "BLUS30001", "BLJS10001", "BCAS20001", "BCKS10001", "NPEB00513", "NPUB30457"};
+	inline constexpr unsigned k_frame_end_label = 0x800;
+
+	constexpr bool frame_end_jump_game(std::string_view title_id)
+	{
+		return listed(k_frame_end_jump_games, title_id);
+	}
+
+	// Where the RSX goes on at the end of such a frame. It learns the two buffers from the jumps themselves; once enough of them have come in a
+	// row, anything else behind the wait is what the game has built over the jump, and PUT says into which buffer the jump went.
+	struct frame_end_jumps
+	{
+		static constexpr unsigned none = ~0u;
+		static constexpr unsigned enough = 8;             // jumps in a row
+		static constexpr unsigned buffer_bytes = 0x400000; // the game's buffers are 0x3f0000 bytes long
+
+		unsigned buffer[2]{none, none}; // where they begin
+		unsigned jumps = 0;             // in a row
+
+		constexpr bool known() const { return jumps == enough; }
+
+		// The buffer `address` lies in: the last one that begins before it.
+		constexpr int buffer_of(unsigned address) const
+		{
+			const unsigned into[2]{buffer[0] == none ? none : address - buffer[0], buffer[1] == none ? none : address - buffer[1]};
+			const int nearer = into[1] < into[0];
+			return into[nearer] < buffer_bytes ? nearer : -1;
+		}
+
+		// `word` is what the RSX has read at `position`, directly behind the wait, while PUT was at `put` (somewhere else: at PUT it reads
+		// nothing). Returns where the RSX goes on instead of running it, or `none`: it is the jump, or not known to be anything else.
+		constexpr unsigned next(unsigned position, unsigned put, unsigned word)
+		{
+			// The jumps' two forms (RSX_METHOD_OLD_JUMP_CMD, RSX_METHOD_NEW_JUMP_CMD)
+			const unsigned target = (word & 0xe0000003) == 0x20000000 ? word & 0x1ffffffc : (word & 0xe0000003) == 1 ? word & 0xfffffffc : none;
+
+			if (target != none && put - target < buffer_bytes)
+			{
+				if (target != buffer[0] && target != buffer[1])
+				{
+					// The first two; or the game has other buffers now
+					buffer[0] = buffer[1];
+					buffer[1] = target;
+					jumps = 0;
+				}
+
+				jumps += jumps < enough;
+				return none;
+			}
+
+			const int from = buffer_of(position), to = buffer_of(put);
+
+			if (!known() || from < 0 || to < 0 || from == to)
+			{
+				jumps = 0; // not what this knows
+				return none;
+			}
+
+			return buffer[to];
+		}
+	};
 }

@@ -31,6 +31,10 @@
 
 #include "NV47/FW/GRAPH_backend.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_title_quirks.h"
+#endif
+
 extern atomic_t<bool> g_user_asked_for_frame_capture;
 extern atomic_t<bool> g_disable_frame_limit;
 extern rsx::frame_trace_data frame_debug;
@@ -345,6 +349,10 @@ namespace rsx
 		u64 ps5_hold_since = 0; // PS5SX3 TB18: since when frame generation's hold keeps a ready PS3 Native flip back (RSXThread.cpp)
 		u64 ps5_last_game_frame = 0; // PS5SX3 (AI-assisted, 2026-12-31): when the game last showed a frame (ps5::latency::ui_needs_present)
 		u32 ps5_late_empty_flips = 0; // PS5SX3: the empty pictures the RSX came to late (ps5_title_quirks.h late_empty_flip)
+		std::optional<ps5::quirks::frame_end_jumps> ps5_frame_end; // PS5SX3: Ridge Racer 7's jumps from one frame into the next (ps5_title_quirks.h)
+		bool ps5_frame_end_told = false; // the log says that they are known
+		u32 ps5_frame_end_lost = 0; // how many of them the game had overwritten before the RSX came to them
+		u64 ps5_idle_look = 0; // when the RSX last looked and had nothing to do: its FIFO was empty, or the label it waits for not there yet
 #endif
 		void post_vblank_event(u64 post_event_time);
 
