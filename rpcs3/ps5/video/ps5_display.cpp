@@ -16,6 +16,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 namespace ps5::video
@@ -27,6 +29,14 @@ namespace ps5::video
 		std::atomic<unsigned> g_last_height{0};
 		std::atomic<double> g_last_hz{0.0};
 		std::atomic<unsigned> g_last_offered{0};
+		std::mutex g_rates_mutex;
+		std::vector<double> g_rates; // the refresh rates of the largest size, as the display listed them for the last surface
+
+		// Lower is better: the distance from the preferred rate, or (none preferred) the rate itself, negated.
+		double refresh_score(double hz, double preferred)
+		{
+			return preferred > 0.0 ? std::fabs(hz - preferred) - hz * 1e-6 : -hz;
+		}
 	}
 
 	void set_preferred_refresh(double hz)
@@ -37,6 +47,17 @@ namespace ps5::video
 	display_mode last_display_mode()
 	{
 		return {g_last_width, g_last_height, g_last_hz, g_last_offered};
+	}
+
+	double next_refresh_hz()
+	{
+		const double preferred = g_preferred_hz;
+		std::lock_guard lock(g_rates_mutex);
+		const auto best = std::min_element(g_rates.begin(), g_rates.end(), [&](double a, double b)
+		{
+			return refresh_score(a, preferred) < refresh_score(b, preferred);
+		});
+		return best == g_rates.end() ? 0.0 : *best;
 	}
 
 	VkSurfaceKHR create_display_surface(VkInstance instance, VkPhysicalDevice gpu)
@@ -105,6 +126,7 @@ namespace ps5::video
 		const double preferred = g_preferred_hz;
 		const VkDisplayModePropertiesKHR* best = nullptr;
 		double best_score = 0.0;
+		std::vector<double> rates;
 
 		for (const VkDisplayModePropertiesKHR& m : modes)
 		{
@@ -114,8 +136,8 @@ namespace ps5::video
 			}
 
 			const double hz = m.parameters.refreshRate / 1000.0;
-			// Lower is better: the distance from the preferred rate, or (none preferred) the rate itself, negated.
-			const double score = preferred > 0.0 ? std::fabs(hz - preferred) - hz * 1e-6 : -hz;
+			const double score = refresh_score(hz, preferred);
+			rates.push_back(hz);
 
 			if (!best || score < best_score)
 			{
@@ -134,6 +156,11 @@ namespace ps5::video
 		g_last_height = extent.height;
 		g_last_hz = best->parameters.refreshRate / 1000.0;
 		g_last_offered = count;
+
+		{
+			std::lock_guard lock(g_rates_mutex);
+			g_rates = std::move(rates);
+		}
 
 		// The plane: the first that can show this display, preferring one that already does.
 		count = 0;
