@@ -153,6 +153,10 @@ link_flags+=(--wrap=sceKernelAllocateDirectMemory --wrap=sceKernelReleaseDirectM
 # m61: ps5.yml's "Fast Clock" answers clock_gettime(CLOCK_MONOTONIC) from the TSC (rpcs3/ps5/platform/ps5_fast_clock.cpp): every caller in the
 # link goes through it (RADV's query, fence and wait paths, libc++'s steady_clock, RPCS3), and with the switch off it calls libkernel's.
 link_flags+=(--wrap=clock_gettime)
+# PS5SX3 (AI-assisted): LLVM's PassRegistry::getPassInfo(const void*) const, answered without the registry's lock (rpcs3/ps5/platform/
+# ps5_llvm_symbols.cpp), in which the threads that compile a game's PPU code spent most of their time. A build without the LLVM recompilers has
+# no such symbol, and ld.lld passes over a --wrap of one.
+link_flags+=(--wrap=_ZNK4llvm12PassRegistry11getPassInfoEPKv)
 # _Unwind_Backtrace: libunwind's, never the console libc's, so that one unwinder walks a stack (with _Unwind_GetIP and the rest).
 link_flags+=(-u _Unwind_Backtrace)
 

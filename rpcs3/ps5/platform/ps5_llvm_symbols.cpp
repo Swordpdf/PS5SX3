@@ -24,12 +24,16 @@
 #pragma GCC diagnostic ignored "-Wold-style-cast"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/PassInfo.h"
+#include "llvm/PassRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/raw_ostream.h"
 #pragma GCC diagnostic pop
 
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <math.h>
 #include <string.h>
@@ -215,3 +219,58 @@ namespace ps5::jit
 		return ok;
 	}
 }
+
+#ifndef RPCS3_PS5_HOST
+
+// PS5SX3: LLVM's pass registry, asked without its lock.
+//
+// Before nearly every step of compiling a function LLVM asks its one global registry what the pass is called (FunctionPass::skipFunction(),
+// for -opt-bisect, which nobody sets here), and the registry answers under a reader/writer lock. libc++'s std::shared_mutex is a mutex and two
+// condition variables, so its readers wait for each other too, in the kernel. With 13 threads compiling a game's PPU modules, 7 to 12 of them
+// stood in that lock in every report of 1.0 that shows them (32 reports, 9 games; none with at most 6 threads), and the same module took 2.1
+// times as long as in the games that compile with 8 threads: 13 threads got less done than 8.
+//
+// The registry only grows: a PassInfo is registered once and lives until the program ends. So what it said once is kept here, in a table that
+// is read without a lock. The title's link sends every call of PassRegistry::getPassInfo(const void*) here (tools/ps5/link-title.sh, --wrap);
+// the host harness links without it. (AI-assisted)
+extern "C" const llvm::PassInfo* __real__ZNK4llvm12PassRegistry11getPassInfoEPKv(const llvm::PassRegistry* registry, const void* id);
+
+extern "C" const llvm::PassInfo* __wrap__ZNK4llvm12PassRegistry11getPassInfoEPKv(const llvm::PassRegistry* registry, const void* id)
+{
+	// Open addressing; an entry stays where it was put. LLVM has a few hundred passes for x86, so nearly all are found at the first look.
+	constexpr unsigned c_bits = 12;
+	constexpr std::size_t c_size = std::size_t{1} << c_bits;
+	static constinit std::atomic<const llvm::PassInfo*> s_known[c_size]{};
+
+	const std::size_t first = static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(id) * 0x9e3779b97f4a7c15ull) >> (64 - c_bits));
+
+	// The table is the global registry's (LLVM makes no other)
+	for (std::size_t i = 0; i < 16 && registry == llvm::PassRegistry::getPassRegistry(); i++)
+	{
+		std::atomic<const llvm::PassInfo*>& slot = s_known[(first + i) % c_size];
+
+		if (const llvm::PassInfo* info = slot.load(std::memory_order_acquire))
+		{
+			if (info->getTypeInfo() == id)
+			{
+				return info;
+			}
+
+			continue;
+		}
+
+		const llvm::PassInfo* info = __real__ZNK4llvm12PassRegistry11getPassInfoEPKv(registry, id);
+
+		// "Not registered" is not kept, the pass can come later. When another thread took the slot first, the next question finds a place.
+		if (const llvm::PassInfo* none = nullptr; info)
+		{
+			slot.compare_exchange_strong(none, info, std::memory_order_release, std::memory_order_relaxed);
+		}
+
+		return info;
+	}
+
+	return __real__ZNK4llvm12PassRegistry11getPassInfoEPKv(registry, id);
+}
+
+#endif
