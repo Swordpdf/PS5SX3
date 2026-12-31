@@ -1,9 +1,11 @@
 // RPCS3-PS5: the platform layer's own log.
 //
-// Every line goes to the console's kernel log (klog, read with a klog client on port 3232) at once, and to
-// <root>/logs/boot.log once the file is open. It depends on nothing but libc and libkernel, so it works during
-// static initialisation, before RPCS3's own logger exists, and from a crash handler's last moments. Lines carry
-// the "[RPCS3-PS5]" prefix and an area tag, e.g. "[RPCS3-PS5][MEM][ERROR] ...".
+// Every line goes to the console's kernel log (klog, read with a klog client on port 3232) at once until
+// <root>/logs/boot.log is open. From then on boot.log has every line, and klog only those a failure is read from:
+// stages, the port's own errors, RPCS3's fatal errors and the crash reports. A line to klog holds the thread that
+// logs for about 43 us a character (the console's serial port; ps5_log.cpp, put_everywhere). It depends on nothing
+// but libc and libkernel, so it works during static initialisation, before RPCS3's own logger exists, and from a
+// crash handler's last moments. Lines carry the "[RPCS3-PS5]" prefix and an area tag, e.g. "[RPCS3-PS5][MEM][ERROR] ...".
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
@@ -37,6 +39,9 @@ namespace ps5::log
 	// Writes a line that is already formatted (no prefix added), to klog and the file.
 	void raw(const char* line);
 
+	// The same for lines that come in numbers: to the file, and to klog only when the file does not take lines.
+	void to_file(const char* line);
+
 	// The same, but only if the log's lock is free at once: false, and nothing written, if a thread holds it. For a signal handler that
 	// goes on afterwards (ps5_crash.cpp): the thread it interrupted may be the one holding the lock, and waiting for it would never end.
 	bool try_raw(const char* line);
@@ -48,11 +53,11 @@ namespace ps5::log
 
 	// Writes the lines kept for the file. Lines reach the file in batches (a write costs milliseconds on the
 	// console): at every stage line and error, and otherwise at most a second after they were logged, when the
-	// next line comes or flush() is called. klog gets every line at once.
+	// next line comes or flush() is called.
 	// TB7: no thread that logs waits for the file: a line is copied under the log's lock and written after it, by one thread at a
 	// time (the first that finds lines to write). flush() waits for a write in progress (not when its own thread is that writer).
 	// When the file system does not finish a write while 64 KiB more lines come, the further ones are left out of the file (the
-	// file then says how many; klog has them all).
+	// file then says how many; klog has them).
 	void flush();
 
 	// Flushes and closes the file; klog output continues.

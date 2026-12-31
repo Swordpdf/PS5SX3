@@ -1,9 +1,9 @@
 // RPCS3-PS5: RPCS3's own log on the console.
 //
 // RPCS3's logger (util/logs.cpp) writes RPCS3.log in <root>/logs/ like on the desktop. This listener also sends
-// its errors, fatal errors and "always" lines to klog through the platform log, tagged with the channel:
-// "[RPCS3-PS5][VK][ERROR] ...", "[RPCS3-PS5][PPU][FATAL] ...". With nothing else visible on the console during
-// bring-up, klog is what shows a failure as it happens.
+// its errors, fatal errors and "always" lines to the platform log, tagged with the channel:
+// "[RPCS3-PS5][VK][ERROR] ...", "[RPCS3-PS5][PPU][FATAL] ...". klog shows the fatal ones as they happen; the errors
+// are in boot.log alone: a game can log thousands, and each one to klog held its thread for about 10 ms (ps5_log.cpp).
 //
 // report_fatal_error() is what the core calls on an unrecoverable error (fmt::throw_exception and friends); the
 // desktop frontend shows a dialog, the PS5 one logs, notifies and leaves the title.
@@ -13,6 +13,7 @@
 
 #include "stdafx.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/logging/ps5_log_repeat.h"
 #include "ps5/platform/ps5_platform.h"
 #include "ps5/platform/ps5_sessionlog.h"
 
@@ -30,9 +31,14 @@ namespace
 	std::string s_first_fatal;
 	unsigned long long s_runs_stopped = 0; // TB15.3: on_stop's count (ps5_log.h, forget_rpcs3_fatal_at_stop)
 
+	// boot.log takes this many error lines of one channel a second (RPCS3.log takes more of each kind: util/logs.cpp). The serial port
+	// used to hold them to about 100 to 300; boot.log has no size limit while a run lasts. (AI-assisted)
+	constexpr std::uint32_t c_errors_per_second = 50;
+	constinit ps5::logrepeat::limiter s_error_lines{};
+
 	struct klog_listener final : logs::listener
 	{
-		void log(u64 /*stamp*/, const logs::message& msg, std::string_view prefix, std::string_view text) override
+		void log(u64 stamp, const logs::message& msg, std::string_view prefix, std::string_view text) override
 		{
 			const logs::level lvl = msg;
 			const char* tag = nullptr;
@@ -71,6 +77,22 @@ namespace
 			}
 
 			const char* channel = msg->name && *msg->name ? msg->name : "RPCS3";
+
+			if (lvl == logs::level::error)
+			{
+				const ps5::logrepeat::verdict v = s_error_lines.admit(reinterpret_cast<std::uintptr_t>(&msg), stamp / 1'000'000, c_errors_per_second);
+
+				if (!v.keep)
+				{
+					return;
+				}
+
+				if (v.dropped_before)
+				{
+					ps5::log::to_file(fmt::format("[RPCS3-PS5][%s]%s %u more of this channel in the seconds before (RPCS3.log has them)", channel, tag, v.dropped_before).c_str());
+				}
+			}
+
 			std::string line = fmt::format("[RPCS3-PS5][%s]%s ", channel, tag);
 
 			if (!prefix.empty())
@@ -80,7 +102,15 @@ namespace
 			}
 
 			line += text;
-			ps5::log::raw(line.c_str());
+
+			if (lvl == logs::level::error)
+			{
+				ps5::log::to_file(line.c_str());
+			}
+			else
+			{
+				ps5::log::raw(line.c_str());
+			}
 		}
 	};
 }
