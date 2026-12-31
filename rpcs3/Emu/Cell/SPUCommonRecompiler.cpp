@@ -35,6 +35,7 @@
 #include "Emu/VFS.h"
 #include "Loader/ELF.h"
 #include "ps5/filesystem/ps5_cache_full.h"
+#include "ps5/platform/ps5_spu_reach.h"
 #include "ps5/platform/ps5_title_quirks.h"
 #include <chrono>
 #include <thread>
@@ -4324,6 +4325,14 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 		// Check unreachable blocks
 		limit = std::min<u32>(limit, lsa + initial_size * 4);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): one walk forward from the entry point (ps5_spu_reach.h) instead of one back from every block, which took most of
+		// a second for the large programs of GTA IV and Midnight Club, each time one was entered at a new address: the game stood still meanwhile.
+		limit = ps5::spu_reach::first_unreachable_block(m_preds, entry_point, limit, m_bits, [&](u32 addr)
+		{
+			return ::at32(result.data, (addr - lsa) / 4) != 0 && !m_targets.count(addr);
+		});
+#else
 		for (auto& pair : m_preds)
 		{
 			bool reachable = false;
@@ -4401,6 +4410,7 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 				limit = pair.first;
 			}
 		}
+#endif
 
 		result.data.resize((limit - lsa) / 4);
 
