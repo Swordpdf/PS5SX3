@@ -802,7 +802,8 @@ namespace ps5::launcher
 				}
 			}
 
-			void stop()
+			// Told to end, without waiting: ended() says when stop() has nothing left to wait for. (AI-assisted)
+			void end()
 			{
 				{
 					std::lock_guard lock(m_mutex);
@@ -810,6 +811,16 @@ namespace ps5::launcher
 				}
 
 				m_wake.notify_all();
+			}
+
+			bool ended() const
+			{
+				return !m_thread || *m_thread > thread_state::aborting;
+			}
+
+			void stop()
+			{
+				end();
 				m_thread.reset(); // (a request on its way is waited for)
 
 				std::lock_guard lock(m_mutex);
@@ -3930,6 +3941,7 @@ namespace ps5::launcher
 			std::optional<clock::time_point> update_quit_at; // TB10: the installer is on its way: the launcher closes then
 			std::optional<clock::time_point> data_quit_at;   // PS5SX3 TB15: PS5SX3's data is elsewhere from the next start: the launcher closes then
 			std::optional<session_result> deferred_launch;   // TB13: a game asked for while a package installed: started once the install stopped
+			std::optional<shelf::ui_action> account_action;  // Save or Test account, until the friends list's client is gone (save_account)
 			const auto installing = [&app]()
 			{
 				std::lock_guard lock(app.packages.mutex);
@@ -3961,6 +3973,40 @@ namespace ps5::launcher
 
 				return app.scan.busy() || installing() || app.uninstall.deleting() || app.gd.busy() || app.caches.busy() ?
 					"Caches cannot be cleared while games are looked for, a package installs or a game is deleted. Try again in a moment." : nullptr;
+			};
+
+			// PS5SX3 TB19.7: the friends list's client is signed in with the account as it was: it goes first, so that the next look signs in with what
+			// is saved now and the account test makes a client of its own (rpcn_client is one instance while held).
+			// After 1.0: the frames go on until it has: a sign-in or a request on its way (each of the friends' server's takes up to a second, and up to
+			// ten follow one another) stood the menu still, 2 to 18 s in 30 of 1.0's menu reports. (AI-assisted)
+			const auto save_account = [&]()
+			{
+				shelf::ui_action action = std::move(*account_action);
+				account_action.reset();
+				app.friends.stop();
+				bool saved = false;
+				bool account_saved = false;
+				const shelf::lang language = ui.language();
+				const std::string message = save_rpcn_account(action, language, saved, account_saved);
+				ui.set_rpcn_status(message, saved);
+				if (account_saved)
+				{
+					ui.set_rpcn_account(action.rpcn_host, action.rpcn_npid, true, action.rpcn_token, saved_dns_server(), saved_secondary_dns_server());
+				}
+				if (account_saved && action.kind == shelf::ui_action::type::rpcn_test)
+				{
+					ui.set_rpcn_status(shelf::formats(language).rpcn_connecting, false);
+					if (!app.rpcn_test.start(action.rpcn_host, action.rpcn_npid, language))
+					{
+						ui.set_rpcn_status(shelf::formats(language).rpcn_test_running, false);
+					}
+				}
+				else if (account_saved && !friend_opts.offline)
+				{
+					app.friends.open(language); // PS5SX3 friends: the XMB signed in again, with the account saved now (after a test: once it ended)
+				}
+				std::fill(action.rpcn_password.begin(), action.rpcn_password.end(), '\0');
+				action.rpcn_password.clear();
 			};
 
 			while (true)
@@ -4229,6 +4275,11 @@ namespace ps5::launcher
 					{
 						ui.cache_finished(r);
 					}
+				}
+
+				if (account_action && app.friends.ended())
+				{
+					save_account();
 				}
 
 				{
@@ -4676,35 +4727,9 @@ namespace ps5::launcher
 						break;
 					case shelf::ui_action::type::rpcn_save:
 					case shelf::ui_action::type::rpcn_test:
-					{
-						// PS5SX3 TB19.7: the friends list's client is signed in with the account as it was: it goes first, so that the next look
-						// signs in with what is saved now and the account test makes a client of its own (rpcn_client is one instance while held).
-						app.friends.stop();
-						bool saved = false;
-						bool account_saved = false;
-						const shelf::lang language = ui.language();
-						const std::string message = save_rpcn_account(action, language, saved, account_saved);
-						ui.set_rpcn_status(message, saved);
-						if (account_saved)
-						{
-							ui.set_rpcn_account(action.rpcn_host, action.rpcn_npid, true, action.rpcn_token, saved_dns_server(), saved_secondary_dns_server());
-						}
-						if (account_saved && action.kind == shelf::ui_action::type::rpcn_test)
-						{
-							ui.set_rpcn_status(shelf::formats(language).rpcn_connecting, false);
-							if (!app.rpcn_test.start(action.rpcn_host, action.rpcn_npid, language))
-							{
-								ui.set_rpcn_status(shelf::formats(language).rpcn_test_running, false);
-							}
-						}
-						else if (account_saved && !friend_opts.offline)
-						{
-							app.friends.open(language); // PS5SX3 friends: the XMB signed in again, with the account saved now (after a test: once it ended)
-						}
-						std::fill(action.rpcn_password.begin(), action.rpcn_password.end(), '\0');
-						action.rpcn_password.clear();
+						app.friends.end();
+						account_action = std::move(action); // (save_account, once the friends list's client is gone; asked again meanwhile: the newest)
 						break;
-					}
 					// PS5SX3 TB19.7: the account page's friends list (rpcn_friends above; its answers come back through take).
 					case shelf::ui_action::type::rpcn_friends:
 						app.friends.open(ui.language());
@@ -5259,6 +5284,12 @@ namespace ps5::launcher
 			}
 
 			ps5::log::info("LAUNCHER", "session over after %llu frame(s)", static_cast<unsigned long long>(frames));
+
+			if (account_action)
+			{
+				save_account(); // (left right after Save: waited for here, so that what was typed is kept)
+			}
+
 			// PS5SX3 TB19.7: the friends list's client is let go before a game (its np_handler makes the RPCN client it uses), without waiting: a
 			// sign-in still connecting (RPCS3's connect blocks until the server answers) lets go of it once it returns. The next session signs in
 			// again when the list opens.
