@@ -730,6 +730,14 @@ namespace vk
 				return false;
 			}
 
+			if (surface->get_surface_width() != width || surface->get_surface_height() != height)
+			{
+				// PS5SX3 (AI-assisted): below 100% a scaled surface can have the same image size as a smaller one that the Minimum Scalable Dimension
+				// leaves unscaled (256x128 at 50% and 128x64). It keeps its own size and pitch when it is taken over for the other one, and loading its
+				// memory then ended the game (VKTexture.cpp, calculate_upload_pitch). No effect from 100% up.
+				return false;
+			}
+
 			return (surface->info.format == format &&
 				surface->get_spp() == get_format_sample_count(antialias) &&
 				surface->matches_dimensions(static_cast<u16>(width), static_cast<u16>(height))) &&
