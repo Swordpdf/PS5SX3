@@ -10,7 +10,8 @@
 //                            person's own patch_config.yml is read over them, so that its entries (Enabled: true or false) always win;
 //   append_title_patches()   ps5_append_shipped_patches: loads the shipped database last, and after it PS5SX3's own patches (game_patches/
 //                            ps5sx3_patches.yml: ones the database does not have, such as ARMSX3's GTA IV collision fix; their rows that are on
-//                            by default are in ps5sx3_patch_defaults.tsv, read with the list);
+//                            by default are in ps5sx3_patch_defaults.tsv, read with the list). When the database cannot be read the logs and the
+//                            session report say why, and the person is told once a run;
 //   load()                   ps5_shipped_patch_quiet: the shipped database repeats most of what a person's own copy of RPCS3's file holds; each
 //                            repetition is counted instead of logged (up to 2,218 lines in RPCS3.log, which a session report embeds);
 //   apply()                  ps5_patch_applied: a patch was applied; when it is a frame-rate patch of the list its pairing (Vblank Rate, Frame limit,

@@ -25,11 +25,15 @@
 #include "util/yaml.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <set>
 #include <utility>
+#include <sys/stat.h>
 
 namespace
 {
@@ -79,6 +83,47 @@ namespace
 
 	// PS5SX3 TB8: the patches applied since take_applied() was last called (the session log's "[PATCHES] applied:" line).
 	std::vector<ps5::patchdefaults::applied_patch> s_applied;
+
+	// PS5SX3: why the title's own patches could not be read at the last boot, "" when they were (the session report; apart from s_boot, which starts anew
+	// when the list is read).
+	std::string s_unreadable;
+
+	// PS5SX3 (AI-assisted): the title's patch database cannot be read, so the game starts without any patch of the title's (60 fps ones, and the ones a game
+	// needs). 1.0 told nobody: 54 reports from 30 consoles. Two consoles' copies of PS5SX3 lack files. The other 28 have PS5SX3 on a USB drive or in another
+	// folder than /data/homebrew, and the settings per game were gone too, mostly for that run only. What takes the files away is not known: the log says at
+	// each start what is still there and the error of what is not. The person is told once a run.
+	std::string say_unreadable(const std::string& path)
+	{
+		const auto error_of = [](const std::string& p)
+		{
+			struct stat st = {};
+			return ::stat(p.c_str(), &st) == 0 ? 0 : errno;
+		};
+		const auto words = [](int error) -> std::string
+		{
+			return error ? fmt::format("%s (errno %d)", std::strerror(error), error) : "there";
+		};
+
+		const std::string dir = ps5::paths::executable_dir();
+		const int patches = error_of(path), program = error_of(dir + "eboot.bin");
+		const std::string why = words(patches);
+		ps5::log::warning("PAT", "the title's own patches cannot be read, the game starts without them: %s: %s; %sgame_configs: %s; %seboot.bin: %s; %s: %s", path.c_str(),
+			why.c_str(), dir.c_str(), words(error_of(dir + "game_configs")).c_str(), dir.c_str(), words(program).c_str(), dir.c_str(), words(error_of(dir)).c_str());
+
+		static std::atomic<bool> s_told = false;
+
+		if (!s_told.exchange(true))
+		{
+			const bool incomplete = patches == ENOENT && !program; // PS5SX3's program is there and the file is not: not all of its folder was copied
+			ps5::toast::rich_toast t;
+			t.message = incomplete ? "PS5SX3's game patches are missing" : "PS5SX3 cannot read its own files";
+			t.sub_message = incomplete ? "Games may freeze or stay at 30 fps. Copy PS5SX3's whole folder to the console again." :
+				"Games may freeze or stay at 30 fps. Close PS5SX3 and start it again.";
+			ps5::toast::post(std::move(t));
+		}
+
+		return why;
+	}
 
 	size_t count_patches(const patch_engine::patch_map& map)
 	{
@@ -186,6 +231,7 @@ namespace ps5::patchdefaults
 		std::lock_guard lock(s_mutex);
 		s_plan = p;
 		s_boot = boot_state{}; // a new game: nothing is known about it yet
+		s_unreadable.clear();
 	}
 
 	plan current_plan()
@@ -253,13 +299,14 @@ namespace ps5::patchdefaults
 	std::string session_text()
 	{
 		std::lock_guard lock(s_mutex);
+		const std::string unreadable = s_unreadable.empty() ? "" : "; the title's own patches cannot be read: " + s_unreadable;
 
 		if (!s_plan.on)
 		{
 			// TB9: and, for a game with required rows of its own, the required rows that stay on (the "[PATCHES] applied:" lines say which ran).
 			return "recommended patches off (" + s_plan.words + ")" + (s_boot.required_kept ? "; required patches on: " + std::to_string(s_boot.required_kept) +
 				" row(s) for " + s_boot.serial + ", " + std::to_string(s_boot.usable.size() - s_boot.required_kept) + " for every game" : std::string()) +
-				(s_boot.pairing_words.empty() ? "" : "; frame-rate pairing: " + s_boot.pairing_words);
+				(s_boot.pairing_words.empty() ? "" : "; frame-rate pairing: " + s_boot.pairing_words) + unreadable;
 		}
 
 		std::string text = "recommended patches on: " + std::to_string(s_boot.from_list) + " row(s) for " + (s_boot.serial.empty() ? "no game yet" : s_boot.serial);
@@ -284,7 +331,7 @@ namespace ps5::patchdefaults
 			text += "; shipped database: " + std::to_string(s_boot.shipped_added) + " patch(es) added in " + std::to_string(s_boot.shipped_ms) + " ms";
 		}
 
-		return text;
+		return text + unreadable;
 	}
 
 	std::vector<applied_patch> take_applied()
@@ -766,11 +813,15 @@ void ps5_append_shipped_patches(patch_engine::patch_map& map)
 
 	if (!fs::is_file(path))
 	{
-		return; // taken out of the title: nothing to load
+		const std::string why = say_unreadable(path);
+		std::lock_guard lock(s_mutex);
+		s_unreadable = why;
+		return;
 	}
 
 	{
 		std::lock_guard lock(s_mutex);
+		s_unreadable.clear();
 		s_boot.shipped_duplicates = 0;
 		s_boot.shipped_replaced = 0;
 		s_boot.downloaded_duplicates = 0;
