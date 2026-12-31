@@ -201,6 +201,25 @@ namespace ps5::quirks
 		return spu_mmio_delay(title_id) ? k_spu_mmio_delay_us : raw_spu ? k_raw_spu_mmio_head_start_us : 0;
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): the movies of Blitz: The League II (BLUS30203, BLES00397) and NBA Ballers: Chosen One (BLUS30135), which share
+	// an old CRI player. For every movie it starts an SPU program that turns the pictures into RGB (thread group "SPU CnvFrm"). The program reports
+	// once, with one atomic access to the game's memory, and then waits for its first order. Of 83 starts of 1.0 on 26 consoles, all 57 whose SPU
+	// programs came from the cache stood still for good within 3 s, at the first movie; all 26 whose programs had to be compiled first played it
+	// (16 consoles have both), and the next movie of such a run, where there was one, stood still (7 of 7). The program that stands still has made
+	// its report (its block weight says so) and gets no order. In the runs that play it is compiled while it runs and has reported by 0.2-0.3 ms after
+	// the group's start; ready-made it needs a few hundredths of a millisecond. Likely, not proven (the game's code is not in a report): that is before
+	// the game has prepared the memory for the report, which is lost. So the program begins 0.3 ms later. Its report then comes a little later than in
+	// the runs that play and long before the game's first order, which it sends 4 ms after the start at the earliest.
+	inline constexpr std::string_view k_movie_converter_games[] = {"BLUS30203", "BLES00397", "BLUS30135"};
+	inline constexpr std::string_view k_movie_converter_group = "SPU CnvFrm";
+	inline constexpr unsigned k_movie_converter_hold_us = 300;
+
+	// How long an SPU thread of the thread group waits before the first instruction of its program (0: not at all)
+	constexpr unsigned spu_start_hold_us(std::string_view title_id, std::string_view group)
+	{
+		return group == k_movie_converter_group && listed(k_movie_converter_games, title_id) ? k_movie_converter_hold_us : 0;
+	}
+
 	// PS5SX3 TB23 (AI-assisted; the owner, 2026-11-21: "#19987 behind a switch"): upstream RPCS3 #19987, backported by hand with TB22's
 	// R&C work: the vertex shaders take the draw parameters index from the draw's base instance (GL_ARB_shader_draw_parameters) instead
 	// of a push constant. TB22 and TB22.1 turned it on for every game; from TB23 only for the games whose speed was measured with it (the

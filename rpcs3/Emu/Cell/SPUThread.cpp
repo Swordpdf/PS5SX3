@@ -1643,6 +1643,16 @@ void spu_thread::cpu_task()
 	{
 		// Update thread name (spu_thread::lv2_id update)
 		thread_ctrl::set_name(*group->threads[group->threads_map[index]], thread_name);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): the movie converter of Blitz: The League II and NBA Ballers: Chosen One begins a little later
+		// (ps5_title_quirks.h): the game missed its first report and the movie never began. A signal sent meanwhile stays in its channel
+		if (const u32 hold = ps5::quirks::spu_start_hold_us(Emu.GetTitleID(), group->name))
+		{
+			spu_log.notice("PS5SX3: thread group \"%s\": the program begins %u us later", group->name, hold);
+			thread_ctrl::wait_for_accurate(hold);
+		}
+#endif
 	}
 
 	constexpr u32 invalid_spurs = 0u - 0x80;
