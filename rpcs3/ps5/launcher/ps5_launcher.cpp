@@ -3376,7 +3376,8 @@ namespace ps5::launcher
 		}
 
 		// PS5SX3 TB23 (AI-assisted): before a game folder's boot, the empty folder its disc has and needs when the folder lost it (copy tools
-		// leave empty folders out; ps5_title_quirks.h disc_empty_dir: Assassin's Creed's ASSASSIN_ISO). A disc image keeps its own.
+		// leave empty folders out; ps5_title_quirks.h disc_empty_dir: Assassin's Creed's ASSASSIN_ISO, Prince of Persia's POP0_ISO). A disc image
+		// keeps its own.
 		void ensure_disc_empty_dir(const shelf::game_entry& game)
 		{
 			const std::string_view rel = ps5::quirks::disc_empty_dir(game.title_id);

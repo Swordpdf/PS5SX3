@@ -410,10 +410,16 @@ namespace ps5::quirks
 	// CELL_ENOENT on it. The launcher makes it before the boot of a game folder (ps5_launcher.cpp ensure_disc_empty_dir); a disc image has it.
 	inline constexpr std::string_view k_assassin_iso_games[] = {"BLUS30089", "BLES00158", "BLES00199", "BLES00288", "BLKS20049", "BLJM60046"};
 
+	// PS5SX3 (AI-assisted, 2026-12-31): Prince of Persia (2008, the disc; the same engine) has PS3_GAME/USRDIR/POP0_ISO. Without it the 1.00 ends
+	// itself at once (exit status 1), and the 1.01 takes itself for an installed game, does not find its data in dev_hdd0/game/POP0 and crashes
+	// (read of 0x78 at 0x001059d4). 1.0: all 19 starts without the folder ended so, on 5 consoles; all 42 with it went on, on 20.
+	inline constexpr std::string_view k_pop0_iso_games[] = {"BLUS30214", "BLES00389", "BLES00390"};
+
 	// The empty folder (from the disc's top: PS3_GAME/...) the game `title_id`'s disc has and needs, or "" for none.
 	constexpr std::string_view disc_empty_dir(std::string_view title_id)
 	{
-		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") : std::string_view();
+		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") :
+			listed(k_pop0_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/POP0_ISO") : std::string_view();
 	}
 
 	// PS5SX3 (AI-assisted): Def Jam Icon (the discs, EU and US) plays its films with the firmware's MPEG-2 decoder (libvdec.sprx:lle, as RPCS3
