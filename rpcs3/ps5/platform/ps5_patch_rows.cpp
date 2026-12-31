@@ -404,9 +404,16 @@ namespace ps5::patchdefaults
 	bool in_memory(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at)
 	{
 		bool found = false;
+		u64 own_code = 0;
 
 		for (const patch_engine::patch_data& p : patch.data_list)
 		{
+			if (own_code)
+			{
+				own_code--; // (an instruction of the calloc above)
+				continue;
+			}
+
 			if (patch.default_config_values.contains(p.original_value))
 			{
 				continue; // (a value the person sets: any may be there)
@@ -424,6 +431,10 @@ namespace ps5::patchdefaults
 			switch (p.type)
 			{
 			case patch_type::alloc: continue; // (memory of its own, which a savestate has too)
+			case patch_type::code_alloc: own_code = p.value.long_value; continue;
+			case patch_type::jump:
+			case patch_type::jump_link:
+			case patch_type::jump_func: continue;
 			case patch_type::byte: writes(static_cast<u8>(p.value.long_value)); break;
 			case patch_type::le16: writes(le_t<u16>(static_cast<u16>(p.value.long_value))); break;
 			case patch_type::le32: writes(le_t<u32>(static_cast<u32>(p.value.long_value))); break;

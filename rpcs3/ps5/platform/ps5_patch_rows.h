@@ -154,8 +154,9 @@ namespace ps5::patchdefaults
 	}
 
 	// PS5SX3 (AI-assisted): whether a program's memory has everything the patch writes: a savestate's game then runs with it, although nothing was
-	// applied. `at` gives the bytes at an address, null where the program has none (they do not count). Only a patch that writes values at fixed
-	// places can be told, as every frame-rate patch with settings is: false for one with a code cave, a jump, a text or a file.
+	// applied. `at` gives the bytes at an address, null where the program has none (they do not count). The values at fixed places decide: a patch's
+	// code of its own (calloc) can be anywhere and its jumps are not in the game's memory, so they are passed over. False when there is no value to go
+	// by, and for a patch with a text or a file.
 	bool in_memory(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at);
 
 	// PS5SX3 (AI-assisted): the program's code at the places a patch changes, for the log: a line a place, "0x0098ef1c: <12 words> [<the word there>]
