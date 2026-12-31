@@ -5348,6 +5348,12 @@ namespace shelf
 		p.pop_alpha();
 	}
 
+	// What the empty library page says first while the PS3 firmware is missing: why, what to do, and where the file comes from. (AI-assisted)
+	std::string ui::firmware_missing_text() const
+	{
+		return (m_firmware_bad_file.empty() ? localize(k_libs_missing) + " " : localize(m_firmware_bad_file) + ". ") + localize(k_firmware_source);
+	}
+
 	void ui::draw_empty(painter& p, float a)
 	{
 		p.push_alpha(a);
@@ -10332,7 +10338,7 @@ namespace shelf
 
 			if (!m_folder && !m_scanning && m_firmware_missing)
 			{
-				for (const std::string& firmware_line : p.wrap(face::medium, localize(k_libs_missing) + " " + localize(k_firmware_source), 21.0f, 900.0f, 4))
+				for (const std::string& firmware_line : p.wrap(face::medium, firmware_missing_text(), 21.0f, 900.0f, 4))
 				{
 					line(y, [&] { p.text_mid(face::medium, firmware_line, tx, y, 21.0f, k_amber); });
 					y += 31.0f;

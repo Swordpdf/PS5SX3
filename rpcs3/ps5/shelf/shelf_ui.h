@@ -288,7 +288,8 @@ namespace shelf
 		void set_places(const std::vector<std::string>& places) { m_places = places; }
 		// Whether the PS3 firmware is missing: the empty library page says so first, with what to do. Without it no game starts, and
 		// before only a game in the library said it, so a new console was told to add games and nothing else. (AI-assisted)
-		void set_firmware_missing(bool missing) { m_firmware_missing = missing; }
+		// `bad_file` is what it says instead when a PS3UPDAT.PUP was found and cannot be used (English, as game_entry::problem), or empty.
+		void set_firmware_missing(bool missing, std::string bad_file) { m_firmware_missing = missing; m_firmware_bad_file = std::move(bad_file); }
 
 		// The Game folders page (Settings > Library Settings, PS5SX3 TB8): the folders games are looked for in, as the program has them (the
 		// usual places that are there, ps5.yml's Game Folders, the ones added on the page), and the picker's look at the console's storage
@@ -960,6 +961,8 @@ namespace shelf
 		bool m_scanning = false;
 		std::vector<std::string> m_places;
 		bool m_firmware_missing = false;
+		std::string m_firmware_bad_file;
+		std::string firmware_missing_text() const;
 
 		// The Game folders page and its picker (TB8).
 		std::vector<game_folder> m_game_folders;    // set_game_folders()

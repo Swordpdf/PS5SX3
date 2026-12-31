@@ -18,6 +18,10 @@ namespace ps5::firmware
 	// The firmware version a PUP holds ("4.92"), or empty when it is not a usable PUP (`error` says why).
 	std::string pup_version(const std::string& path, std::string* error = nullptr);
 
+	// What an unusable PUP looks like, for the log: its size, and how much of it holds nothing but zeros. A copy that never finished (a drive pulled
+	// out too early) has the right size and ends in zeros; a damaged download does not. Reads the whole file. (AI-assisted)
+	std::string look_of(const std::string& path);
+
 	// The installed firmware's version, or empty.
 	std::string installed_version();
 

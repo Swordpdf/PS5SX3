@@ -1714,6 +1714,7 @@ namespace shelf
 	}
 
 	const char* const k_problem_no_ps1_emulator = "This PS1 game runs in the PS3 firmware's PS1 emulator, which is not installed: put PS3UPDAT.PUP (4.92 or newer) on a USB drive (or in the games folder) and choose Scan for games";
+	const char* const k_problem_bad_firmware_file = "The PS3UPDAT.PUP found is damaged, incomplete or not for the PS3, so the PS3 firmware is not installed. Download it again, copy it again and choose Scan for games";
 
 	std::string ps1_emulator_path()
 	{

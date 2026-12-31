@@ -2532,6 +2532,7 @@ namespace ps5::launcher
 			bool packages_stopped = false; // the person stopped installing: not again until "Scan for games" or the next start
 			std::atomic<bool> updates_done{false}; // PS5SX3 TB23: the scan's update pass ended (not cut by a game's start) in this run
 			std::atomic<bool> no_firmware{false};  // the last scan found no PS3 firmware (ui::set_firmware_missing)
+			std::atomic<bool> bad_pup{false};      // ... and the PS3UPDAT.PUP it found cannot be used
 
 			// The games' trophies (game key -> their sets), read on the scan's thread after each scan, and whether the interface has the
 			// newest yet. Every session's interface is given them when it starts (a session after a game reads them again).
@@ -2665,6 +2666,12 @@ namespace ps5::launcher
 
 		// (AI-assisted) What helps when the storage has no room for a package or an update (their own lines say which one it was).
 		constexpr const char* k_no_room = "There is not enough free space: free some, or move the game data to a drive (Settings > Library Settings > Game data location)";
+
+		// (AI-assisted) What a PS3 game says without the PS3 firmware: that the file for it is missing, or that the one found cannot be used.
+		const char* firmware_problem(const program& app)
+		{
+			return app.bad_pup ? shelf::k_problem_bad_firmware_file : k_no_firmware;
+		}
 
 		// ---- PS5SX3 TB15: the disc copy folder ----
 		// Where the PS5SX3 Helper copies PS3 discs: a setting of the shelf (Settings > Library Settings > Game folders, the square button on a
@@ -2988,7 +2995,7 @@ namespace ps5::launcher
 						{
 							if (g.problem.empty() && game_needs_firmware(g))
 							{
-								g.problem = k_no_firmware;
+								g.problem = firmware_problem(app);
 							}
 						}
 					}
@@ -3119,6 +3126,7 @@ namespace ps5::launcher
 					const package_pass pass = install_new_packages(cfg, stop, report, app.told, gate, library, frame_rate);
 					say(pass.summary, pass.stopped);
 					say_no_room(pass.no_room);
+					app.bad_pup = pass.bad_pup;
 					changed = pass.installed_ids;
 				}
 
@@ -3963,7 +3971,7 @@ namespace ps5::launcher
 					pending.clear();
 					have_pending = false;
 					ui.set_scanning(false);
-					ui.set_firmware_missing(app.no_firmware);
+					ui.set_firmware_missing(app.no_firmware, app.bad_pup ? shelf::k_problem_bad_firmware_file : "");
 				}
 
 				// The trophies read after a scan, at the same kind of moment (the interface keeps them by game key).
@@ -4942,7 +4950,7 @@ namespace ps5::launcher
 						if (game_needs_firmware(disc_entry))
 						{
 							ps5::log::info("LAUNCHER", "the disc item (%s) not started: %s", disc.id.c_str(), k_no_firmware);
-							ui.show_toast(ui.problem_text(k_no_firmware), 9.0f);
+							ui.show_toast(ui.problem_text(firmware_problem(app)), 9.0f);
 							break;
 						}
 #endif
@@ -5428,7 +5436,7 @@ namespace ps5::launcher
 				ps5::log::warning("LAUNCHER", "\"%s\" (%s) not started: %s (%s; <root>/flags/nofirmwarecheck starts it all the same)", game.title.c_str(),
 					game.title_id.c_str(), k_no_firmware, ps5::firmware::libraries_status() == ps5::firmware::libraries_state::incomplete ?
 					"the firmware's installation did not finish" : "no PS3 firmware");
-				app.notice = k_no_firmware;
+				app.notice = firmware_problem(app);
 				app.notice_problem = true;
 				continue;
 			}

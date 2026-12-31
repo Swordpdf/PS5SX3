@@ -218,6 +218,44 @@ namespace ps5::firmware
 		return version;
 	}
 
+	std::string look_of(const std::string& path)
+	{
+		const fs::file file(path);
+
+		if (!file)
+		{
+			return fmt::format("it cannot be opened: %s", fs::g_tls_error);
+		}
+
+		const u64 size = file.size();
+		std::vector<u8> piece(1u << 20);
+		u64 at = 0, zero = 0, last = 0; // read so far; of it in pieces of nothing but zeros; where the last piece with something in it ends
+
+		while (at < size)
+		{
+			const u64 n = file.read(piece.data(), std::min<u64>(piece.size(), size - at));
+
+			if (!n)
+			{
+				break; // (refused: File.cpp logs why)
+			}
+
+			at += n;
+
+			if (std::all_of(piece.begin(), piece.begin() + n, [](u8 b) { return b == 0; }))
+			{
+				zero += n;
+			}
+			else
+			{
+				last = at;
+			}
+		}
+
+		return fmt::format("%llu bytes, %llu of them read, %llu in MiB of nothing but zeros, the last other one ends at %llu", static_cast<unsigned long long>(size),
+			static_cast<unsigned long long>(at), static_cast<unsigned long long>(zero), static_cast<unsigned long long>(last));
+	}
+
 	std::string pup_guard_path()
 	{
 		return pup_path() + ".install-started";

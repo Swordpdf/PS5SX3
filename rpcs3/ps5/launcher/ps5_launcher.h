@@ -209,6 +209,7 @@ namespace ps5::launcher
 		size_t held = 0;       // PS5SX3 TB18.1: updates and DLC that wait for their disc's own data (ps5::pkg::decide_disc_data)
 		size_t fps_held = 0;   // PS5SX3 TB18.1: updates left out: past the last version their game's frame-rate patch fits (shelf::decide_update_hold)
 		bool no_room = false;  // a package did not go in because the storage has no room for it
+		bool bad_pup = false;  // the PS3 firmware is missing, and no PS3UPDAT.PUP that was found can be used
 	};
 
 	// PS5SX3 TB13: asked before each package (an update before its download) with about what it writes: false leaves it and the ones after it

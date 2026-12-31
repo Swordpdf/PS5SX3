@@ -114,6 +114,10 @@ namespace shelf
 	std::string ps1_emulator_path();
 	extern const char* const k_problem_no_ps1_emulator;
 
+	// What the PS3 games and the empty library page say when a PS3UPDAT.PUP was found and cannot be used. Before, only the log said it, and the
+	// screen went on asking for the file that lay there. (AI-assisted)
+	extern const char* const k_problem_bad_firmware_file;
+
 	// What the launcher decided about the game's recommended settings (shelf_defaults.h) for the file apply_game_options writes: without them (layers
 	// false) only the options chosen in the launcher are written; `comments` are lines for the header of the file, after the marker (what the
 	// recommended settings did for the game). A file with nothing to write has no header either (RPCS3 would not take a file without a setting).

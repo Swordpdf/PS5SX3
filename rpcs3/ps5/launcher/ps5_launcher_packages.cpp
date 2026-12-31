@@ -170,7 +170,7 @@ namespace ps5::launcher
 				{
 					licences.push_back(std::move(f));
 				}
-				else if (lower(entry.name) == "ps3updat.pup")
+				else if (lower(entry.name).starts_with("ps3updat") && ends_with_nocase(entry.name, ".pup")) // ("PS3UPDAT (1).PUP": what a browser calls a second download)
 				{
 					pups.push_back(std::move(f)); // the PS3's own place for it on a USB drive is PS3/UPDATE/PS3UPDAT.PUP
 				}
@@ -1304,7 +1304,8 @@ namespace ps5::launcher
 				{
 					if (told.insert("pup|" + f.path + "|" + error).second)
 					{
-						ps5::log::warning("FW", "%s is not a usable PS3 firmware file: %s", f.path.c_str(), error.c_str());
+						ps5::log::warning("FW", "%s is not a usable PS3 firmware file: %s (%s)", f.path.c_str(), error.c_str(), ps5::firmware::look_of(f.path).c_str());
+						firmware_line = shelf::k_problem_bad_firmware_file; // (unless another one can be used)
 					}
 
 					continue;
@@ -1319,6 +1320,8 @@ namespace ps5::launcher
 					best_version = version;
 				}
 			}
+
+			pass.bad_pup = best.empty();
 
 			if (!best.empty())
 			{
