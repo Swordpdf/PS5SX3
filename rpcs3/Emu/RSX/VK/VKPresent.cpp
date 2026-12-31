@@ -1342,7 +1342,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 				// m73b: the pacing. The game's frame interval in refreshes (n); the generated frame takes about half of it: once
 				// from n = 2 (60 fps on 120 Hz) to under 3.8 (45 fps is 2.67), twice from 3.8 (30 fps is 4.0) to under 5.8, three
-				// times above, with a margin before it goes back down so that a game held at 30 does not flap between 1 and 2.
+				// times above if the swapchain has 5 images (ps5_latency.h, most_repeats), with a margin before it goes back down so that a
+				// game held at 30 does not flap between 1 and 2.
 				// Too many would make the presents wait for the display and slow the game down; the interval then grows less than
 				// the presents need, and the count comes back down. At 60 Hz once.
 				const double hz = ps5::video::last_display_mode().hz;
@@ -1371,7 +1372,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 				else
 				{
 					const double half = fgs.interval_ms * hz / 1000.0 / 2.0;
-					while (fgs.repeats < 3 && half >= fgs.repeats + 0.9) fgs.repeats++;
+					const u32 most_repeats = ps5::latency::most_repeats(m_swapchain->get_swap_image_count());
+					while (fgs.repeats < most_repeats && half >= fgs.repeats + 0.9) fgs.repeats++;
 					while (fgs.repeats > 1 && half < fgs.repeats - 0.2) fgs.repeats--;
 				}
 
@@ -1529,7 +1531,10 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 						// the 3 generated ones are one more than the swapchain's 4.)
 						if (const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acquire_start).count(); r == 0 && waited > 2.0)
 						{
-							fgs.backlog = true;
+							// PS5SX3 (AI-assisted): with more than 3 images it can also have waited for the GPU while the queue empties by itself (the game's
+							// frame takes more refreshes than it brings presents): leaving out a generated frame would only make the motion uneven
+							fgs.backlog = m_swapchain->get_swap_image_count() <= 3 ||
+								!ps5::latency::queue_drains(fgs.interval_ms * hz / 1000.0, (generated > 1 ? generated : repeats) + 1);
 							fgs.stat_waits++;
 							fgs.stat_wait_max = std::max(fgs.stat_wait_max, waited);
 						}

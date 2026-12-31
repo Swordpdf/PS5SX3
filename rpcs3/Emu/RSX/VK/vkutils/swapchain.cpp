@@ -298,7 +298,8 @@ namespace vk
 		// generation presents (several images a game frame) or ps5.yml's Swapchain Images says otherwise.
 		const bool ps5_framegen = ps5::latency::framegen_active(ps5::framegen::wanted());
 		nb_swap_images = ps5::latency::choose_swapchain_images(surface_descriptors.minImageCount, surface_descriptors.maxImageCount,
-			swapchain_present_mode == VK_PRESENT_MODE_FIFO_KHR, ps5_framegen, ps5::latency::swapchain_images());
+			swapchain_present_mode == VK_PRESENT_MODE_FIFO_KHR, ps5_framegen, ps5::latency::swapchain_images(),
+			ps5::latency::most_presents(ps5::video::last_display_mode().hz, ps5::framegen::multiplier()));
 		ps5::latency::match_display(ps5::video::last_display_mode().hz);
 #endif
 

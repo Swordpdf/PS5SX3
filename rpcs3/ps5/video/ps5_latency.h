@@ -47,9 +47,18 @@ namespace ps5::latency
 	void add_limiter_wait_us(std::uint64_t us);
 	std::uint64_t take_limiter_wait_us();
 
+	// PS5SX3 (AI-assisted): the presents one of the game's frames brings with frame generation, at most. At 60 Hz the generated frame and the game's.
+	// Above 90 Hz the generated one is shown for two refreshes at 30 fps (VKPresent.cpp, `repeats`), or the multiplier's (ps5.yml "Frame Generation
+	// Multiplier") two or three generated ones for one refresh each.
+	inline std::uint32_t most_presents(double display_hz, std::uint32_t multiplier)
+	{
+		return display_hz <= 90.0 ? 2 : std::max<std::uint32_t>(multiplier, 3);
+	}
+
 	// The count of images to ask for. `min_count` and `max_count` are the surface's (max 0: no limit), `fifo` whether the present mode
-	// is FIFO, `framegen` whether frame generation presents, `setting` ps5.yml's Swapchain Images (0: automatic).
-	inline std::uint32_t choose_swapchain_images(std::uint32_t min_count, std::uint32_t max_count, bool fifo, bool framegen, std::uint32_t setting)
+	// is FIFO, `framegen` whether frame generation presents, `setting` ps5.yml's Swapchain Images (0: automatic), `presents` most_presents().
+	inline std::uint32_t choose_swapchain_images(std::uint32_t min_count, std::uint32_t max_count, bool fifo, bool framegen, std::uint32_t setting,
+		std::uint32_t presents = 2)
 	{
 		std::uint32_t want;
 
@@ -66,7 +75,10 @@ namespace ps5::latency
 		{
 			// TB11.1: frame generation too. With RPCS3's 4 the queue stayed full (TB11 reports: every present waited a refresh for an
 			// image, 429 of 429 in 10 s), 3 refreshes of lag after the frame; 3 keep one on screen, one queued and one drawn.
-			want = std::max<std::uint32_t>(min_count, 3);
+			// PS5SX3 (AI-assisted): 3 are one for each of two presents and the one on screen. At three presents a frame (30 fps on a 120 Hz display) the
+			// game's own frame found none: the RSX thread waited for the GPU and then for the next refresh, 8 to 15 ms of every frame in 1.0's
+			// reports (2 at 60 Hz), so the two worked in turns instead of at once, and a game that dipped once could stay at 20 fps.
+			want = std::max<std::uint32_t>(min_count, presents + 1);
 		}
 		else
 		{
@@ -82,6 +94,20 @@ namespace ps5::latency
 		}
 
 		return want;
+	}
+
+	// PS5SX3 (AI-assisted): the refreshes a generated frame may be shown for on a display above 90 Hz: one of the `images` is on screen and one is for the
+	// game's own frame. With 4 images a third one (below 21 fps) would make the RSX thread wait for the display at every frame again.
+	inline std::uint32_t most_repeats(std::uint32_t images)
+	{
+		return images > 4 ? 3 : 2;
+	}
+
+	// PS5SX3 (AI-assisted): whether the FIFO queue empties by itself: the game's frame takes more `refreshes` than it brings presents. A present that waits
+	// for an image then waits for the GPU, not for a queue that stays full.
+	inline bool queue_drains(double refreshes, std::uint32_t presents)
+	{
+		return refreshes - static_cast<double>(presents) >= 0.5;
 	}
 
 	// The renderer's frames in flight (VKGSRender's frame contexts: frames recorded and submitted, not yet known drawn) for a swapchain of
