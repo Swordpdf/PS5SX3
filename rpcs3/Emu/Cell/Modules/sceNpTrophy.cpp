@@ -646,14 +646,21 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 		return SCE_NP_TROPHY_ERROR_PROCESSING_ABORTED;
 	}
 
-	// PS5SX3: from here to lv2_obj::sleep() below the thread only does host work (the trophy pack written to dev_hdd0 and the old copy
+	// PS5SX3: from here to the events below the thread only does host work (the trophy pack written to dev_hdd0 and the old copy
 	// removed, TROPUSR.DAT read, the RPCN sync) and reads no guest memory. Without cpu_flag::wait it stays a running PPU thread for
 	// vm::writer_lock, whose last loop waits for every such thread to set the flag: every SPU PUTLLC and every allocation waits for this
 	// install. On a console with slow storage that took 14-18 s (12-16 s of it the install) and the game flipped no frame (TB6 hang.log:
 	// God of War: Ascension BCES01741, BCUS98232 and BCJS37008 on 3 consoles, Skate 3, BCES01893; SPU threads in writer_lock's wait loop,
 	// TrophyUtil::TrophyUnlock in TRPLoader::Install -> fs::remove_all). On consoles where the install is fast it took 2.3-3.1 s, no stall.
 	// The flag is cleared by the check_state() that follows the HLE call.
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): sleep() sets the flag and also gives the thread's turn to the game's other PPU threads. With the flag alone it kept
+	// its turn, and the thread that draws waited for one: in 7 of 1.0's freeze reports (7 consoles) for 8 to 34 s, while a set was read from a
+	// slow disc, written or compared with RPCN (Gran Turismo 6, Skate 3, Asura's Wrath, Drakengard 3, LittleBigPlanet 2).
+	lv2_obj::sleep(ppu);
+#else
 	ppu.state += cpu_flag::wait;
+#endif
 
 	std::unique_lock lock2(trophy_manager.mtx);
 
