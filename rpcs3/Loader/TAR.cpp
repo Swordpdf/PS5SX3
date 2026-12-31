@@ -328,6 +328,7 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 				std::unique_ptr<named_thread<std::function<void()>>> async_reader;
 
 				atomic_t<usz> filedata_read_pos = 0, filedata_write_pos = 0;
+				bool is_unreadable = false;
 
 				while (!should_ignore && filesize)
 				{
@@ -377,7 +378,23 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 
 					while (filedata_read_pos == filedata_write_pos)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 (AI-assisted): the reading thread has ended on an error (the archive is damaged or ends too early): nothing more will
+						// come. Without this the loading screen stood still for good.
+						if (async_reader && *async_reader == thread_state::errored)
+						{
+							is_unreadable = true;
+							break;
+						}
+#endif
 						std::this_thread::yield();
+					}
+
+					if (is_unreadable)
+					{
+						tar_log.error("TAR Loader: %s cannot be read to its end (0x%x of 0x%x bytes)", name, filedata_write_pos * chunk_size, filesize);
+						async_reader.reset();
+						break;
 					}
 
 					const auto data_span = get_span_at(filedata_write_pos);
@@ -407,6 +424,11 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 					// Restore m_ar
 					*m_ar = std::move(*file_data);
 					m_ar->m_max_data = restore_limit;
+				}
+
+				if (is_unreadable)
+				{
+					return false;
 				}
 
 				if (should_ignore)
