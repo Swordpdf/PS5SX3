@@ -68,9 +68,10 @@ Core:
   # The RPCS3 wiki's (TB17.3).
   Sleep Timers Accuracy: "As Host"
   Accurate PPU 128-byte Reservation Op Max Length: -1
-  # TB18.1: the tester's (RPCS3's default: Safe), in all 11 sessions above; not measured on its own. Mega broke an SPU program of Mortal
-  # Kombat Komplete Edition (config_BLES01508.yml); ProStreet's sessions with it logged no "Invalid code".
-  SPU Block Size: Mega
+  # After 1.0 (AI-assisted, 2026-12-31): no SPU Block Size here, so RPCS3's default, Safe. TB18.1 to 1.0 had the tester's Mega, which was not
+  # measured on its own. Starts in the reports of 1.0 that ended in the crash of the SPU jobs (above): held at 30, 1 of 7 with Mega and none
+  # of 11 with Safe (5 consoles, 88 minutes); at about 60, 41 of 56 and 3 of 6. Too few to prove it, but Safe costs this game no speed: the
+  # medians of 59.7-59.9 fps in TB14.2 and TB15.2 (the table above) were with it.
 Video:
   # PS5SX3 (AI-assisted, 2026-12-31): 30, for the assert (above); TB18.1 had 60.
   Frame limit: "30"
