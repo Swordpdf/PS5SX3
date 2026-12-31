@@ -94,7 +94,14 @@ PS5:
   # 30); with it off at frame limit 60 3 of 3 went through (3 consoles). Its own stop is an empty FIFO (last label 0x60300400 = 2) with the
   # main thread in a sys_timer_usleep loop, not Battlefield 3's label 67. Displays of 100 Hz and more: untested (the 3 sessions at 120 Hz
   # had frame limit 30); off as a precaution.
-  Frame Generation Off Required: "BLES01275 BLUS30762 NPEB00723 NPUB30742 NPJB00202 BLAS50380 BLJM60384 NPHB00491 BLES02039 BLUS31440 BLES01298 BLUS30757 NPUB30664 NPEB00851"
+  # 2026-12-31 (AI-assisted): Army of TWO The Devil's Cartel and Medal of Honor Warfighter, left out above for too few sessions: in the 95
+  # reports of 1.0 (46 consoles) the picture stood still for good, or the game ended with "Dead FIFO commands queue state", about half a second
+  # after the end of a level or chapter: 19 of the 36 with frame generation running, none of the 16 with it off. The command queue broke in 39
+  # of the reports (27 consoles): 36 of the 67 whose last session had it on or on Auto (4.0 h of play), 3 of the 28 with it off (2.3 h), with
+  # and without the 60 FPS patch. One console froze twice with it and got through three times without. The game goes on to its next command
+  # list while the RSX still waits for the screen in the last one's flip.
+  # Army of TWO: BLES01763 BLUS31069 NPUB30987 NPEB01216 NPEB01217, the demo NPEB90470 NPUB90862; Warfighter: BLES01636 BLUS30990 NPUB30759.
+  Frame Generation Off Required: "BLES01275 BLUS30762 NPEB00723 NPUB30742 NPJB00202 BLAS50380 BLJM60384 NPHB00491 BLES02039 BLUS31440 BLES01298 BLUS30757 NPUB30664 NPEB00851 BLES01763 BLUS31069 NPUB30987 NPEB01216 NPEB01217 NPEB90470 NPUB90862 BLES01636 BLUS30990 NPUB30759"
   # TB18 (proposal): frame generation is off for these games on a display below 100 Hz whatever is chosen (the game's own row, Settings >
   # Display, ps5.yml's Frame Generation, Auto): they run at 60 without it and count their time in frames, so its hold at 30 real frames
   # halves the game's speed, not only its frames (ps5/launcher/ps5_launcher_framegen.h). PlayStation All-Stars Battle Royale (US, EU, the
