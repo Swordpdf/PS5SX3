@@ -103,6 +103,23 @@ namespace
 		return fps && fps != 30 && fps != 50 && fps != 60;
 	}
 
+	// The player's own frame limit: the one frame generation put aside while its own ("Frame Generation Limit") is in use, otherwise the one in use.
+	// That one the in-game menu may have changed since frame generation came on; so what goes back when it goes off is this, not saved_limit.
+	frame_limit_type ps5_framegen_own_limit(const ps5_framegen_state& s)
+	{
+		const frame_limit_type now = g_cfg.video.frame_limit.get();
+		return s.saved && s.applied_limit && s.applied_limit != umax && now == ps5_framegen_limit_type(s.applied_limit) ? s.saved_limit : now;
+	}
+
+	// The V-Sync frame generation changed goes back, unless the in-game menu changed it since.
+	void ps5_framegen_put_back_vsync(const ps5_framegen_state& s)
+	{
+		if (g_cfg.video.vsync.get() == vsync_mode::full)
+		{
+			g_cfg.video.vsync.set(s.saved_vsync);
+		}
+	}
+
 	ps5_framegen_state& ps5_fg()
 	{
 		static ps5_framegen_state s;
@@ -168,13 +185,13 @@ void ps5_framegen_release()
 
 	if (s.saved)
 	{
-		g_cfg.video.frame_limit.set(s.saved_limit);
+		g_cfg.video.frame_limit.set(ps5_framegen_own_limit(s));
 		g_cfg.video.second_frame_limit.set(s.saved_second_limit);
 	}
 
 	if (s.display_held)
 	{
-		g_cfg.video.vsync.set(s.saved_vsync);
+		ps5_framegen_put_back_vsync(s);
 	}
 
 	s = {};
@@ -902,7 +919,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 				// game that asks for 60 is held at 30, one vblank of every two counted as the limiter's sleep, and the hint and the checks turn frame
 				// generation off. A game that queues 2 or more frames ahead of its flips is held back a vblank at most of them and looks ready early
 				// to the hint: the check finds it at 30 by itself and turns frame generation on again (about 5 checks in 15 minutes, as before TB18).
-				const frame_limit_type own_limit = fgs.active && fgs.saved ? fgs.saved_limit : g_cfg.video.frame_limit.get();
+				const frame_limit_type own_limit = ps5_framegen_own_limit(fgs);
 				const double own_second = fgs.active && fgs.saved ? fgs.saved_second_limit : static_cast<double>(g_cfg.video.second_frame_limit.get());
 				const bool limited_to_30 = own_limit == frame_limit_type::_30 ||
 					((own_limit == frame_limit_type::_auto || own_limit == frame_limit_type::_ps3) && g_cfg.video.vblank_rate.get() <= 30) ||
@@ -1025,7 +1042,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			}
 			else
 			{
-				g_cfg.video.vsync.set(fgs.saved_vsync);
+				ps5_framegen_put_back_vsync(fgs);
 			}
 		}
 
@@ -1044,8 +1061,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			}
 			else if (!want && fgs.saved)
 			{
+				g_cfg.video.frame_limit.set(ps5_framegen_own_limit(fgs));
 				fgs.saved = false;
-				g_cfg.video.frame_limit.set(fgs.saved_limit);
 				g_cfg.video.second_frame_limit.set(fgs.saved_second_limit);
 			}
 
