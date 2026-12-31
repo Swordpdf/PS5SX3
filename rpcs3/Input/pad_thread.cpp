@@ -62,6 +62,18 @@ namespace rsx
 	void set_native_ui_flip();
 }
 
+// The pause between two reads of the controllers, in microseconds.
+static u64 get_pad_sleep()
+{
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): the menu over a game offers 0, and the loops below then never wait: a whole core for each of their threads,
+	// for input that is half a millisecond newer. A quarter of a millisecond is the least here.
+	return std::max<u64>(g_cfg.io.pad_sleep, 250);
+#else
+	return g_cfg.io.pad_sleep;
+#endif
+}
+
 struct pad_setting
 {
 	u32 port_status = 0;
@@ -520,7 +532,7 @@ void pad_thread::operator()()
 						handler->process();
 					}
 
-					u64 pad_sleep = g_cfg.io.pad_sleep;
+					u64 pad_sleep = get_pad_sleep();
 
 					if (Emu.IsPaused())
 					{
@@ -551,7 +563,7 @@ void pad_thread::operator()()
 
 					handler->process();
 
-					u64 pad_sleep = g_cfg.io.pad_sleep;
+					u64 pad_sleep = get_pad_sleep();
 
 					if (Emu.IsPaused())
 					{
@@ -736,7 +748,7 @@ void pad_thread::operator()()
 			});
 		}
 
-		u64 pad_sleep = g_cfg.io.pad_sleep;
+		u64 pad_sleep = get_pad_sleep();
 
 		if (Emu.GetStatus(false) == system_state::paused)
 		{
