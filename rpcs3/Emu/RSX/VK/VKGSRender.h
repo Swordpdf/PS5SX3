@@ -228,6 +228,7 @@ private:
 	u64 m_ps5_oom_log_ms = 0;       // when the last line about them was logged (steady clock, ms)
 	bool ps5_oom_round_begin();
 	void ps5_oom_round_end(u64 vk_bytes_before);
+	u32 m_ps5_relief_depth = 0;     // (AI-assisted) rounds of on_vram_exhausted running inside one another
 
 	// ps5sx3-tod-rsx "RSX Fast Paths: vring" (VKVertexBuffers.cpp): at a frame's first draw, the attribute ring grown for vkeep's entries.
 	void ps5_vring_check();

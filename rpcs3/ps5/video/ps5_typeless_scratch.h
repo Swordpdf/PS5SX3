@@ -42,11 +42,19 @@ namespace ps5::typeless_scratch
 		return { convert_x + convert_w, src_y + src_h };
 	}
 
-	// vk::get_typeless_helper rounds both sides up to 256 (Emu/RSX/VK/vkutils/scratch.cpp) before vk::image::validate compares the longer one
-	// with the GPU's maxImageDimension2D.
+	// The side of the scratch image vk::get_typeless_helper makes for a request (Emu/RSX/VK/vkutils/scratch.cpp): rounded up to 256, before
+	// vk::image::validate compares the longer one with the GPU's maxImageDimension2D, and never 0 (AI-assisted).
+	//
+	// Why never 0: a copy between formats that comes to nothing (blitter::scale_image: a strip one texel wide into a picture of twice the bytes,
+	// int(1 * 0.5)) asks for its scratch image first and looks whether it is empty after that. An image without a width needs 0 bytes, the
+	// allocator refuses that with VK_ERROR_INITIALIZATION_FAILED, and the PS5 takes that for video memory running out (vkutils/memory.cpp,
+	// recoverable_alloc_error): the relief updates the stale render targets, the one at hand among them, which asks for the same image again,
+	// until the RSX thread's stack is used up and the game is gone without a line in the log. 3D Dot Game Heroes, the King's Room: 18 of the 21
+	// reports of 1.0 that got there end within 3 seconds; the two at 300 % went on, where the strip is 3 wide. When an image of the format
+	// is there already, the same copy logs "Blit request consists of an empty region descriptor!" and the game goes on; that is what happens now.
 	constexpr std::uint32_t made_side(std::uint32_t side)
 	{
-		return (side + 255u) & ~255u;
+		return side ? (side + 255u) & ~255u : 256u;
 	}
 
 	constexpr bool fits(extent e, std::uint32_t limit)

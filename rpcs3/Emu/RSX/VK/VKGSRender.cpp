@@ -33,6 +33,7 @@ void ps5_layout_reset();      // VKDraw.cpp (m67)
 
 #include "../Program/SPIRVCommon.h"
 
+#include "Utilities/deferred_op.hpp"
 #include "util/asm.hpp"
 #include <vulkan/vulkan_core.h>
 
@@ -1085,6 +1086,16 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 {
 	ensure(!vk::is_uninterruptible() && rsx::get_current_renderer()->is_current_thread());
 
+#ifdef RPCS3_PLATFORM_PS5
+	// (AI-assisted) One of the steps below, the update of the stale render targets, can need memory itself: a scratch image for a copy between
+	// formats. When that image gets none either, this is called again from inside. That can still help, there is more to give back; but it
+	// starts with the same render target, and a request that no memory can help went round like this until the RSX thread's 2 MiB of stack
+	// were used up and the game was gone without a line. So from the fourth round inside one another on, the render targets are left alone, and
+	// the log names the allocation that failed (vkutils/memory.cpp).
+	const bool ps5_leave_targets = m_ps5_relief_depth++ >= 3;
+	const utils::deferred_op ps5_relief_over([this]() { m_ps5_relief_depth--; });
+#endif
+
 	bool texture_cache_relieved = false;
 	if (severity >= rsx::problem_severity::fatal)
 	{
@@ -1144,6 +1155,13 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 	}
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5_leave_targets)
+	{
+		// A round deep inside others, see above
+	}
+	else
+#endif
 	// Moderate severity and higher also starts removing stale render target objects
 	if (m_rtts.handle_memory_pressure(*m_current_command_buffer, severity))
 	{

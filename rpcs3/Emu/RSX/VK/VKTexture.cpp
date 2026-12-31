@@ -1594,6 +1594,15 @@ namespace vk
 				src_area.x2 = static_cast<int>(src_area.width() * xfer_info.src_scaling_hint);
 				src_area.x1 = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+				// (AI-assisted) Nothing is left of a strip that is narrower than one texel of the other format: no copy without a width is recorded for it
+				if (src_area.x2 < 1 || src_area.y2 < 1)
+				{
+					rsx_log.error("Blit request consists of an empty region descriptor!");
+					return;
+				}
+#endif
+
 				// Transfer bits from src to typeless src
 				real_src = vk::get_typeless_helper(format, rsx::classify_format(xfer_info.src_gcm_format), src_area.width(), src_area.height());
 				real_src->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1617,6 +1626,15 @@ namespace vk
 				dst_area.y1 = 0;
 				dst_area.x2 = static_cast<int>(dst_area.width() * xfer_info.dst_scaling_hint);
 				dst_area.x1 = 0;
+
+#ifdef RPCS3_PLATFORM_PS5
+				// (AI-assisted) Nothing is left of a strip that is narrower than one texel of the other format: no copy without a width is recorded for it
+				if (dst_area.x2 < 1 || dst_area.y2 < 1)
+				{
+					rsx_log.error("Blit request consists of an empty region descriptor!");
+					return;
+				}
+#endif
 
 				// Account for possibility where SRC is typeless and DST is typeless and both map to the same format
 				auto required_height = dst_area.height();
