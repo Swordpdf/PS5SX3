@@ -47,4 +47,8 @@ namespace ps5::hangwatch
 	// PS5SX3 TB19.2: called from the watch's thread once a second while a running game flips no frame (`frames` flipped so far, `still`
 	// seconds without a new one), after that second's snapshot if there was one. Set it before start(); may be empty.
 	void set_stall_hook(std::function<void(std::uint64_t frames, unsigned still)> hook);
+
+	// RPCS3-PS5 (AI-assisted): what a snapshot ends with (ps5_guest_state.h: what the game's own threads wait for): called with the function
+	// that writes a line to logs/hang.log. Set it before start(); null: nothing.
+	void set_guest_lines(void (*write)(void (*line)(const char* text)));
 }

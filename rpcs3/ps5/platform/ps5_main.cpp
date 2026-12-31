@@ -46,6 +46,7 @@
 #include "ps5/platform/ps5_yml_retire.h"
 #include "ps5/platform/ps5_firmware.h"
 #include "ps5/platform/ps5_hostprof.h"
+#include "ps5/platform/ps5_guest_state.h"
 #include "ps5/platform/ps5_hangwatch.h"
 #include "ps5/platform/ps5_stop_rules.h"
 #include "ps5/platform/ps5_pkg.h"
@@ -4774,6 +4775,7 @@ int main(int argc, char** argv)
 	});
 
 	// m73c: the hang watch (ps5/platform/ps5_hangwatch.h)
+	ps5::hangwatch::set_guest_lines(ps5::gueststate::write);
 	ps5::hangwatch::start(frontend.hang_watch_seconds,
 		[]() -> u64
 		{

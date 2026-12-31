@@ -126,6 +126,7 @@ namespace
 	std::function<u64()> g_frames;
 	std::function<bool()> g_running;
 	std::function<void(u64, unsigned)> g_stall_hook; // PS5SX3 TB19.2 (set_stall_hook)
+	void (*g_guest_lines)(void (*line)(const char* text)) = nullptr; // set_guest_lines
 	pthread_t g_thread{};
 	pthread_mutex_t g_snapshot_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -438,6 +439,11 @@ namespace ps5::hangwatch
 		g_stall_hook = std::move(hook);
 	}
 
+	void set_guest_lines(void (*write)(void (*line)(const char* text)))
+	{
+		g_guest_lines = write;
+	}
+
 	void start(unsigned seconds, std::function<std::uint64_t()> frames, std::function<bool()> running, unsigned test_seconds)
 	{
 		if (!seconds || g_seconds || !install())
@@ -614,6 +620,14 @@ namespace ps5::hangwatch
 		}
 
 		hlog("  CPU in the next second (threads with 5 ms or more: %u): %s", busy, at ? line : "none");
+
+		// 3. The game's side, last: all of the above is in the file by then. In hang.log only: a report has it, and boot.log's lines also go out
+		// through the console's serial port, which up to 184 lines of 1.2 KB would hold this thread's seconds up for.
+		if (g_guest_lines)
+		{
+			g_guest_lines(hang_write);
+		}
+
 		flush_if_free();
 		pthread_mutex_unlock(&g_snapshot_mutex);
 	}
