@@ -2,7 +2,8 @@
 # configuration, with the options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
 # After 1.0 (AI-assisted): RPCS3's config database has no entry for this edition (a newer version neither); these are the settings it gives the
 # ten others (game_configs_wiki). Reports of 1.0: this edition froze in all 5 sessions that can be judged (2 consoles, 32 to 172 s into play),
-# two of them with Write and Read Color Buffers turned on by hand; the others, with the settings, in 2 of 43. None is required, as there.
+# two of them with Write and Read Color Buffers turned on by hand; the others, with the settings, in 2 of 43. Accurate RSX reservation
+# access is required, as for every game the database recommends it for (shelf_merge.h, with_database_required).
 Video:
   Write Color Buffers: true
   Read Color Buffers: true
@@ -11,4 +12,4 @@ Video:
   Relaxed ZCULL Sync: false
   Handle RSX Memory Tiling: true
 Core:
-  Accurate RSX reservation access: true
+  Accurate RSX reservation access: true  # required

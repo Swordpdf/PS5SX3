@@ -417,6 +417,39 @@ namespace shelf
 		}
 	}
 
+	std::string with_database_required(std::string shipped, const std::string& database)
+	{
+		constexpr const char* key = "Accurate RSX reservation access";
+
+		// What a file says about the setting, or nothing.
+		const auto said = [&](const std::string& text) -> std::string
+		{
+			const YAML::Node root = load_map(text);
+
+			if (!root.IsDefined())
+			{
+				return {};
+			}
+
+			const YAML::Node core = root["Core"];
+
+			if (!core.IsDefined() || !core.IsMap())
+			{
+				return {};
+			}
+
+			const YAML::Node value = core[key];
+			return value.IsDefined() && value.IsScalar() ? value.Scalar() : std::string{};
+		};
+
+		if (said(database) == "true" && said(shipped).empty())
+		{
+			shipped += "\nCore:\n  " + std::string(key) + ": true  # required\n";
+		}
+
+		return shipped;
+	}
+
 	required_settings required_from_shipped(const std::string& shipped, const std::map<std::string, std::string>& chosen)
 	{
 		std::vector<std::string> sections;

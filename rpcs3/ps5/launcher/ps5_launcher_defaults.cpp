@@ -69,18 +69,27 @@ namespace ps5::launcher
 		}
 
 		// PS5SX3 TB11: the settings the game needs to run (the "# required" lines of the title's file for it, shelf_merge.h), but those the person
-		// chose on the sheet (`chosen`).
+		// chose on the sheet (`chosen`). After 1.0 (AI-assisted): and the config database's "Accurate RSX reservation access" (shelf_merge.h,
+		// with_database_required).
 		shelf::required_settings title_required(const shelf::game_entry& game, const std::map<std::string, std::string>& chosen)
 		{
-			if (!game.title_id.empty())
+			if (game.title_id.empty())
 			{
-				if (const fs::file file = ps5::titlefiles::open(with_slash(game_configs_dir()) + "config_" + game.title_id + ".yml"); file && file.size() <= (4u << 20))
-				{
-					return shelf::required_from_shipped(file.to_string(), chosen);
-				}
+				return {};
 			}
 
-			return {};
+			const auto text_in = [&](const std::string& dir) -> std::string
+			{
+				if (dir.empty())
+				{
+					return {};
+				}
+
+				const fs::file file = ps5::titlefiles::open(with_slash(dir) + "config_" + game.title_id + ".yml");
+				return file && file.size() <= (4u << 20) ? file.to_string() : std::string{};
+			};
+
+			return shelf::required_from_shipped(shelf::with_database_required(text_in(game_configs_dir()), text_in(game_configs_wiki_dir())), chosen);
 		}
 
 		// A scalar setting of a configuration file: "Video", "Vblank Rate".
