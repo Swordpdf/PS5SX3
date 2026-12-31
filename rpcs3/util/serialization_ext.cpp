@@ -793,6 +793,7 @@ struct compressed_zstd_stream_data
 {
 	ZSTD_DCtx* m_zd{};
 	ZSTD_DStream* m_zs{};
+	usz m_zd_error{}; // PS5SX3: the error of the last call that read the state (0: none)
 	lf_queue<std::vector<u8>> m_queued_data_to_process;
 	lf_queue<std::vector<u8>> m_queued_data_to_write;
 };
@@ -1062,6 +1063,15 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 
 		ar.data.resize(new_size);
 		ar.data.resize(this->read_at(ar, old_size + ar.data_offset, data ? const_cast<void*>(data) : ar.data.data() + old_size, ar.data.size() - old_size) + old_size);
+
+		// PS5SX3: less is there than was asked for. The serial's own check ends the program next and cannot say why (inFamous: the same file
+		// failed twice), so this does: a file that ends too early, or one that zstd cannot read on, and about where in it. (Not at the limit the
+		// archive reader sets for one of its files: it skips past that to the next 512 bytes.)
+		if (ar.data.size() < std::min<usz>(read_limit, old_size + read_past_buffer))
+		{
+			sys_log.error("Savestate: 0x%x byte(s) wanted at 0x%x, but the state can be read to 0x%x only (%s, at 0x%x of the file's 0x%x bytes)", size, pos, ar.data_offset + ar.data.size(),
+				m_stream->m_zd_error ? ZSTD_getErrorName(m_stream->m_zd_error) : "the file ends", m_file_read_index - (m_stream_data.size() - m_stream_data_index), m_file->size());
+		}
 	}
 
 	return true;
@@ -1104,6 +1114,8 @@ usz compressed_zstd_serialization_file_handler::read_at(utils::serial& ar, usz r
 			ZSTD_inBuffer ins{next_in, is_first ? 0 : avail_in, 0};
 
 			const usz res = ZSTD_decompressStream(m_zd, &outs, &ins);
+
+			m_stream->m_zd_error = ZSTD_isError(res) ? res : 0; // PS5SX3: for handle_file_op's message
 
 			if (ZSTD_isError(res))
 			{
