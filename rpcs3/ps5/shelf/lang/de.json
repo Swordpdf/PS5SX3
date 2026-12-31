@@ -242,6 +242,7 @@
   "The copy of this game is not finished: once it is, choose Scan for games": "Dieses Spiel ist noch nicht fertig kopiert: Warten Sie das Ende ab, dann Nach Spielen suchen wählen",
   "This game's drive is not connected: connect it, and its games are in the list again": "Das Laufwerk dieses Spiels ist nicht verbunden: Verbinden Sie es, dann sind seine Spiele wieder in der Liste",
   "This game's files are no longer there: they were moved, renamed or deleted": "Die Dateien dieses Spiels sind nicht mehr da: Sie wurden verschoben, umbenannt oder gelöscht",
+  "The game's files are damaged or not complete: copy or install the game again": "Die Dateien des Spiels sind beschädigt oder unvollständig: Kopieren oder installieren Sie das Spiel erneut",
   "An install disc: it has no game of its own, and its packages are installed: start the games it installed or updated from the Library": "Installations-Disc: Sie enthält kein eigenes Spiel, und ihre Pakete sind installiert: Starten Sie die Spiele, die sie installiert oder aktualisiert hat, in der Bibliothek",
   "This game has a configuration file of its own: the options chosen here are applied over it.": "Dieses Spiel hat eine eigene Konfigurationsdatei: Die hier gewählten Optionen werden darüber angewendet.",
   "This game has no title ID, so the options chosen here are not used.": "Dieses Spiel hat keine Titel-ID: Die hier gewählten Optionen werden nicht verwendet.",

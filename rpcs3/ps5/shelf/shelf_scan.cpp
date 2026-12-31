@@ -1880,6 +1880,7 @@ namespace shelf
 	const char* const k_problem_image_without_key = k_problem_no_key;
 	const char* const k_problem_drive_gone = "This game's drive is not connected: connect it, and its games are in the list again";
 	const char* const k_problem_files_gone = "This game's files are no longer there: they were moved, renamed or deleted";
+	const char* const k_problem_damaged = "The game's files are damaged or not complete: copy or install the game again";
 
 	bool image_program_reads(const std::string& path)
 	{

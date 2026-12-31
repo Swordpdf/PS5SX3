@@ -242,6 +242,7 @@
   "The copy of this game is not finished: once it is, choose Scan for games": "Копирование этой игры ещё не закончено: когда оно завершится, выберите «Найти игры»",
   "This game's drive is not connected: connect it, and its games are in the list again": "Накопитель с этой игрой не подключён: подключите его, и его игры снова появятся в списке",
   "This game's files are no longer there: they were moved, renamed or deleted": "Файлов этой игры больше нет на месте: их переместили, переименовали или удалили",
+  "The game's files are damaged or not complete: copy or install the game again": "Файлы игры повреждены или неполны: скопируйте или установите игру заново",
   "An install disc: it has no game of its own, and its packages are installed: start the games it installed or updated from the Library": "Установочный диск: своей игры на нём нет, а его пакеты установлены: запускайте установленные или обновлённые им игры из Библиотеки",
   "This game has a configuration file of its own: the options chosen here are applied over it.": "У этой игры есть собственный файл конфигурации: выбранные здесь параметры применяются поверх него.",
   "This game has no title ID, so the options chosen here are not used.": "У этой игры нет идентификатора, поэтому выбранные здесь параметры не используются.",

@@ -3122,6 +3122,21 @@ namespace
 	{
 		const std::string path = resolve_boot_path(target.path);
 
+		// (AI-assisted) What the launcher tells the person of a game that is not there ("not found" alone gave no reason): the list of games was made
+		// before the drive was taken off, half of the 74 such starts with 1.0, or before the game's folder was moved, renamed or deleted. (A drive that
+		// just dropped out can still be mounted: it answers with an error of its own then, "Device not configured", not with "Not found".)
+		const auto gone_problem = [&target, &path]() -> const char*
+		{
+			fs::stat_t st{};
+			const std::string drive = ps5::hdd0::drive_of(target.path);
+			const bool error = !drive.empty() && !fs::get_stat(path, st) && fs::g_tls_error == fs::error::unknown;
+			const std::string answer = error ? fmt::format("%s", fs::g_tls_error) : std::string();
+			const bool drive_gone = error || (!drive.empty() && !ps5::hdd0::mounted(drive));
+			ps5::log::info("BOOT", "%s", error ? (drive + " does not answer: " + answer).c_str() : drive_gone ? (drive + ": no drive is connected there").c_str() :
+				"it was moved, renamed or deleted since the last look for games");
+			return drive_gone ? shelf::k_problem_drive_gone : shelf::k_problem_files_gone;
+		};
+
 		if (path.empty() || (!fs::is_file(path) && !fs::is_dir(path)))
 		{
 			ps5::log::error("BOOT", "%s: not found (as %s)", target.path.c_str(), path.empty() ? "an unmounted PS3 path" : path.c_str());
@@ -3131,12 +3146,7 @@ namespace
 				ps5::platform::notify("RPCS3: game not found: " + ascii(target.path));
 			}
 
-			// (AI-assisted) What the launcher tells the person ("not found" alone gave no reason): the list of games was made before the drive was
-			// taken off, half of the 74 such starts with 1.0, or before the game's folder was moved, renamed or deleted.
-			const std::string drive = ps5::hdd0::drive_of(target.path);
-			const bool drive_gone = !drive.empty() && !ps5::hdd0::mounted(drive);
-			ps5::log::info("BOOT", "%s", drive_gone ? (drive + ": no drive is connected there").c_str() : "it was moved, renamed or deleted since the last look for games");
-			return {"not found", false, false, false, 0.0, false, drive_gone ? shelf::k_problem_drive_gone : shelf::k_problem_files_gone};
+			return {"not found", false, false, false, 0.0, false, gone_problem()};
 		}
 
 		// PS5SX3 TB19: the previous game's dedicated PPU core, if it did not end through the end of this function
@@ -3210,8 +3220,9 @@ namespace
 		// /dev_hdd0/game/<ID>/...; RPCS3 finds such a game again through games.yml by that ID, and without it looked in dev_hdd0 only
 		// ("Failed to open executable", then a fatal error restoring the game's open files: GTA IV's EU version from the owner's savestate).
 		std::string savestate_title_id;
+		const bool savestate = path.ends_with(".SAVESTAT") || path.ends_with(".SAVESTAT.zst");
 
-		if (path.ends_with(".SAVESTAT") || path.ends_with(".SAVESTAT.zst"))
+		if (savestate)
 		{
 			const std::string dir = fs::get_parent_dir(path);
 			savestate_title_id = dir.substr(dir.find_last_of('/') + 1);
@@ -3277,9 +3288,25 @@ namespace
 				: result == game_boot_result::invalid_file_or_folder ? shelf::start_error::invalid_file
 				: result == game_boot_result::nothing_to_boot ? shelf::start_error::nothing_to_boot : shelf::start_error::other; // (PS5SX3 TB25)
 			// (An incomplete image and a missing key are said by the launcher's message too: until 1.0 it had only RPCS3's words for them. AI-assisted)
-			const shelf::start_failure failure = truncated ? shelf::start_failure{shelf::incomplete_image_problem(shortage), {}}
+			shelf::start_failure failure = truncated ? shelf::start_failure{shelf::incomplete_image_problem(shortage), {}}
 				: no_key ? shelf::start_failure{shelf::k_problem_image_without_key, {}}
 				: shelf::explain_start_failure(path, kind, ps5::firmware::installed_version());
+
+			// (AI-assisted) What is left of "Invalid file or folder" after all that: a program whose beginning is right and whose rest is zeros, a
+			// filler or noise, from a copy or a download that did not finish (1.0: 7 reports of 4 consoles, "Invalid or unsupported PPU executable
+			// format"; one of them played the game from another copy later). It reads the same when its drive dropped out in the middle (1 report):
+			// then the game is not there now. Neither is said of a savestate or of the disc in the drive.
+			if (kind == shelf::start_error::invalid_file && !savestate && !ps5::discplay::is_image_path(path))
+			{
+				if (!fs::is_file(path) && !fs::is_dir(path))
+				{
+					failure.problem = gone_problem();
+				}
+				else if (failure.problem.empty())
+				{
+					failure.problem = shelf::k_problem_damaged;
+				}
+			}
 
 			if (!failure.log.empty())
 			{

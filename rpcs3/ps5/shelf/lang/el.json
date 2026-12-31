@@ -242,6 +242,7 @@
   "The copy of this game is not finished: once it is, choose Scan for games": "Η αντιγραφή αυτού του παιχνιδιού δεν έχει τελειώσει: μόλις τελειώσει, επιλέξτε Αναζήτηση παιχνιδιών",
   "This game's drive is not connected: connect it, and its games are in the list again": "Η μονάδα αυτού του παιχνιδιού δεν είναι συνδεδεμένη: συνδέστε την και τα παιχνίδια της θα εμφανιστούν ξανά στη λίστα",
   "This game's files are no longer there: they were moved, renamed or deleted": "Τα αρχεία αυτού του παιχνιδιού δεν είναι πια εκεί: μετακινήθηκαν, μετονομάστηκαν ή διαγράφηκαν",
+  "The game's files are damaged or not complete: copy or install the game again": "Τα αρχεία του παιχνιδιού είναι κατεστραμμένα ή ελλιπή: αντιγράψτε ή εγκαταστήστε ξανά το παιχνίδι",
   "An install disc: it has no game of its own, and its packages are installed: start the games it installed or updated from the Library": "Δίσκος εγκατάστασης: δεν έχει δικό του παιχνίδι και τα πακέτα του έχουν εγκατασταθεί: ξεκινήστε από τη Βιβλιοθήκη τα παιχνίδια που εγκατέστησε ή ενημέρωσε",
   "This game has a configuration file of its own: the options chosen here are applied over it.": "Αυτό το παιχνίδι έχει δικό του αρχείο διαμόρφωσης: οι επιλογές που ορίζονται εδώ εφαρμόζονται πάνω σε αυτό.",
   "This game has no title ID, so the options chosen here are not used.": "Το παιχνίδι δεν έχει αναγνωριστικό τίτλου, οπότε οι επιλογές εδώ δεν χρησιμοποιούνται.",
