@@ -340,11 +340,12 @@ fps:
     - id: ntsc_fixup
       pattern: 'requires?\s+["''“]?v-?blank ntsc fixup["''”]?\s+(?:to be\s+)?(?:enabled|on)\b'
       set: {'Video/Vblank NTSC Fixup': 'true'}
-    # "Maximum framerate with the patch is half the Vblank frequency." / "the patch does set the frame limit to be half of the VBlank frequency":
-    # the patch counts two vblanks to a frame, so a 60 FPS game needs twice the vblank rate.
+    # "Maximum framerate with the patch is half the Vblank frequency." / "the patch does set the frame limit to be half of the VBlank frequency" /
+    # "Cap is vblank rate/2." (Drakengard 3 in RPCS3's list of 2026-12-31): the patch counts two vblanks to a frame, so a 60 FPS game needs twice the
+    # vblank rate.
     - id: half_vblank
       derived: true
-      pattern: 'maximum\s+(?:frame\s*rate|framerate|fps)(?:\s+with\s+(?:the|this)\s+patch)?\s+is\s+half\s+(?:of\s+)?(?:the\s+)?v-?blank|(?:frame\s*limit|framerate\s+limit)\s+to\s+be\s+half\s+of\s+the\s+v-?blank'
+      pattern: 'maximum\s+(?:frame\s*rate|framerate|fps)(?:\s+with\s+(?:the|this)\s+patch)?\s+is\s+half\s+(?:of\s+)?(?:the\s+)?v-?blank|(?:frame\s*limit|framerate\s+limit)\s+to\s+be\s+half\s+of\s+the\s+v-?blank|\bcap\s+is\s+v-?blank\s+(?:rate|frequency)\s*/\s*2\b'
       set: {'Video/Vblank Rate': '{target*2}'}
   # A requirement without a value to set.
   hold:
@@ -383,6 +384,8 @@ fps:
     - 'to\s+(?:go|get|reach)\s+(?:above|over|beyond|higher)'            # "... to go above 60 FPS"
     - 'to\s+(?:increase|raise|exceed|unlock)\b'                          # "Increase Vblank ... to increase the framerate cap"; "set vblank to unlock framerate"
     - 'your desired|match your|for\s+\d+\+\s*fps|increase to go higher'  # "Set vblank to your desired FPS", "Increase VBlank for 30+ FPS"
+    - 'to change the frame\s*rate cap'                                   # "Modify the vblank rate setting to change the framerate cap." (Drakengard 3)
+    - 'up to the v-?blank frequency set'                                  # "Unlocks the frame rate up to the Vblank Frequency set in RPCS3": 60 fps at 60 Hz
     - 'cap the (?:maximum )?framerate'                                    # "Use Framelimit or VSync option to cap the framerate."
     - 'image quality'                                                     # the game's own option (Gran Turismo 5: "Flicker Reduction")
     - 'not recommended'                                                   # "Vblank rate can be modified ... However, it's not recommended"
