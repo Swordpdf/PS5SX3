@@ -9420,7 +9420,17 @@ struct spu_llvm_worker
 
 			if (set_relax_flag)
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5 (AI-assisted): the last worker with work writes what spu_cache::add() still holds. It only wrote with a later program,
+				// so when a game froze or crashed right after new programs, exactly those were not in the file: the next start built them at the
+				// same moment again and stopped there again (Warhawk: the same 40 programs in each of a console's 4 starts).
+				if (--spu_thread::g_spu_work_count == 0 && !registered)
+				{
+					g_fxo->get<spu_cache>().flush();
+				}
+#else
 				spu_thread::g_spu_work_count--;
+#endif
 				set_relax_flag = false;
 			}
 

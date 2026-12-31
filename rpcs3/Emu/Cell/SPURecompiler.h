@@ -22,8 +22,9 @@ class spu_cache
 	// the console slows the title's writes down, made under add()'s lock: during the SPU precompilation (Gran Turismo 6: ~57,000 programs
 	// in ~500 s, ~114 a second, on 16 workers) every worker waited for it, and in a game each new block's compile thread did. They are
 	// now collected here and appended in one write of up to 512 KiB, at the latest a second after the oldest one (at the next add()),
-	// at the end of the precompilation, and when the cache is replaced or destroyed (a title killed in between loses at most that much:
-	// those blocks compile again at the next start, as for a cache file that is not there).
+	// when the SPU LLVM workers run out of work (spu_llvm_worker), at the end of the precompilation, and when the cache is replaced or
+	// destroyed (a title killed in between loses at most that much: those blocks compile again at the next start, as for a cache file
+	// that is not there).
 	std::vector<u8> m_pending;
 	u64 m_pending_since = 0; // steady clock, ms
 
@@ -40,7 +41,7 @@ public:
 #ifdef RPCS3_PLATFORM_PS5
 	spu_cache& operator=(spu_cache&&) noexcept; // appends what this one still holds first
 
-	// Appends what add() collected (the end of the precompilation).
+	// Appends what add() collected (the end of the precompilation, and of each burst of new programs in the game).
 	void flush();
 #else
 	spu_cache& operator=(spu_cache&&) noexcept = default;
