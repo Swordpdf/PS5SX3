@@ -394,6 +394,9 @@ public:
 	ppu_thread* next_cpu{}; // LV2 sleep queues' node link
 	ppu_thread* next_ppu{}; // LV2 PPU running queue's node link
 	bool ack_suspend = false;
+#ifdef RPCS3_PLATFORM_PS5
+	u64 ps5_ack_time = 0; // PS5SX3: when ack_suspend was set (lv2_obj::schedule_all)
+#endif
 
 	be_t<u64>* get_stack_arg(s32 i, u64 align = alignof(u64));
 	void exec_task();

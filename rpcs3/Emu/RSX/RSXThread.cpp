@@ -1265,6 +1265,9 @@ namespace rsx
 						}
 
 						post_vblank_event(post_event_time);
+#ifdef RPCS3_PLATFORM_PS5
+						lv2_obj::ps5_check_long_calls();
+#endif
 					}
 				}
 				else if (wait_sleep)

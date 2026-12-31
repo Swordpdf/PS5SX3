@@ -461,6 +461,23 @@ namespace vm
 	}
 
 #ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): g_locks has as many places as PPU threads may run at a time. A thread that the scheduler no longer waits for
+	// (lv2_obj::schedule_all) gives its place away with its turn, or one of the two that run on would wait for it in _register_lock. With
+	// cpu_flag::memory the thread takes a new place (passive_lock) before it is back in the game's own code.
+	void temporary_unlock_other(cpu_thread& cpu) noexcept
+	{
+		for (u32 i = 0, max = g_cfg.core.ppu_threads; i < max; i++)
+		{
+			if (g_locks[i] == &cpu)
+			{
+				cpu.state += cpu_flag::memory;
+				g_locks[i].compare_and_swap(&cpu, nullptr);
+			}
+		}
+	}
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
 	// PS5SX3 (AI-assisted, 2026-12-31): lets cpu_thread::suspend_all go on while an SPU thread waits in vm::writer_lock (a PUTLLC or PUTLLUC with
 	// Accurate SPU Reservations; it comes without cpu_flag::wait, which a PPU caller has to set). suspend_all stops the threads one after the
 	// other, and an SPU thread it has stopped can still hold its range lock: range_lock_internal and handle_access_violation call check_state

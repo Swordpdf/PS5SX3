@@ -467,6 +467,9 @@ public:
 	// The PS5 profiler (rpcs3/ps5/platform/ps5_sampler.cpp): the ids of the PPU threads in the scheduler's queue, in
 	// queue order (the first g_cfg.core.ppu_threads of them may run), up to max. Returns how many were stored.
 	static u32 ps5_run_queue(u32* ids, u32 max);
+
+	// Called by the VBlank thread: has the scheduler go on when it has waited too long for a thread in a call (see schedule_all)
+	static void ps5_check_long_calls();
 #endif
 
 	struct notify_all_t
