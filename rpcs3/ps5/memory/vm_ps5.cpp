@@ -1509,13 +1509,18 @@ namespace ps5::mem
 
 		repeat_slot g_repeats[64];
 
-		// m32: a fault counts as a repeat when it comes within 5 ms of the end of the last one's handling (the retry) on the same thread and
+		// m32: a fault counts as a repeat when it comes shortly after the end of the last one's handling (the retry) on the same thread and
 		// page. A retry the console keeps refusing faults again within microseconds; GTA IV's RSX thread, though, faults legitimately once a
 		// frame (17 ms apart) on the 16 KiB its FIFO shares with a page the texture cache protects and unprotects every frame, and with the
 		// old rule (seven within 500 ms of each other's start) a run of those ended the thread: p3 on 2026-10-01, four crashes 76 to 95 s
 		// into the game ("read at 0x1050300430 again (7 times in a row on thread ...): giving up").
-		constexpr u64 c_repeat_window_us = 5'000;
-		constexpr u32 c_max_repeats = 6;
+		//
+		// 1.0 still ended threads that were fine, with seven repeats of up to 5 ms: Ratchet & Clank: A Crack in Time keeps its SPURS lock lines
+		// next to the occlusion results, which the RSX thread protects every frame. Every retry had passed, but logging the first 40 faults
+		// takes several threads most of a frame, so the next frame's fault came 0.5 to 5 ms after the retry, seven times in a row (17 crashes
+		// of 11 consoles). Hence the shorter window, and a number that only an access the console really refuses reaches: well within a second.
+		constexpr u64 c_repeat_window_us = 1'000;
+		constexpr u32 c_max_repeats = 2'000;
 
 		// " (the same page on this thread 16700 us after the last fault's retry, 1 in a row)", for the log (no allocation: a signal handler).
 		const char* fmt_gap(char (&buf)[128], u64 gap, u32 repeats)
@@ -1575,7 +1580,7 @@ namespace ps5::mem
 		if (repeats > c_max_repeats)
 		{
 			g_fault_unresolved.fetch_add(1, std::memory_order_relaxed);
-			ps5::log::error("MEM", "fault %llu: %s at 0x%llx again (%u times in a row on thread %u, each within 5 ms of the last retry; this one %llu us after it): giving up",
+			ps5::log::error("MEM", "fault %llu: %s at 0x%llx again (%u times in a row on thread %u, each within 1 ms of the last retry; this one %llu us after it): giving up",
 				static_cast<unsigned long long>(event), is_write ? "write" : "read", static_cast<unsigned long long>(host), repeats, tid, static_cast<unsigned long long>(gap));
 			return finish(fault_outcome::unresolved);
 		}
@@ -1609,7 +1614,8 @@ namespace ps5::mem
 			g_fault_passed.fetch_add(1, std::memory_order_relaxed);
 			char gap_text[128];
 
-			if (verbose)
+			// Harmless and frequent (the RSX side's pages), and a log line takes milliseconds: fewer of these than of the others.
+			if (event <= 10 || event % 500 == 0)
 			{
 				ps5::log::warning("MEM", "fault %llu: %s at 0x%llx: the kernel allows it now (mapping 0x%llx-0x%llx, protection 0x%x): a protection was changing; retrying%s",
 					static_cast<unsigned long long>(event), is_write ? "write" : "read", static_cast<unsigned long long>(host),
