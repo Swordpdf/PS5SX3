@@ -1458,6 +1458,13 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 		return np_basic_send_friend_request(ppu, nph, msg->npids[0]);
 	}
 
+	// PS5SX3: the same for sending (a PSN status that is only simulated counts as online above)
+	if (g_cfg.net.psn_status != np_psn_status::psn_rpcn)
+	{
+		sceNp.warning("sceNpBasicSendMessageGui: no RPCN (PSN status not RPCN): nobody to send a message to");
+		return not_an_error(SCE_NP_BASIC_ERROR_NOT_CONNECTED);
+	}
+
 	// Prepare message data
 	message_data msg_data = {
 		.commId = nph.get_basic_handler_context(),
@@ -1682,6 +1689,14 @@ error_code sceNpBasicRecvMessageCustom(ppu_thread& ppu, u16 mainType, u32 recvOp
 error_code recv_message_gui(ppu_thread& ppu, u16 mainType, u32 recvOptions)
 {
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
+
+	// PS5SX3: the messages come from RPCN. Without it there are none, and opening the list ended the game (rpcn_client::get_instance
+	// throws "RPCN is required to use PSN online features."): the game is told that the player closed the list.
+	if (g_cfg.net.psn_status != np_psn_status::psn_rpcn)
+	{
+		sceNp.warning("recv_message_gui: no RPCN (PSN status not RPCN): no messages to show");
+		return not_an_error(SCE_NP_BASIC_ERROR_CANCEL);
+	}
 
 	error_code result = CELL_CANCEL;
 
