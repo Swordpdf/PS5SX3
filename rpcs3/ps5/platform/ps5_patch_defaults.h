@@ -20,8 +20,9 @@
 //
 // Whether the list is used for a game is decided by the launcher before the game boots (set_plan): not for a game with a configuration file of its own,
 // not when the game's "Recommended settings" are off, not with config/no-game-defaults.txt, config/no-default-patches.txt (config/no-fps-defaults.txt:
-// the frame-rate patches only). The patches and their pairing are one thing: both are off or both are on. A boot.txt run has no launcher: ps5.yml's
-// PS5/Recommended Patches (default false) decides.
+// the frame-rate patches only). The patches and their pairing are one thing: both are off or both are on. So a frame-rate patch that only the person's
+// own switch turned on (the list is off) brings its pairing too, but not over a setting that is not RPCS3's default. A boot.txt run has no launcher:
+// ps5.yml's PS5/Recommended Patches (default false) decides.
 //
 // PS5SX3 TB9: the rows a game needs to run (marked "required" in ps5sx3_patch_defaults.tsv: God of War: Ascension's Disable MLAA, PPU and SPU) are
 // put in whatever of the above holds, for a launch of a game with a title ID and for a boot.txt run (plan::required); only the person's own switch

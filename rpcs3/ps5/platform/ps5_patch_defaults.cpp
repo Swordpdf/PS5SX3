@@ -43,7 +43,7 @@ namespace
 		std::string logged;                  // what was last logged for it (a line is not repeated for the four files one boot loads)
 		ps5::patchdefaults::list loaded;     // the list's rows for that game and for every game (PS5SX3's own merged in, with its required marks)
 		std::vector<ps5::patchdefaults::row> usable; // ... the ones the plan lets be on (TB9: with the recommended patches off, the required ones)
-		std::vector<ps5::patchdefaults::row> pairable; // ... the frame-rate ones, whose pairing is set when the patch is applied
+		std::vector<ps5::patchdefaults::row> pairable; // the frame-rate ones of `loaded`, whose pairing is set when the patch is applied
 		size_t from_list = 0;                // rows put into the patch configuration
 		size_t left_out = 0;                 // rows left out because the person chose a setting their pairing contradicts
 		bool list_there = false;
@@ -258,7 +258,8 @@ namespace ps5::patchdefaults
 		{
 			// TB9: and, for a game with required rows of its own, the required rows that stay on (the "[PATCHES] applied:" lines say which ran).
 			return "recommended patches off (" + s_plan.words + ")" + (s_boot.required_kept ? "; required patches on: " + std::to_string(s_boot.required_kept) +
-				" row(s) for " + s_boot.serial + ", " + std::to_string(s_boot.usable.size() - s_boot.required_kept) + " for every game" : std::string());
+				" row(s) for " + s_boot.serial + ", " + std::to_string(s_boot.usable.size() - s_boot.required_kept) + " for every game" : std::string()) +
+				(s_boot.pairing_words.empty() ? "" : "; frame-rate pairing: " + s_boot.pairing_words);
 		}
 
 		std::string text = "recommended patches on: " + std::to_string(s_boot.from_list) + " row(s) for " + (s_boot.serial.empty() ? "no game yet" : s_boot.serial);
@@ -390,9 +391,10 @@ void ps5_patch_defaults_fill(patch_engine::patch_map& config_map)
 			s_boot.own_rows = own.size();
 			ps5::patchdefaults::merge_own(s_boot.loaded.rows, own);
 			// config/no-fps-defaults.txt: the frame-rate patches and their settings are one thing, both are left out. TB9: with the recommended
-			// patches off only the required rows go in (never a frame-rate row, so never a pairing).
+			// patches off only the required rows go in (never a frame-rate row). PS5SX3: one that the person's own switch turns on still brings its
+			// settings (ps5_patch_applied), so the rows with a pairing are the list's, whatever the plan says.
 			s_boot.usable = ps5::patchdefaults::plan_rows(s_boot.loaded.rows, s_plan.on, s_plan.frame_rate, s_plan.required);
-			s_boot.pairable = ps5::patchdefaults::pairable_rows(s_boot.usable);
+			s_boot.pairable = ps5::patchdefaults::pairable_rows(s_boot.loaded.rows);
 
 			// TB19.4: every game's frame-rate rows, for a disc of the same executable the database does not list (ps5_patch_borrow).
 			if (s_plan.on && s_plan.frame_rate)
@@ -587,7 +589,7 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		}
 	}
 
-	if (!s_plan.on || !s_plan.frame_rate || !s_boot.list_there || s_boot.pairable.empty())
+	if (!s_boot.list_there || s_boot.pairable.empty())
 	{
 		return;
 	}
@@ -599,6 +601,10 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		return;
 	}
 
+	// PS5SX3 (AI-assisted): with the recommended settings (or the frame-rate patches) off, only the person's own switch put the patch in. Without its
+	// settings it does nothing: 1.0's reports have 36 such sessions on 11 consoles with Vblank Rate 60, most of them at 30 fps. The settings are the
+	// person's own too, then: a value that is not RPCS3's default stays.
+	const bool own_choice = !s_plan.on || !s_plan.frame_rate;
 	std::string words;
 
 	for (const ps5::patchdefaults::setting& s : r->pairing)
@@ -622,6 +628,10 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		else if (before == s.value)
 		{
 			line += s.value + " (as before)";
+		}
+		else if (own_choice && before != node->def_to_string())
+		{
+			line += before + " (kept: the game's own, the recommended settings are off)";
 		}
 		else if (!node->from_string(s.value) || node->to_string() != s.value)
 		{
