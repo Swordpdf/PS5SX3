@@ -1,0 +1,10 @@
+# NBA 08 (BCUS98144, USA). Shipped with the title: the launcher writes these into the game's custom configuration, with the options chosen
+# for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 1.0: the one console that started this copy got as far as a match (the arena's sounds were loading) and stopped there, after 152 s
+# of play: "SPU Interrupts not implemented (mask=0x22)" on all five SPU threads at once, a fatal error of RPCS3's SPU recompiler, which
+# itself names this interpreter as the way out. It is slower than the recompiler. The recompiler with "MFC Commands Shuffling Limit: 1" can
+# handle these interrupts too, but RPCS3's users report that NBA 07 (demo), the game before it, freezes with that option and crashes at its
+# start with the recompiler (upstream issue #19989), so this game gets it only after a run on a console. Not run on a PS5 with either yet.
+# The European copy (BCES00112) has no report of this error.
+Core:
+  SPU Decoder: Interpreter (dynamic)
