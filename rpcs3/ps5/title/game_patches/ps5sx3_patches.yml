@@ -12,8 +12,8 @@ Version: 1.2
 # PS5SX3 TB25: a second one, after it: Uncharted 2 BCUS98123's "Disable Motion Blur", on by default as the database's is (its row of
 # patch_defaults.tsv has the same keys).
 # After 1.0: a third one, after that: Lollipop Chainsaw BLJS10125's "Disable Image Grain", on by default in the same way. (AI-assisted)
-# After 1.0: and three that RPCS3's public list has and the database shipped here does not yet: Prince of Persia Trilogy BLES01092, at the end.
-# (AI-assisted)
+# After 1.0: three that RPCS3's public list has and the database shipped here does not yet (Prince of Persia Trilogy BLES01092), and five of the
+# database's own for a disc its entries leave out (inFamous BCUS98119 with the European program), both at the end. (AI-assisted)
 
 # Grand Theft Auto IV (BLUS30127, BLUS30682, NPUB30702): lets the game run on SPU XFloat Accuracy "Approximate" (its shipped settings,
 # game_configs) without falling through the world. ARMSX3's "Approximate collision fix" by jpolo1224 (github.com/ARMSX2/ARMSX3,
@@ -906,3 +906,57 @@ PPU-3095524f29bfee78d4890252703d54b02ac57a54:
     Patch Version: 1.0
     Patch:
       - [ be32, 0x001be0e4, 0x480000cc ]
+
+# inFamous, US discs (BCUS98119) that run the European program: the patches the European discs have on by default, for them too. RPCS3's database
+# knows two programs of the game at 01.00: PPU-412a9bf3... for BCUS98119 and PPU-d0c3e2a1... for BCES00220, BCES00591 and BCES00609. In the
+# reports of 1.0, 5 of the 82 consoles whose BCUS98119 reports were read run the second one (RPCS3.log, "PPU executable hash"). RPCS3's engine
+# matches the serial too, so none of the game's patches was ever applied there ("[PATCHES] applied: []", 7 sessions): 33 to 37 fps on the three
+# consoles with a longer run, while the European discs run the very same program at 45 fps with them (median of 12 consoles; all base PS5s).
+# These are the database's five patches of that program that are on by default, byte for byte; only the names and the serial are this file's.
+# (AI-assisted)
+PPU-d0c3e2a107c47d20d3316325ce6f75464a8f4f1d:
+  "Disable Shadows (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Turns the shadows off for speed. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x002578a8, 0x419e00f0 ]
+  "Disable Mesh Trimming (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Makes higher resolution scales possible without missing parts of the picture. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x00614220, 0x35000000 ]
+  "Disable refraction/shifting effect (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Turns the refraction effect off. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x00786910, 0x00000000 ]
+  "Disable speed limit (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Keeps the game at its right speed at low frame rates. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.1
+    Patch:
+      - [ be32, 0x007615d8, 0x3e19999a ]
+  "Skip Intro (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Skips the start-up videos. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x005b5320, 0x00000000 ]
