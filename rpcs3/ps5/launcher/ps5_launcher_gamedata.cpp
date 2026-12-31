@@ -994,6 +994,12 @@ namespace ps5::launcher
 		{
 			std::string error;
 
+			// (a move has the helper make the drive's PS5SX3 folder as well, before its first file: make_writer)
+			if (std::string helper_why; !to_console && !ps5::install::helper_makes_folders(helper_roots_for({to}), helper_why))
+			{
+				ps5::log::warning("HDD0", "the PS5SX3 Helper did not make the folder of %s (%s): the title makes it, if the drive lets it", to.c_str(), helper_why.c_str());
+			}
+
 			if (!ps5::hdd0::start_empty(job, cfg, error))
 			{
 				ps5::log::error("HDD0", "Start empty at %s: %s", to.c_str(), error.c_str());

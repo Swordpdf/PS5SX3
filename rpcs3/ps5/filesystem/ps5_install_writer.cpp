@@ -1367,60 +1367,97 @@ namespace ps5::install
 		return h.answered ? h.free_bytes : -1;
 	}
 
+	namespace
+	{
+		// A connection of its own to the helper that answers (its port, then the spare one), for one question about a drive.
+		bool reach_for_drive(hw::link& l, helper_target& t, std::string& why)
+		{
+			why.clear();
+			auto& h = helper_config();
+			helper_terms terms;
+			{
+				std::lock_guard lock(h.mutex);
+
+				if (!h.on)
+				{
+					why = "the PS5SX3 Helper is not used";
+					return false;
+				}
+
+				terms = h.terms;
+			}
+
+			for (const u16 port : {terms.port, terms.spare_port})
+			{
+				std::string why_here;
+
+				if (!port || !reach_helper(port, std::min<u32>(terms.answer_ms, 1500), l, t, why_here))
+				{
+					why += port ? (why.empty() ? "" : "; ") + why_here : std::string();
+					continue;
+				}
+
+				if (t.version < hw::roots_version)
+				{
+					why = fmt::format("the PS5SX3 Helper that runs is version %u (drives need 6)", t.version);
+					return false;
+				}
+
+				return true;
+			}
+
+			if (why.empty())
+			{
+				why = "the PS5SX3 Helper does not answer";
+			}
+
+			return false;
+		}
+	}
+
 	ps5::hdd0::helper_fs helper_fs_info(const std::string& path, std::string& why)
 	{
-		why.clear();
-		auto& h = helper_config();
-		helper_terms terms;
+		hw::link l;
+		helper_target t;
+
+		if (!reach_for_drive(l, t, why))
 		{
-			std::lock_guard lock(h.mutex);
-
-			if (!h.on)
-			{
-				why = "the PS5SX3 Helper is not used";
-				return {};
-			}
-
-			terms = h.terms;
+			return {};
 		}
 
-		for (const u16 port : {terms.port, terms.spare_port})
+		hw::reply r{};
+		std::string text;
+		const int err = l.call(hw::op_fsinfo, 0, 0, 0, path.data(), static_cast<u32>(path.size()), r, &text);
+
+		if (err != 0)
 		{
-			hw::link l;
-			helper_target t;
-			std::string why_here;
-
-			if (!port || !reach_helper(port, std::min<u32>(terms.answer_ms, 1500), l, t, why_here))
-			{
-				why += port ? (why.empty() ? "" : "; ") + why_here : std::string();
-				continue;
-			}
-
-			if (t.version < hw::roots_version)
-			{
-				why = fmt::format("the PS5SX3 Helper that runs is version %u (the file system's type needs 6)", t.version);
-				return {};
-			}
-
-			hw::reply r{};
-			std::string text;
-			const int err = l.call(hw::op_fsinfo, 0, 0, 0, path.data(), static_cast<u32>(path.size()), r, &text);
-
-			if (err != 0)
-			{
-				why = err < 0 ? std::string("no answer") : std::string(std::strerror(err));
-				return {};
-			}
-
-			return ps5::hdd0::parse_helper_fs(text, r.value, t.version);
+			why = err < 0 ? std::string("no answer") : std::string(std::strerror(err));
+			return {};
 		}
 
-		if (why.empty())
+		return ps5::hdd0::parse_helper_fs(text, r.value, t.version);
+	}
+
+	bool helper_makes_folders(const std::vector<std::string>& folders, std::string& why)
+	{
+		hw::link l;
+		helper_target t;
+
+		if (!reach_for_drive(l, t, why))
 		{
-			why = "the PS5SX3 Helper does not answer";
+			return false;
 		}
 
-		return {};
+		hw::reply r{};
+		const std::string data = roots_payload(folders);
+		const int err = l.call(hw::op_roots, hw::f_mkdirs, 0, 0, data.data(), static_cast<u32>(data.size()), r);
+
+		if (err != 0)
+		{
+			why = err < 0 ? std::string("no answer") : std::string(std::strerror(err));
+		}
+
+		return err == 0;
 	}
 
 	namespace

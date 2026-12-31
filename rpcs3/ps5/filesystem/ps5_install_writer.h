@@ -148,6 +148,10 @@ namespace ps5::install
 	// helper's does not. Not answered (`why` set) when the helper is not used, does not answer or is older than version 6.
 	ps5::hdd0::helper_fs helper_fs_info(const std::string& path, std::string& why);
 
+	// The helper makes these folders where they are not there (write_service.h WS_ROOTS), open to the title: the top of extended storage takes
+	// no folder from a title, while one that is there and open is the title's to use. False (`why` set) when it did not. (AI-assisted)
+	bool helper_makes_folders(const std::vector<std::string>& folders, std::string& why);
+
 	// PS5SX3 TB19.8: the console's own storage (/data) as the helper sees it: its free bytes, -1 when the helper does not answer. A title's
 	// statvfs() answers 64 GB total and 16 GB free for every place on every console (TB19.7: 400 reports of 400, the console's storage
 	// too, one console's 633 GB free among them), so it is no measure of the console's room either.
