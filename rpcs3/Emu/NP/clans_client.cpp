@@ -33,6 +33,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+#include "ps5/platform/libc/ps5_socket.h"
+#endif
 
 LOG_CHANNEL(clan_log, "clans");
 
@@ -170,6 +173,19 @@ namespace clan
 		{
 			if (curl)
 			{
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+				// PS5SX3 (AI-assisted, 2026-12-31): when it closes a TLS connection, curl reads once more for the server's own goodbye. It counts on
+				// a non-blocking socket there, which a title does not get the way curl asks for it (ps5_socket.h): the read waited until the server
+				// gave up the idle connection, 75 s later, and the game with it (the thread kept its turn in sceNpClansDestroyRequest, see
+				// lv2_obj::schedule_all). PlayStation Home stood still for 74 s each time it had looked at the clans: version 1.0, 22 reports of
+				// 6 consoles, up to five times in one session. curl itself allows no time for that goodbye here.
+				curl_socket_t sock = CURL_SOCKET_BAD;
+
+				if (curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, &sock) == CURLE_OK && sock != CURL_SOCKET_BAD)
+				{
+					rpcs3_ps5_set_socket_nonblocking(sock);
+				}
+#endif
 				curl_easy_cleanup(curl);
 				curl = nullptr;
 			}
