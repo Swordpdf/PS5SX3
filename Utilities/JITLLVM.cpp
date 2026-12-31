@@ -270,6 +270,11 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 	u64 data_ro_ptr = 0;
 	u64 data_rw_ptr = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: the memory for code stays read-write in a compiler whose code never runs (jit_compiler's flag 0x4). (AI-assisted)
+	utils::protection m_code_prot = utils::protection::wx;
+#endif
+
 	static void commit_memory(u8* ptr, u64 size, utils::protection prot)
 	{
 #ifdef RPCS3_PLATFORM_PS5
@@ -429,7 +434,11 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 
 	u8* allocateCodeSection(uptr size, uint align, uint /*sec_id*/, llvm::StringRef /*sec_name*/) override
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		return allocate(code_ptr, m_code_mems, size, align, m_code_prot);
+#else
 		return allocate(code_ptr, m_code_mems, size, align, utils::protection::wx);
+#endif
 	}
 
 	u8* allocateDataSection(uptr size, uint align, uint /*sec_id*/, llvm::StringRef /*sec_name*/, bool is_ro) override
@@ -973,6 +982,12 @@ jit_compiler::jit_compiler(const std::unordered_map<std::string, u64>& _link, st
 		if (flags & 0x1)
 		{
 			mem = std::make_unique<MemoryManager1>(std::move(symbols_cement));
+#ifdef RPCS3_PLATFORM_PS5
+			if (flags & 0x4)
+			{
+				static_cast<MemoryManager1&>(*mem).m_code_prot = utils::protection::rw;
+			}
+#endif
 		}
 		else
 		{

@@ -5822,7 +5822,13 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 
 					{
 						// Use another JIT instance
+#ifdef RPCS3_PLATFORM_PS5
+						// RPCS3-PS5: it only writes the object file, which the compilers below load; its own copy of the code never runs. 0x4: that copy
+						// gets no executable memory, which firmware 14.x refuses now and then (467 reports of 1.0 end in this thread). (AI-assisted)
+						jit_compiler jit2({}, g_cfg.core.llvm_cpu.to_string(), 0x1 | 0x4);
+#else
 						jit_compiler jit2({}, g_cfg.core.llvm_cpu.to_string(), 0x1);
+#endif
 						ppu_initialize2(jit2, part, cache_path, obj_name);
 					}
 
