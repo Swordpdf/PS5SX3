@@ -6004,6 +6004,19 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 			return true;
 		};
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the calling thread does not compile a part of its own as upstream's does (below), it waits for one worker more. A thread that
+		// hits a fatal error in here (a full drive, no memory, refused executable memory) ends on the spot and unwinds nothing. As long as that is a
+		// worker, it is joined and its core_lock given back with its context. When it was the calling thread, its stack went, and with it all that
+		// the others work from: they crashed one after the other (in 26 of 27 cases in 1.0, whose stacks are unmapped at once), nobody gave back what the
+		// dead held of jit_core_allocator, and the game's main thread waited for a core that never came: the title could only be left.
+		// (AI-assisted)
+		named_thread_group threads(worker_group_name, thread_count + 1
+			, thread_op(&work_cv, &work_done, workload, cpu, info, cache_path, g_fxo->get<jit_core_allocator>().sem)
+			, try_lock_thread);
+
+		threads.join();
+#else
 		named_thread_group threads(worker_group_name, thread_count
 			, thread_op(&work_cv, &work_done, workload, cpu, info, cache_path, g_fxo->get<jit_core_allocator>().sem)
 			, try_lock_thread);
@@ -6022,6 +6035,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		threads.join();
 		
 		thread_ctrl::set_name(old_name);
+#endif
 		g_watchdog_hold_ctr--;
 	}
 
