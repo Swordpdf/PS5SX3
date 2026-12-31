@@ -68,7 +68,9 @@ namespace shelf
 		if (id.size() != 9 || !(id.compare(0, 2, "BC") == 0 || id.compare(0, 2, "BL") == 0 || id.compare(0, 2, "NP") == 0 || id.compare(0, 4, "MRTC") == 0 ||
 			id.compare(0, 2, "HC") == 0 || id.compare(0, 2, "HL") == 0 || id.compare(0, 2, "HP") == 0))
 		{
-			return false;
+			// PS5SX3: a PS3 game packaged anew, with Sony's number but an H as its first letter (HPEB00857 is The House of the Dead 4, NPEB00857;
+			// HLES01195 is Tomb Raider Anniversary, of the disc BLES01195), needs the firmware as the original does. (AI-assisted)
+			return id.size() == 9 && id[0] == 'H' && (is_ps3_product_id('N' + id.substr(1)) || is_ps3_product_id('B' + id.substr(1)));
 		}
 
 		for (size_t i = 2; i < 4; i++)
