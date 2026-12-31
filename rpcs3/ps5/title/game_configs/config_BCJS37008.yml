@@ -19,6 +19,13 @@
 # (frame generation stays on Auto: the owner kept it on; he ran it off), the scale threshold the MLAA patch's note asks for, FSR output and the SPU
 # profiler off (it slows SPU code). His thread placement is the game's Title Steps in ps5-defaults.yml. Measured on one console.
 Core:
+  # After 1.0 (AI-assisted): RPCS3's config database has no entry for this release, so it ran without the four settings the others get from it
+  # (game_configs_wiki: this one and Video's Write Color Buffers, Accurate ZCULL stats and Relaxed ZCULL Sync below). 1.0's reports of the versions
+  # below 01.12: without them 13 freezes after picture 1,000 on 10 consoles in 0.7 h of play (9 on 6 with the disc BCAS25016), with them 8 in 46 h.
+  # Required, as the time-out below: this one keeps RSX's writes and the SPUs' reservations apart (RSXReservationLock.hpp). RSX writes the workload
+  # flag of this game's SPURS (0x3001ad60) with a report, and an SPU's PUTLLC of that line can put the old flag back when nothing locks it: the
+  # frame's SPU job then never starts and both sides wait. (Which of the four matters is not measured on its own.)
+  Accurate RSX reservation access: true  # required
   # TB20 (AI-assisted): Accurate SPU floats for this game's programs that ps5-defaults.yml's SPU Approximate Programs leaves out (its
   # cold e and f programs: one of them broke the picture with all programs Approximate); the hot ones stay Approximate or Relaxed.
   SPU XFloat Accuracy: Accurate
@@ -26,6 +33,10 @@ Core:
   SPU Profiler: false
 Video:
   Driver Recovery Timeout: 30000000  # required
+  # (Core, above) What RPCS3's database gives this game's other releases.
+  Write Color Buffers: true
+  Accurate ZCULL stats: false
+  Relaxed ZCULL Sync: false
   Resolution Scale: 150
   # TB18.8 (above): the tester's 30 fps limit, MLAA threshold and FSR output.
   # TB20 ran 01.12 with the shipped Unlock FPS (RPCS3's canary list) and its pairing (Vblank Rate 120, Frame limit 60); TB21 turns that patch
