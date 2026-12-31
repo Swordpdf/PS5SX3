@@ -151,6 +151,14 @@ struct msg_dlg_thread_info
 
 				dlg->on_close(CELL_MSGDIALOG_BUTTON_NONE);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): a request whose dialog is gone is over too. Pro Evolution Soccer 2017 and 2018 ask twice within
+			// 40 us: the second request comes while this thread closes the dialog, and nothing took it back. This loop then never waited again
+			// (a whole core until the game ended), and the game's next dialog was closed the moment it opened: the first "Do you want to save
+			// this data?" was answered for the player, and nothing was saved.
+			wait_until.compare_and_swap_test(new_value, 0);
+#endif
 		}
 	}
 
@@ -185,6 +193,11 @@ error_code open_msg_dialog(bool is_blocking, u32 type, vm::cptr<char> msgString,
 		{
 			return CellSysutilError{ret + 0u};
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): a request to close that still waits for its time was for an earlier dialog, which the player closed.
+		g_fxo->get<msg_dlg_thread>().wait_until = 0;
+#endif
 
 		const auto notify = std::make_shared<atomic_t<u32>>(0);
 
