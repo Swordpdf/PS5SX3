@@ -55,6 +55,8 @@ extern atomic_t<u32> g_lv2_preempts_taken;
 #ifdef RPCS3_PLATFORM_PS5
 // The PS5 profiler's GPU profile (rpcs3/ps5/video/ps5_gpuprof.cpp): whether it wants the render thread's stage times measured.
 extern bool ps5_gpuprof_rsx_timing();
+// What the game's SPU threads run, for the FIFO-empty report (rpcs3/Emu/Cell/SPUThread.cpp, rpcs3/ps5/platform/ps5_spu_dump.h).
+extern std::vector<std::string> ps5_spu_dump_lines();
 #include "ps5/platform/ps5_frameprof.h"
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_title_quirks.h"
@@ -3292,6 +3294,12 @@ namespace rsx
 		}
 
 		for (const std::string& line : sys_rsx_ps5_trail_lines())
+		{
+			rsx_log.warning("%s", line);
+		}
+
+		// PS5SX3 (AI-assisted): and the SPU threads that run (SPUThread.cpp): their loops' code, registers and line of memory
+		for (const std::string& line : ps5_spu_dump_lines())
 		{
 			rsx_log.warning("%s", line);
 		}

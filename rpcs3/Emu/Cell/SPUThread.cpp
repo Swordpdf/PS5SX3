@@ -42,6 +42,8 @@ extern bool ps5_spu_fast_returns();
 // PS5SX3 (AI-assisted, 2026-11-04): ps5.yml "SPU Reservation Commit" (Lock or CAS16) and its [RSV] counters, by the SPU thread's range lock
 // slot (ps5/platform/ps5_rsv_commit.h)
 #include "ps5/platform/ps5_rsv_commit.h"
+// PS5SX3 (AI-assisted, 2026-12-31): what the SPU threads run while the picture stands still (ps5_spu_dump_lines)
+#include "ps5/platform/ps5_spu_dump.h"
 // PS5SX3 TB22: the head start after a PPU write to an SPU's mailbox or signal register (spu_mmio_head_start_us)
 #include "ps5/platform/ps5_title_quirks.h"
 // PS5SX3 (AI-assisted): the crash dump names the game's SPU program (spu_thread::dump_misc)
@@ -8281,6 +8283,112 @@ void fmt_class_string<spu_channel_4_t>::format(std::string& out, u64 arg)
 		out += '\n';
 	}
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): what the SPU threads run while the RSX has had nothing to do for seconds (ps5/platform/ps5_spu_dump.h), for
+// rsx::thread::ps5_report_long_empty_fifo.
+std::vector<std::string> ps5_spu_dump_lines()
+{
+	std::vector<ps5::spudump::thread_state> threads;
+
+	for (u32 look = 1; look <= ps5::spudump::c_looks; look++)
+	{
+		if (look > 1)
+		{
+			std::this_thread::sleep_for(1ms);
+		}
+
+		// Tried, not waited for as idm::select() does: a freeze can be a deadlock on this very lock (LittleBigPlanet)
+		std::shared_lock ids(id_manager::g_mutex, std::try_to_lock);
+
+		for (u32 tries = 0; !ids && tries < 50; tries++)
+		{
+			std::this_thread::sleep_for(1ms);
+			ids.try_lock();
+		}
+
+		if (!ids)
+		{
+			return {"PS5: the SPU threads: not listed, another thread keeps the id table locked"};
+		}
+
+		idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu)
+		{
+			if (spu.state & (cpu_flag::stop + cpu_flag::exit + cpu_flag::suspend))
+			{
+				return; // its group does not run
+			}
+
+			auto t = std::find_if(threads.begin(), threads.end(), [&](const auto& seen) { return seen.id == id; });
+
+			if (t == threads.end())
+			{
+				if (look > 1)
+				{
+					return;
+				}
+
+				const auto name = spu.spu_tname.load();
+				t = threads.emplace(threads.end());
+				t->id = id;
+				t->name = fmt::format("%s [%s]", name ? name->c_str() : "", spu_block_hash_short{+spu.block_hash});
+				t->weight = spu.block_counter;
+			}
+
+			if (spu.start_time)
+			{
+				t->waits_in = spu.current_func;
+			}
+
+			if (const u32 pc = spu.pc & 0x3fffc; std::find(t->places.begin(), t->places.end(), pc) == t->places.end())
+			{
+				t->places.push_back(pc);
+			}
+
+			if (look < ps5::spudump::c_looks || t->waits_in)
+			{
+				return;
+			}
+
+			t->weight = spu.block_counter - t->weight;
+			t->command = spu.ch_mfc_cmd.cmd;
+			t->lsa = spu.ch_mfc_cmd.lsa;
+			t->eal = spu.ch_mfc_cmd.eal;
+			t->size = spu.ch_mfc_cmd.size;
+
+			for (u32 i = 0; i < 128; i++)
+			{
+				t->registers[i] = spu.gpr[i]._u32[3];
+			}
+
+			for (const u32 from : ps5::spudump::code_starts(t->places))
+			{
+				auto& piece = t->code.emplace_back();
+				piece.from = from;
+
+				for (u32 i = 0; i < ps5::spudump::c_words; i++)
+				{
+					piece.words[i] = spu._ref<u32>(from + i * 4);
+				}
+			}
+
+			if (const u32 line = spu.raddr ? spu.raddr : spu.last_getllar_addr; line != umax)
+			{
+				t->line = line;
+				std::memcpy(t->line_read.data(), spu.rdata, 128);
+
+				if (vm::check_addr(line, vm::page_readable, 128))
+				{
+					std::memcpy(t->line_now.data(), vm::get_super_ptr(line), 128);
+					t->line_readable = true;
+				}
+			}
+		}, idm::unlocked);
+	}
+
+	return ps5::spudump::describe(threads);
+}
+#endif
 
 DECLARE(spu_thread::g_raw_spu_ctr){};
 DECLARE(spu_thread::g_raw_spu_id){};
