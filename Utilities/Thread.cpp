@@ -310,6 +310,9 @@ enum x64_op_t : u32
 	X64OP_SUB, // lock sub [mem], ...
 	X64OP_SBB, // lock sbb [mem], ...
 	X64OP_BEXTR,
+#ifdef RPCS3_PLATFORM_PS5
+	X64OP_LOAD_ZX, // 8 or 16 bits, the rest of the register becomes zero
+#endif
 };
 
 static thread_local x64_reg_t s_tls_reg3{};
@@ -491,6 +494,23 @@ void decode_x64_reg_op(const u8* code, x64_op_t& out_op, x64_reg_t& out_reg, usz
 			}
 			break;
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): a PPU's lbz of a RawSPU register is compiled to this (0xb7: the same for 16 bits). WET reads the last
+		// byte of SPU_Status after it has stopped its RawSPU; not decoded, that was a "Segfault reading location 0x10e0044027".
+		case 0xb6:
+		case 0xb7:
+		{
+			if (!lock && !oso) // MOVZX r, r/m8 or r/m16 (r: 32, 64)
+			{
+				out_op = X64OP_LOAD_ZX;
+				out_reg = get_modRM_reg(code, rex);
+				out_size = op2 == 0xb6 ? 1 : 2;
+				out_length += get_modRM_size(code);
+				return;
+			}
+			break;
+		}
+#endif
 		case 0xb0:
 		{
 			if (!oso) // CMPXCHG r8/m8, r8
@@ -1812,6 +1832,9 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		case X64OP_LOAD_BE:
 		case X64OP_LOAD_CMP:
 		case X64OP_LOAD_TEST:
+#ifdef RPCS3_PLATFORM_PS5
+		case X64OP_LOAD_ZX:
+#endif
 		{
 			u32 value;
 			const u32 addr_aligned = addr & -4;
@@ -1869,7 +1892,11 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 				break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (!put_x64_reg_value(context, reg, op == X64OP_LOAD_ZX ? 4 : d_size, value))
+#else
 			if (!put_x64_reg_value(context, reg, d_size, value))
+#endif
 			{
 				return false;
 			}
