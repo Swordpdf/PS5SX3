@@ -1,0 +1,8 @@
+# The Saboteur (BLES00745, Europe). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 1.0: 7 of the 8 consoles that started this game (BLES00743, BLES00745, BLUS30407) sent a crash "SPU AV writing 0xffdead00 at 0x00dcc":
+# a check in one of the game's SPU programs fails and it stops itself. RPCS3 has the same (issue #19733) and closed it with upstream PR
+# #19873: with "Delay each odd MFC command" (this option) every other DMA transfer waits a moment, as on a PS3, where none is there at
+# once. This build has that version of the option. Not run on a PS5 with it yet.
+Core:
+  MFC Commands Shuffling Limit: 1
