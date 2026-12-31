@@ -366,12 +366,23 @@ namespace
 		return (static_cast<u32>(code) & 0xffffu) == 13u;
 	}
 
+	// A request for executable memory and a question of the memory report about the program's mappings (census()) take turns: each holds this
+	// lock for its one kernel call. 186 of 693 refusals of 1.0 that were read one by one came during the report's 700 or so questions about the
+	// GPU window, which take 0.3 % of the time at most: such a question at the same moment seems to make the console refuse. (AI-assisted)
+	std::mutex g_exec_or_question;
+
+	s32 k_protect_exec(u64 addr, u64 size, int prot)
+	{
+		std::lock_guard turn(g_exec_or_question);
+		return sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
+	}
+
 	// `refused`: where the code goes when executable memory is refused. That is not logged or counted as a failure then: the caller asks again
 	// (ask_until_allowed()).
 	bool k_protect(u64 addr, u64 size, int prot, s32* refused = nullptr)
 	{
 		const u64 fp_start = ps5::frameprof::now(); // m57: the frame profiler counts and times protection changes
-		const s32 r = sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
+		const s32 r = prot & sce::prot_cpu_exec ? k_protect_exec(addr, size, prot) : sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
 		ps5::frameprof::add_timed(ps5::frameprof::event::page_protect, fp_start);
 
 		if (r != 0)
@@ -998,8 +1009,11 @@ namespace ps5::mem
 			for (unsigned i = 0; at < to && i < 4096; i++)
 			{
 				sce_kernel_virtual_query_info q{};
+				std::unique_lock turn(g_exec_or_question); // never while another thread asks for executable memory
+				const s32 r = sceKernelVirtualQuery(reinterpret_cast<const void*>(at), 1, &q, sizeof(q));
+				turn.unlock();
 
-				if (sceKernelVirtualQuery(reinterpret_cast<const void*>(at), 1, &q, sizeof(q)) != 0)
+				if (r != 0)
 				{
 					break;
 				}
