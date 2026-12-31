@@ -30,6 +30,8 @@
 
 #include <sqlite3.h>
 
+#include "sys_calls.h"
+
 static const char *const k_ids[DT_NSLOTS] = {DT_ID_0, DT_ID_1, DT_ID_2, DT_ID_3};
 #define DT_PROBE_ID "PPSA99339"      /* not a title: ShadowMount+ asked to uninstall it answers 409 while it is busy, else 404 */
 #define DT_SYS_DISC_IDS "('NPXS40144','NPXS40148','NPXS40149','NPXS40150')" /* the system's "Unsupported Disc" tile and its cousins */

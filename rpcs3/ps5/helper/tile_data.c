@@ -35,6 +35,8 @@ int td_is_tile(const char *tid) {
 #include <sys/stat.h>
 #include <sys/uio.h>
 
+#include "sys_calls.h"
+
 static int sys_find_slot(const char *tid, char *out, size_t max) {
     DIR *d = opendir(TD_SANDBOX);
     if (!d) return 0;

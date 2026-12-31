@@ -107,6 +107,7 @@
  * 256 MiB. A title with helper 29 replaces a running 28.
  * Version 31: the log names the console's exact firmware (helper_ps5.c ps5_helper_init).
  * Version 32: a disc's key is found under any name, in more folders and at the top of a USB drive (disc_service.h); disc-state.txt's key_any=1.
+ * Its system calls tell when they failed (sys_calls.h): WS_ROOTS makes a folder that is not there, and opens one that is closed to the title.
  * A title with helper 32 replaces a running 31. */
 #define HELPER_VERSION      32
 #define HELPER_DEFAULT_ROOT "/data/homebrew/PPSA99303/rpcs3"

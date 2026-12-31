@@ -27,6 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "sys_calls.h"
+
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
