@@ -6,6 +6,7 @@
 #include "ps5/video/ps5_display.h"
 #include "ps5/video/ps5_framegen.h"
 #include "ps5/video/ps5_latency.h"
+#include "ps5/video/ps5_rsx_time.h"
 #endif
 
 namespace vk
@@ -380,6 +381,9 @@ namespace vk
 			present.pWaitSemaphores = &semaphore;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::display);
+#endif
 		return _vkQueuePresentKHR(dev.get_present_queue(), &present);
 	}
 }

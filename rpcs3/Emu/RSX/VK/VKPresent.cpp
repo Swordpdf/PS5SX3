@@ -34,6 +34,7 @@ extern void ps5_note_flip_resolution(u32 render_width, u32 render_height, u32 ou
 #include "ps5/video/ps5_framegen.h"
 #include "ps5/video/ps5_display.h"
 #include "ps5/video/ps5_latency.h"
+#include "ps5/video/ps5_rsx_time.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_platform.h" // TB19.6: notify
@@ -236,6 +237,9 @@ bool VKGSRender::reinitialize_swapchain()
 		frame_context_cleanup(frame);
 	}
 	ensure(m_queued_frames.empty());
+#ifdef RPCS3_PLATFORM_PS5
+	m_ps5_pictures.clear();
+#endif
 
 	// Drain all the queues
 	vkDeviceWaitIdle(*m_device);
@@ -342,6 +346,7 @@ void VKGSRender::present(vk::frame_context_t *ctx)
 #ifdef RPCS3_PLATFORM_PS5
 		// TB11: the input's age at this present, the frames in flight (this one and those queued before it), the [GS] latency line
 		ps5::latency::note_present(::size32(m_queued_frames) + 1, m_swapchain->get_swap_image_count());
+		m_ps5_pictures.presented(ctx->swap_command_buffer);
 #endif
 	}
 
@@ -419,6 +424,9 @@ void VKGSRender::queue_swap_request()
 	// a future multi-context implementation can remove this hard queue sync.
 	if (m_output_scaling == output_scaling_mode::fsr4)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::gpu);
+#endif
 		if (const VkResult result = vkQueueWaitIdle(m_device->get_graphics_queue()); result != VK_SUCCESS)
 		{
 			vk::die_with_error(result);
@@ -1421,6 +1429,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 						const VkSemaphore present_sem = fgs.present_semaphores[k];
 						u32 index = umax;
 						const auto acquire_start = std::chrono::steady_clock::now();
+						ps5::rsxtime::picture_wait ps5_time(m_ps5_pictures, m_swapchain->get_swap_image_count(), true);
 
 						if (const VkResult status = m_swapchain->acquire_next_swapchain_image(acquire_sem, 100000000ull, &index);
 							(status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) || index == umax)
@@ -1428,6 +1437,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 							fgs.skipped++;
 							break;
 						}
+
+						ps5_time.stop();
 
 						// The first present of the frame found no image free before a refresh: every image was queued or on screen. (A later
 						// one can wait without that: with 3 frames generated, one image on screen, the game's frame's taken in advance and
@@ -1493,6 +1504,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 							fgs.skipped++;
 						}
 
+						m_ps5_pictures.presented(m_current_command_buffer, true);
 						fgs.presents++;
 						fgs.stat_presents++;
 						m_current_command_buffer = m_primary_cb_list.next();
@@ -1542,6 +1554,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	// makes it long.
 	timeout = 100000000ull;
 	const auto ps5_acquire_start = std::chrono::steady_clock::now();
+	ps5::rsxtime::picture_wait ps5_time(m_ps5_pictures, m_swapchain->get_swap_image_count());
 #endif
 	while (VkResult status = m_swapchain->acquire_next_swapchain_image(m_current_frame->acquire_signal_semaphore, timeout, &m_current_frame->present_image))
 	{
@@ -1585,6 +1598,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	// Confirm that the driver did not silently fail
 	ensure(m_current_frame->present_image != umax);
 #ifdef RPCS3_PLATFORM_PS5
+	ps5_time.stop();
 	ps5::latency::note_acquire(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ps5_acquire_start).count());
 #endif
 

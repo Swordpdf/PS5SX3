@@ -21,6 +21,7 @@
 #include "ps5/platform/ps5_sce.h"
 #include "ps5/threading/ps5_thread.h"
 #include "ps5/video/ps5_rsx_memory.h"
+#include "ps5/video/ps5_rsx_time.h"
 #include "Utilities/File.h"
 #include "util/sysinfo.hpp"
 #include "util/tsc.hpp"
@@ -62,7 +63,8 @@ namespace ps5::sessionlog
 			"cpu_unlisted,busiest_cores,busiest_thread,direct_mib,guest_mib,heap_mib,flex_free_mib,direct_largest_free_mib,vram_mib,vram_load_pct,row_us,"
 			"pipelines,desc_staging_mib,desc_subpools,radv_mib,vk_mib,tex_mib,rtt_mib," // TB6: the renderer's memory (ps5/video/ps5_rsx_memory.h)
 			"written_kib,written_total_mib,syscache_mib,syscache_spill_mib," // TB8: storage writes and the system cache (see ps5_sessionlog.h)
-			"rsx_busy"; // TB19: the RSX thread's share of the second not idle (ps5_sessionlog_rows.h rsx_busy_meter); empty when unknown
+			"rsx_busy," // TB19: the RSX thread's share of the second not idle (ps5_sessionlog_rows.h rsx_busy_meter); empty when unknown
+			"rsx_game,rsx_limit,rsx_gpu,rsx_display,rsx_drawing,rsx_shaders,rsx_textures,rsx_vertices,rsx_offload,rsx_delay,gpu_others,rsx_framegen"; // k_split_columns
 		constexpr const char* c_index_columns =
 			"start_utc,title_id,title,seconds,end,detail,frames,avg_fps,low1_fps,low01_fps,ft_p50_ms,ft_p99_ms,ft_max_ms,drops,stutters,freeze_s,"
 			"cpu_avg_cores,cpu_peak_cores,direct_peak_mib,vram_peak_mib,flex_min_mib,file,written_mib"; // TB8: written_mib
@@ -147,6 +149,7 @@ namespace ps5::sessionlog
 			double cpu = 0;
 			double max_ft = 0;
 			u64 written = 0; // TB8: bytes written to storage
+			split_sum split; // where the RSX thread's time went (ps5_sessionlog_rows.h)
 		};
 
 		struct session
@@ -223,6 +226,8 @@ namespace ps5::sessionlog
 			// TB11: the memory's values the row keeps between the reads that are not made every row (ps5_sessionlog_rows.h)
 			query_cadence kernel_queries;
 			rsx_busy_meter rsx_busy; // TB19: the rsx_busy column (ps5_sessionlog_rows.h)
+			time_split_meter split;  // the columns after it (k_split_columns)
+			split_by_rate by_rate;   // and the summary's usual and slow seconds
 			u64 guest_last = 0;
 			size_t flex_free_last = 0;
 			size_t largest_last = 0;
@@ -759,19 +764,28 @@ namespace ps5::sessionlog
 				ps5::rsxmem::g_counters.rsx_idle_since_us.load(std::memory_order_relaxed), get_system_time());
 			const std::string rsx_busy_text = rsx_busy < 0 ? std::string() : text("%.2f", rsx_busy);
 
+			// Where the RSX thread's second went (ps5/video/ps5_rsx_time.h): added up for the minute's line, and by its frame rate for the summary.
+			const time_split split = s.split.row(s.rsx_busy.idle_share, ps5::rsxtime::read(utils::get_tsc()));
+			s.by_rate.row(at_s, span_s, state == run_state::running, fps, static_cast<double>(frames), static_cast<double>(rsx_mem.pipelines), split);
+
+			if (split.known && state == run_state::running && s.first_frame)
+			{
+				s.minute.split.add(span_s, static_cast<double>(frames), 0, split);
+			}
+
 			// The row (what it cost goes into the next one: the write is part of it).
 			const u64 part2 = utils::get_tsc();
 			const double row_us = s.samples > 1 ? s.row_us_sum / (s.samples - 1) : 0.0;
 			const auto mib = [](u64 b) { return static_cast<double>(b) / 1048576.0; };
 			const std::string row = text("%.1f,%s,%.1f,%llu,%.2f,%.2f,%.2f,%llu,%llu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%s,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.0f,"
-				"%lld,%.1f,%lld,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%s\n",
+				"%lld,%.1f,%lld,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f,%s%s\n",
 				at_s, state_name(state), fps, static_cast<unsigned long long>(frames), s.second_ft.empty() ? 0.0 : ft_sum / s.second_ft.size(), median, ft_max,
 				static_cast<unsigned long long>(drops), static_cast<unsigned long long>(stutters), cores, by_kind[k_ppu], by_kind[k_spu], by_kind[k_rsx], by_kind[k_compile],
 				by_kind[k_audio], by_kind[k_other], unlisted, busiest, field(busiest_name, 40).c_str(), mib(direct), mib(guest), mib(heap.mapped_bytes), mib(flex_free),
 				mib(largest), mib(vram), vram_load, row_us, static_cast<long long>(rsx_mem.pipelines), mib(static_cast<u64>(std::max<s64>(rsx_mem.staging_bytes, 0))),
 				static_cast<long long>(rsx_mem.subpools), mib(rsx_mem.radv_bytes), mib(rsx_mem.vk_bytes), mib(rsx_mem.tex_bytes), mib(rsx_mem.rtt_bytes),
 				static_cast<double>(written) / 1024.0, mib(written_now - s.written0), mib(held.memory_bytes), mib(held.spill_bytes),
-				rsx_busy_text.c_str());
+				rsx_busy_text.c_str(), split.fields().c_str());
 			s.pending += row;
 
 			if (s.samples % c_write_rows == 0)
@@ -802,9 +816,10 @@ namespace ps5::sessionlog
 			{
 				s.minutes++;
 				event_line(s.log_fd, at_s, text("minute %u: %.1f fps (lowest second %.0f, highest %.0f), longest frame %.1f ms, %llu dropped, %llu stutter(s); CPU %.2f cores; "
-					"direct memory %.0f MiB, GPU memory %.0f MiB, flexible free %.0f MiB; written %.1f MiB",
+					"direct memory %.0f MiB, GPU memory %.0f MiB, flexible free %.0f MiB; written %.1f MiB%s",
 					s.minutes, static_cast<double>(m.frames) / (at_s - m.start_s), m.min_fps > 1e8 ? 0.0 : m.min_fps, m.max_fps, m.max_ft, static_cast<unsigned long long>(m.drops),
-					static_cast<unsigned long long>(m.stutters), m.cpu / m.seconds, mib(direct), mib(vram), mib(flex_free), mib(m.written)));
+					static_cast<unsigned long long>(m.stutters), m.cpu / m.seconds, mib(direct), mib(vram), mib(flex_free), mib(m.written),
+					m.split.frames > 0 ? ("; RSX thread: " + m.split.text()).c_str() : ""));
 				m = minute_acc{};
 				m.start_s = at_s;
 			}
@@ -839,6 +854,12 @@ namespace ps5::sessionlog
 			out.push_back(text("summary: %llu dropped frame(s), %llu stutter(s) of %u ms or more, %u freeze(s) of %u s or more (%u s in all, the longest %u s)",
 				static_cast<unsigned long long>(s.drops), static_cast<unsigned long long>(s.stutters), s_settings.stutter_ms, s.freezes, c_freeze_seconds,
 				s.freeze_total + (s.freeze_run >= c_freeze_seconds ? s.freeze_run : 0), std::max(s.freeze_longest, s.freeze_run >= c_freeze_seconds ? s.freeze_run : 0u)));
+
+			for (const std::string& line : s.by_rate.lines())
+			{
+				out.push_back("summary: " + line);
+			}
+
 			out.push_back(text("summary: CPU %.2f cores on average, %.2f at the most (the console gives a title 13 CPUs)", s.cpu_samples ? s.cpu_sum / s.cpu_samples : 0.0, s.cpu_peak));
 
 			if (!s.threads.empty() && s.last_ms > 0)
@@ -1002,6 +1023,12 @@ namespace ps5::sessionlog
 
 			write_all(s->log_fd, text("the session log: a row a second in %s.csv; stutters are frames of %u ms or more; %s\n", s->stem.c_str(), s_settings.stutter_ms,
 				s_settings.threads ? "threads by kind" : "no threads (Session Log Threads: false)"));
+			write_all(s->log_fd, "\"RSX thread\" in the lines below says where a frame's time went on the graphics thread: game = it had nothing to do until the game sent more, "
+				"limit = the frame limit, GPU = it waited for the graphics chip, display = it waited for the screen and not for the chip, drawing = the rest: its own work, "
+				"or, when cpu_rsx is low, sleep in the driver or at a lock; shaders (new ones), textures and vertices (uploads) are its own work too, counted apart; "
+				"offload = it waited for the helper thread of Multithreaded RSX, delay = Driver Wake-Up Delay. After these: the other threads' waits for the graphics "
+				"chip (the game's, or the helper thread's), and in how many seconds frame generation showed pictures and how much of GPU and display was a wait for a "
+				"free picture with it\n");
 
 			if (const fs::file marker{d + "open.txt", fs::rewrite})
 			{
@@ -1239,7 +1266,11 @@ namespace ps5::sessionlog
 			const csv_rows csv = read_csv(d + stem + ".csv");
 			const int c_t = csv.column("t_s"), c_frames = csv.column("frames"), c_state = csv.column("state"), c_drops = csv.column("drops"),
 			          c_stut = csv.column("stutters"), c_max = csv.column("ft_max_ms"), c_cpu = csv.column("cpu_cores"), c_direct = csv.column("direct_mib"),
-			          c_vram = csv.column("vram_mib"), c_flex = csv.column("flex_free_mib"), c_p50 = csv.column("ft_p50_ms"), c_written = csv.column("written_total_mib");
+			          c_vram = csv.column("vram_mib"), c_flex = csv.column("flex_free_mib"), c_p50 = csv.column("ft_p50_ms"), c_written = csv.column("written_total_mib"),
+			          c_fps = csv.column("fps"), c_pipelines = csv.column("pipelines");
+			std::array<int, sp_count> c_split{};
+			std::transform(k_split_columns.begin(), k_split_columns.end(), c_split.begin(), [&](const char* name) { return csv.column(name); });
+			split_by_rate by_rate;
 			double secs = 0, frames = 0, active = 0, drops = 0, stutters = 0, max_ft = 0, cpu = 0, cpu_peak = 0, direct = 0, vram = 0, flex = 1e12, last_t = 0, written = 0;
 			u32 freeze = 0, run = 0, cpu_n = 0;
 			std::string last_state;
@@ -1257,6 +1288,12 @@ namespace ps5::sessionlog
 				{
 					active += t - last_t; // from the first frame on
 				}
+
+				// The RSX thread's time, as sample_locked() adds it up (the columns are empty while unknown, and a session of 1.0 has none).
+				const auto filled = [&](int c) { return c >= 0 && static_cast<usz>(c) < row.size() && !row[c].empty(); };
+				time_split split{.known = filled(c_split[sp_game]), .framegen = filled(c_split[sp_framegen])};
+				std::transform(c_split.begin(), c_split.end(), split.of.begin(), [&](int c) { return csv.number(row, c) / 100.0; });
+				by_rate.row(t, t - last_t, state == "running", csv.number(row, c_fps), n, csv.number(row, c_pipelines), split);
 
 				last_t = t;
 				drops += csv.number(row, c_drops);
@@ -1321,6 +1358,12 @@ namespace ps5::sessionlog
 				event_line(fd, secs, text("summary (from the rows): %.0f frames, %.1f fps on average, %.0f dropped, %.0f stutter(s), longest frame %.1f ms, %u s frozen; "
 					"CPU %.2f cores on average, %.2f at the most; direct memory at the most %.0f MiB, GPU %.0f MiB",
 					frames, active > 0 ? frames / active : 0.0, drops, stutters, max_ft, freeze, cpu_n ? cpu / cpu_n : 0.0, cpu_peak, direct, vram));
+
+				for (const std::string& line : by_rate.lines())
+				{
+					event_line(fd, secs, "summary (from the rows): " + line);
+				}
+
 				close_file(fd);
 			}
 
@@ -1629,6 +1672,8 @@ namespace ps5::sessionlog
 
 		expect(csv.rows.size() == 11, text("%zu rows (11 expected)", csv.rows.size()));
 		expect(csv.names.size() == split(c_columns, ',').size(), "the header");
+		expect(std::all_of(csv.rows.begin(), csv.rows.end(), [&](const auto& r) { return r.size() == csv.names.size(); }), "a row has not as many fields as the header");
+		expect(std::all_of(k_split_columns.begin(), k_split_columns.end(), [&](const char* name) { return csv.column(name) >= 0; }), "the RSX thread's columns");
 		expect(!csv.rows.empty() && csv.number(csv.rows[1], csv.column("fps")) > 29.0 && csv.number(csv.rows[1], csv.column("fps")) < 31.0, "the second row's 30 fps");
 		expect(copy_check.stutters == 1, text("%llu stutter(s) (1 expected)", static_cast<unsigned long long>(copy_check.stutters)));
 		expect(copy_check.drops >= 1, "no dropped frame");

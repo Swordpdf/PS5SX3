@@ -9,15 +9,22 @@
 // row. Now: the backend's counters only when its lock is free (the last ones otherwise), the ledger's live bytes as a counter, the two kernel
 // queries every 10th row (every 60th once one takes 2 ms or more), and the threads that ended folded into the 8 busiest (the summary's).
 //
-// Plain C++, no RPCS3 dependency: the host test tools/ps5/tests/test-sessionlog-rows-ps5.sh writes thousands of rows through them.
+// Also here, for the same test: the kinds of threads, rsx_busy, and where a frame's time went (time_split).
+//
+// Plain C++, of RPCS3 only the TSC (util/tsc.hpp): the host test tools/ps5/tests/test-sessionlog-rows-ps5.sh writes thousands of rows through them.
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
 #pragma once
 
+#include "ps5/video/ps5_rsx_time.h"
+
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -226,10 +233,13 @@ namespace ps5::sessionlog
 		std::uint64_t last_idle_us = 0;
 		std::uint64_t last_wall_us = 0;
 		bool have = false;
+		double idle_share = -1.0; // the last row's, as published: over 1 when the frame limiter slept in a wait that counted as idle already
 
 		// idle_us and since_us as published (ps5::rsxmem::g_counters), now_us on the same clock (get_system_time).
 		double row(std::uint64_t idle_us, std::uint64_t since_us, std::uint64_t now_us)
 		{
+			idle_share = -1.0;
+
 			if (!idle_us && !since_us)
 			{
 				have = false; // no RSX thread has published yet
@@ -243,7 +253,8 @@ namespace ps5::sessionlog
 			if (usable)
 			{
 				const double wall = static_cast<double>(now_us - last_wall_us);
-				busy = std::clamp(1.0 - static_cast<double>(idle - last_idle_us) / wall, 0.0, 1.0);
+				idle_share = static_cast<double>(idle - last_idle_us) / wall;
+				busy = std::clamp(1.0 - idle_share, 0.0, 1.0);
 			}
 
 			last_idle_us = idle;
@@ -251,5 +262,263 @@ namespace ps5::sessionlog
 			have = true;
 			return busy;
 		}
+	};
+
+	// Where the RSX thread's time went (ps5/video/ps5_rsx_time.h), in the order of the CSV's columns. All but the last two are 1 together, in
+	// shares of a row's time.
+	enum split_part : std::uint32_t
+	{
+		sp_game,     // idle: the game had nothing for it to do
+		sp_limit,    // the frame limit's sleep
+		sp_gpu,      // it waited for the graphics chip, also for a free picture while the chip still drew
+		sp_display,  // it waited for a free picture that only the screen kept, or presented one
+		sp_drawing,  // what is left: its own work with the driver's, and waits for locks
+		sp_shaders,  // new shaders and pipelines
+		sp_textures, // texture uploads
+		sp_vertices, // vertex and index uploads (from one draw in 61)
+		sp_offload,  // it waited for the offload thread (Multithreaded RSX)
+		sp_delay,    // Driver Wake-Up Delay
+		sp_others,   // beside them: other threads waited for the graphics chip, the game's own (which keeps the RSX thread idle) or the offload thread
+		sp_framegen, // of sp_gpu and sp_display: the waits for a free picture with frame generation's pictures before it
+		sp_count
+	};
+
+	inline constexpr std::array<const char*, sp_count> k_split_columns{"rsx_game", "rsx_limit", "rsx_gpu", "rsx_display", "rsx_drawing", "rsx_shaders",
+		"rsx_textures", "rsx_vertices", "rsx_offload", "rsx_delay", "gpu_others", "rsx_framegen"};
+
+	struct time_split
+	{
+		bool known = false;    // not before the RSX thread runs, nor in the first row
+		bool framegen = false; // frame generation showed pictures
+		std::array<double, sp_count> of{};
+
+		// The row's fields, k_split_columns: percent of its time, all empty when unknown, and the last one also without frame generation. Each
+		// comes after a comma.
+		std::string fields() const
+		{
+			std::string out;
+
+			for (std::uint32_t i = 0; i < sp_count; i++)
+			{
+				char buf[32];
+				std::snprintf(buf, sizeof(buf), known && (framegen || i != sp_framegen) ? ",%.0f" : ",", of[i] * 100.0);
+				out += buf;
+			}
+
+			return out;
+		}
+	};
+
+	struct time_split_meter
+	{
+		rsxtime::snapshot last;
+		bool have = false;
+
+		// `idle_share`: rsx_busy_meter's, of the same row.
+		time_split row(double idle_share, const rsxtime::snapshot& now)
+		{
+			time_split s;
+
+			if (have && idle_share >= 0.0 && now.at > last.at)
+			{
+				const double wall = static_cast<double>(now.at - last.at);
+				double left = 1.0; // the clocks are not read at the same moment: a part takes no more than what is left
+				const auto share = [&](std::uint64_t before, std::uint64_t after)
+				{
+					return after > before ? static_cast<double>(after - before) / wall : 0.0;
+				};
+				const auto take = [&](split_part to, double x)
+				{
+					s.of[to] = std::clamp(x, 0.0, left);
+					left = std::max(0.0, left - s.of[to]);
+				};
+				const auto part = [&](rsxtime::part p)
+				{
+					return share(last.ticks[static_cast<std::uint32_t>(p)], now.ticks[static_cast<std::uint32_t>(p)]);
+				};
+
+				take(sp_limit, part(rsxtime::part::limit));
+				take(sp_gpu, part(rsxtime::part::gpu));
+				take(sp_display, part(rsxtime::part::display));
+				take(sp_shaders, part(rsxtime::part::shaders));
+				take(sp_textures, part(rsxtime::part::textures));
+				take(sp_offload, part(rsxtime::part::offload));
+				take(sp_delay, part(rsxtime::part::delay));
+				take(sp_game, idle_share - part(rsxtime::part::limit) - share(last.in_idle, now.in_idle)); // the limiter adds its sleep to the idle time
+				take(sp_vertices, part(rsxtime::part::vertices));
+				s.of[sp_drawing] = left;
+				s.of[sp_others] = share(last.others, now.others);
+				s.of[sp_framegen] = std::min(share(last.framegen, now.framegen), s.of[sp_gpu] + s.of[sp_display]);
+				s.framegen = now.generated > last.generated;
+				s.known = true;
+			}
+
+			last = now;
+			have = true;
+			return s;
+		}
+	};
+
+	// Seconds of play added up.
+	struct split_sum
+	{
+		double seconds = 0;
+		double framegen = 0; // of them: with frame generation's pictures
+		double frames = 0;
+		double pipelines = 0; // new ones
+		std::array<double, sp_count> spent{}; // seconds
+
+		void add(double span_s, double n, double new_pipelines, const time_split& s)
+		{
+			seconds += span_s;
+			framegen += s.framegen ? span_s : 0.0;
+			frames += n;
+			pipelines += new_pipelines;
+
+			for (std::uint32_t i = 0; i < sp_count; i++)
+			{
+				spent[i] += s.of[i] * span_s;
+			}
+		}
+
+		void add(const split_sum& o)
+		{
+			seconds += o.seconds;
+			framegen += o.framegen;
+			frames += o.frames;
+			pipelines += o.pipelines;
+
+			for (std::uint32_t i = 0; i < sp_count; i++)
+			{
+				spent[i] += o.spent[i];
+			}
+		}
+
+		// "16.7 ms a frame: game 6.1, limit 4.9, GPU 0.3, display 0.1, drawing 4.6, shaders 0.0, textures 0.4, vertices 0.3". Only when there is
+		// something to say: offload and delay, and after the frame's parts the other threads' waits and frame generation.
+		std::string text() const
+		{
+			constexpr std::array<const char*, sp_others> names{"game", "limit", "GPU", "display", "drawing", "shaders", "textures", "vertices", "offload",
+				"delay"};
+			const double ms = frames > 0 ? 1000.0 / frames : 0.0;
+			char buf[96];
+			std::snprintf(buf, sizeof(buf), "%.1f ms a frame:", seconds * ms);
+			std::string out = buf;
+
+			for (std::uint32_t i = 0; i < names.size(); i++)
+			{
+				if (i < sp_offload || spent[i] * ms >= 0.05)
+				{
+					std::snprintf(buf, sizeof(buf), "%s %s %.1f", i ? "," : "", names[i], spent[i] * ms);
+					out += buf;
+				}
+			}
+
+			if (spent[sp_others] * ms >= 0.05)
+			{
+				std::snprintf(buf, sizeof(buf), "; other threads waited %.1f for the GPU", spent[sp_others] * ms);
+				out += buf;
+			}
+
+			if (framegen > 0)
+			{
+				std::snprintf(buf, sizeof(buf), "; frame generation in %.0f s, %.1f of GPU and display", framegen, spent[sp_framegen] * ms);
+				out += buf;
+			}
+
+			return out;
+		}
+	};
+
+	// The seconds of play by their frame rate, so that the slow ones can be told from the usual ones at the end, when the session's usual rate is
+	// known: slow is under 80% of the median second's.
+	class split_by_rate
+	{
+	public:
+		static constexpr std::uint32_t k_rates = 128; // a frame a second each; 127 and more in the last one
+		static constexpr double k_from_s = 30.0;      // seconds after the first frame that are left out (loading, the first pipelines)
+		static constexpr double k_least_s = 30.0;     // less play than this says nothing
+
+		// Every row of the session in its order, `at_s` its end and `pipelines` all of them so far. Counted are the seconds of play that have a frame
+		// (a loading screen says nothing about one), k_from_s after the first.
+		void row(double at_s, double span_s, bool running, double fps, double frames, double pipelines, const time_split& s)
+		{
+			const double made = std::max(0.0, pipelines - m_pipelines);
+			m_pipelines = pipelines;
+
+			if (frames <= 0)
+			{
+				return;
+			}
+
+			if (m_first_s < 0)
+			{
+				m_first_s = at_s;
+			}
+			else if (running && s.known && at_s - span_s >= m_first_s + k_from_s)
+			{
+				add(fps, span_s, frames, made, s);
+			}
+		}
+
+		void add(double fps, double span_s, double frames, double new_pipelines, const time_split& s)
+		{
+			m_rates[std::min(k_rates - 1, static_cast<std::uint32_t>(std::max(0.0, fps)))].add(span_s, frames, new_pipelines, s);
+		}
+
+		// Two lines, the usual seconds and the slow ones; none without enough play.
+		std::vector<std::string> lines() const
+		{
+			double all = 0, seen = 0;
+
+			for (const split_sum& r : m_rates)
+			{
+				all += r.seconds;
+			}
+
+			if (all < k_least_s)
+			{
+				return {};
+			}
+
+			std::uint32_t median = 0;
+
+			while ((seen += m_rates[median].seconds) < all / 2 && median < k_rates - 1)
+			{
+				median++;
+			}
+
+			const std::uint32_t from = static_cast<std::uint32_t>(0.8 * (median + 0.5) + 0.5); // the lowest rate that is not slow
+			split_sum usual, slow;
+
+			for (std::uint32_t i = 0; i < k_rates; i++)
+			{
+				(i < from ? slow : usual).add(m_rates[i]);
+			}
+
+			const auto line = [&](const char* which, const split_sum& s)
+			{
+				char buf[96];
+				std::snprintf(buf, sizeof(buf), "RSX thread, %s %u fps):", which, from);
+				std::string out = buf;
+
+				if (s.frames <= 0)
+				{
+					return out + " none";
+				}
+
+				std::snprintf(buf, sizeof(buf), " %.0f s at %.1f fps: ", s.seconds, s.frames / s.seconds);
+				out += buf + s.text();
+				std::snprintf(buf, sizeof(buf), "; %.2f new pipelines a second", s.pipelines / s.seconds);
+				return out + buf;
+			};
+
+			return {line("usual seconds (from", usual), line("slow seconds (under", slow)};
+		}
+
+	private:
+		std::array<split_sum, k_rates> m_rates{};
+		double m_first_s = -1; // the first row with a frame
+		double m_pipelines = 0;
 	};
 }

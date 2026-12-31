@@ -1,6 +1,7 @@
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_frameprof.h"
 #include "ps5/video/ps5_rsx_memory.h"
+#include "ps5/video/ps5_rsx_time.h"
 
 #include <mutex>
 #include <vector>
@@ -324,6 +325,9 @@ namespace vk
 
 	void fence::wait_flush()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::offload, !flushed);
+#endif
 		while (!flushed)
 		{
 			utils::pause();
@@ -744,6 +748,7 @@ namespace vk
 			u64 start;
 			~fp_done() { ps5::frameprof::add_timed(ps5::frameprof::event::fence_wait, start); }
 		} fp{fp_start};
+		const ps5::rsxtime::gpu_wait ps5_time;
 #endif
 		pFence->wait_flush();
 
@@ -772,6 +777,9 @@ namespace vk
 
 	VkResult wait_for_event(event* pEvent, u64 timeout)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::gpu_wait ps5_time;
+#endif
 		// Convert timeout to TSC cycles. Timeout accuracy isn't super-important, only fast response when event is signaled (within 10us if possible)
 		const u64 freq = utils::get_tsc_freq();
 

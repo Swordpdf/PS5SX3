@@ -60,6 +60,7 @@ extern bool ps5_gpuprof_rsx_timing();
 #include "ps5/video/ps5_latency.h"
 #include "ps5/video/ps5_rsx_fast.h"
 #include "ps5/video/ps5_rsx_memory.h"
+#include "ps5/video/ps5_rsx_time.h"
 // The testing build's watermark (rpcs3/ps5/video/ps5_watermark.cpp): put in with the other overlays when the RSX thread starts.
 extern void ps5_reset_watermark_overlay();
 // The HUD (rpcs3/ps5/video/ps5_hud.cpp): the log's lines on what this game shows.
@@ -1124,6 +1125,7 @@ namespace rsx
 #ifdef RPCS3_PLATFORM_PS5
 		ps5_reset_watermark_overlay();
 		ps5_report_hud();
+		ps5::rsxtime::thread_started();
 #endif
 
 		if (!is_initialized)
@@ -2934,7 +2936,9 @@ namespace rsx
 
 			// m79: the session log's frame times (ps5/platform/ps5_sessionlog.h): a TSC read and a store while a game runs.
 			ps5::sessionlog::flip();
-			ps5_publish_idle(false); // PS5SX3 TB19: the waits that ended since (semaphore acquires) reach rsx_busy
+			// PS5SX3 TB19: the waits that ended since (semaphore acquires) reach rsx_busy. A flip the PPU asked for can come while the FIFO is
+			// empty: that stretch goes on after it.
+			ps5_publish_idle(performance_counters.state != FIFO::state::running);
 #endif
 		}
 
@@ -3410,6 +3414,10 @@ namespace rsx
 		{
 			return;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::delay);
+#endif
 
 		// Some cases do not need full delay
 		remaining = utils::aligned_div(remaining, div);
@@ -4003,6 +4011,9 @@ namespace rsx
 			{
 				if (target_rsx_flip_time > time + 1000)
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::limit);
+#endif
 					const auto delay_us = target_rsx_flip_time - time;
 					lv2_obj::wait_timeout(delay_us, nullptr, false);
 					performance_counters.idle_time += delay_us;
@@ -4076,6 +4087,7 @@ namespace rsx
 				{
 					// a flip that waits for no vblank: the limiter's sleep, as for the other limits (ps5::latency::limit_flip: its arithmetic)
 					const auto step = ps5::latency::limit_flip(now, target_rsx_flip_time, ps3_native_hold, !int_flip_index);
+					const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::limit, step.wait_us > 0);
 
 					if (step.wait_us)
 					{

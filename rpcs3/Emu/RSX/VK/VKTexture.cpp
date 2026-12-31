@@ -1191,6 +1191,7 @@ namespace vk
 			u64 start;
 			~fp_done() { ps5::frameprof::add_timed(ps5::frameprof::event::texture_upload, start); }
 		} fp{ps5::frameprof::now()};
+		const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::textures);
 #endif
 		const bool requires_depth_processing = (dst_image->aspect() & VK_IMAGE_ASPECT_STENCIL_BIT) || (format == CELL_GCM_TEXTURE_DEPTH16_FLOAT);
 		auto pdev = vk::get_current_renderer();

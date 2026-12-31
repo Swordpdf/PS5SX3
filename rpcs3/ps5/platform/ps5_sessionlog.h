@@ -28,13 +28,26 @@
 //                                      of the title's together (ps5/filesystem/ps5_fswrites.h), and the system cache in memory and in its
 //                                      spill file (syscache_mib, syscache_spill_mib: ps5/filesystem/ps5_memory_cache.h); PS5SX3 TB19:
 //                                      rsx_busy, the share of the second the RSX thread was not idle (cpu_rsx is a full core while it
-//                                      yields on an empty FIFO or spins on a semaphore; empty when unknown: ps5_sessionlog_rows.h)
+//                                      yields on an empty FIFO or spins on a semaphore; empty when unknown: ps5_sessionlog_rows.h);
+//                                      after 1.0, at the end: where the RSX thread's second went, in percent (ps5/video/ps5_rsx_time.h):
+//                                      rsx_game (it had nothing to do until the game sent more), rsx_limit (the frame limit),
+//                                      rsx_gpu (it waited for the graphics chip), rsx_display (it waited for the screen and not for the
+//                                      chip), rsx_drawing (the rest: its own work, and waits for locks), and of its own work apart
+//                                      rsx_shaders (new shaders and pipelines), rsx_textures and rsx_vertices (uploads); rsx_offload (it
+//                                      waited for the offload thread of Multithreaded RSX), rsx_delay (Driver Wake-Up Delay): these are 100
+//                                      together. gpu_others: other threads waited for the graphics chip, the game's or the offload thread (a
+//                                      sum over the threads). rsx_framegen: how much of rsx_gpu and rsx_display was a wait for a free picture
+//                                      with frame generation's pictures before it; empty when it showed none. All empty when unknown
 //   <same>.log                         the session's events with their time: the start (game, build, settings), stutters, seconds
 //                                      without a frame and their end, the hang watch's snapshots, fatal errors, a summary every minute
 //                                      (TB8: with the MiB written in it), and at the end the session's summary (average fps, 1% and 0.1%
 //                                      lows, frame time percentiles, drops, stutters, freezes, CPU, the busiest threads, peak memory; TB6:
 //                                      the renderer's peak memory and the title heap's growth per pipeline made; TB8: the MiB written and
-//                                      the system cache's most)
+//                                      the system cache's most). After 1.0 a minute's line ends with "; RSX thread: 16.7 ms a frame: game
+//                                      6.1, limit 4.9, GPU 0.3, ...", and two lines of the summary say the same for the usual and for the slow
+//                                      seconds (under 80% of the median second's frame rate): look first at what grew from the one to the
+//                                      other, and in a game that is always slow at the largest part of the usual seconds. With frame
+//                                      generation, compare with a session without it before the chip or the resolution is blamed
 //   index.csv                          one row per session, for comparing runs (TB8: written_mib at the end; an older index gets the
 //                                      column, empty in its rows, at the first start)
 //   open.txt                           the session that is running; one found at start-up had no end, and is closed then from its rows

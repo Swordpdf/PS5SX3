@@ -10,6 +10,7 @@
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_frameprof.h"
 #include "ps5/video/ps5_rsx_fast.h"
+#include "ps5/video/ps5_rsx_time.h"
 #include "Emu/RSX/Common/unordered_map.hpp"
 
 #include <algorithm>
@@ -870,6 +871,8 @@ namespace
 vk::vertex_upload_info VKGSRender::upload_vertex_data()
 {
 #ifdef RPCS3_PLATFORM_PS5
+	const ps5::rsxtime::vertex_scope ps5_time;
+
 	// ps5sx3-tod-rsx "RSX Fast Paths: vring": once a frame, at its first draw.
 	if (g_ps5_vring_frame != g_ps5_frame && ps5::rsxfast::on(ps5::rsxfast::vring)) [[unlikely]]
 	{

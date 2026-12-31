@@ -2,6 +2,7 @@
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_frameprof.h"
 #include "ps5/video/ps5_rsx_memory.h" // TB6: the pipelines, counted
+#include "ps5/video/ps5_rsx_time.h"
 #endif
 #include "VKProgramPipeline.h"
 #include "VKResourceManager.h"
@@ -316,6 +317,7 @@ namespace vk
 
 #ifdef RPCS3_PLATFORM_PS5
 			const u64 fp_start = ps5::frameprof::now(); // m57: a pipeline build is a shader compile (or a disk-cache hit)
+			const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::shaders);
 #endif
 			if (is_graphics_pipe)
 			{

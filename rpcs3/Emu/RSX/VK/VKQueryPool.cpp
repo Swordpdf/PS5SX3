@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_rsx_time.h"
 #endif
 #include "vkutils/query_pool.hpp"
 #include "VKHelpers.h"
@@ -183,6 +184,9 @@ namespace vk
 		{
 			poke_query(query_info, index, result_flags);
 
+#ifdef RPCS3_PLATFORM_PS5
+			const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::gpu, !query_info.ready);
+#endif
 			while (!query_info.ready)
 			{
 				utils::pause();
