@@ -88,6 +88,7 @@ extern void ps5_spu_extra_passes_ran(u64 functions);
 extern bool ps5_spu_narrow_stores();
 extern void ps5_spu_narrowed(u64 count);
 // m42: the IR of each compiled program, when boot.txt's "spu-compile" asks for it (ir=<file>); nothing otherwise.
+extern bool ps5_spu_ir_wanted();
 extern void ps5_spu_ir_dump(const std::string& text);
 // m35: whether returns in Safe mode go straight back into the program at the return address (ps5.yml "SPU Fast Returns").
 extern bool ps5_spu_fast_returns();
@@ -2161,26 +2162,30 @@ public:
 
 		std::string function_log;
 
-		this->dump(func, function_log);
 		bool to_log_func = false;
+
+		for (u32 data : func.data)
+		{
+			const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
+
+			if (op.ra == SPU_RdDec && g_spu_itype.decode(op.opcode) == spu_itype::RDCH)
+			{
+				to_log_func = true;
+				break;
+			}
+		}
+
+		// The disassembly is expensive, only create it if it's going to be logged
+		if (g_cfg.core.spu_debug || to_log_func)
+		{
+			this->dump(func, function_log);
+		}
 
 		if (g_cfg.core.spu_debug && !add_loc->logged.exchange(1))
 		{
 			if (!fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::write + fs::append, function_log))
 			{
 				// Fallback: write to main log
-				to_log_func = true;
-			}
-		}
-
-		for (u32 data : func.data)
-		{
-			const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
-
-			const auto itype = g_spu_itype.decode(op.opcode);
-
-			if (itype == spu_itype::RDCH && op.ra == SPU_RdDec)
-			{
 				to_log_func = true;
 			}
 		}
@@ -4452,17 +4457,42 @@ public:
 		std::string& llvm_log = function_log;
 		raw_string_ostream out(llvm_log);
 
-		fmt::append(llvm_log, "LLVM IR at 0x%x:\n", func.entry_point);
-		out << *_module; // print IR
-		out << "\n\n";
+		// Printing the IR is expensive, only do it when it's needed (verification failure or debug log)
+		const auto print_ir = [&]()
+		{
+			fmt::append(llvm_log, "LLVM IR at 0x%x:\n", func.entry_point);
+			out << *_module; // print IR
+			out << "\n\n";
+		};
+
 #ifdef RPCS3_PLATFORM_PS5
 		// m42: boot.txt "spu-compile ... ir=<file>" keeps the IR of each program it compiles (ps5_spu_compile.h)
-		out.flush();
-		ps5_spu_ir_dump(llvm_log);
+		if (ps5_spu_ir_wanted())
+		{
+			if (function_log.empty())
+			{
+				this->dump(func, function_log);
+			}
+
+			print_ir();
+			out.flush();
+			ps5_spu_ir_dump(llvm_log);
+			llvm_log.clear();
+		}
 #endif
 
-		if (verifyModule(*_module, &out))
+		std::string verify_log;
+		raw_string_ostream verify_out(verify_log);
+
+		if (verifyModule(*_module, &verify_out))
 		{
+			if (function_log.empty())
+			{
+				this->dump(func, function_log);
+			}
+
+			print_ir();
+			out << verify_out.str();
 			out.flush();
 			spu_log.error("LLVM: Verification failed at 0x%x:\n%s", func.entry_point, llvm_log);
 
@@ -4480,6 +4510,11 @@ public:
 			}
 
 			fmt::throw_exception("Compilation failed");
+		}
+
+		if (g_cfg.core.spu_debug)
+		{
+			print_ir();
 		}
 
 #if defined(__APPLE__)

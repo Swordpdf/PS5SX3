@@ -520,6 +520,7 @@ namespace
 {
 	std::mutex s_ir_mutex;
 	std::string s_ir_path;
+	std::atomic<bool> s_ir_wanted{false}; // s_ir_path is set
 }
 
 namespace ps5::spuprof
@@ -528,7 +529,13 @@ namespace ps5::spuprof
 	{
 		std::lock_guard lock(s_ir_mutex);
 		s_ir_path = path;
+		s_ir_wanted = !path.empty();
 	}
+}
+
+bool ps5_spu_ir_wanted()
+{
+	return s_ir_wanted.load(std::memory_order_relaxed);
 }
 
 void ps5_spu_ir_dump(const std::string& text)
