@@ -354,10 +354,14 @@ namespace rsx
 				const auto surface_width = section.surface->template get_surface_width<rsx::surface_metrics::pixels>();
 				const auto surface_height = section.surface->template get_surface_height<rsx::surface_metrics::pixels>();
 				const auto [src_width, src_height] = rsx::apply_resolution_scale<true>(section.surface->resolution_scaling_config, section.src_area.width, h, surface_width, surface_height);
-				const auto [dst_width, dst_height] = rsx::apply_resolution_scale<true>(section.surface->resolution_scaling_config, section.dst_area.width, h, attr.width, attr.height);
-
 				std::tie(src_x, src_y) = rsx::apply_resolution_scale<false>(section.surface->resolution_scaling_config, src_x, src_y, surface_width, surface_height);
-				std::tie(dst_x, dst_y) = rsx::apply_resolution_scale<false>(section.surface->resolution_scaling_config, dst_x, dst_y, attr.width, attr.height);
+
+				// PS5SX3 (AI-assisted): the target is the gathered picture, which merge_cache_resources sizes with the renderer's scale (as add_local_resource
+				// does below). Upstream takes the surface's own scale: a depth buffer that the blit engine copied is kept at 100% (create_surface_from_rsx_section),
+				// and so is every blit target with "Disable Blit Engine Upscaling": it only filled the upper left part of its place, or lay beyond the edge.
+				const auto& scaling_config = rsx::get_current_renderer()->resolution_scaling_config;
+				const auto [dst_width, dst_height] = rsx::apply_resolution_scale<true>(scaling_config, section.dst_area.width, h, attr.width, attr.height);
+				std::tie(dst_x, dst_y) = rsx::apply_resolution_scale<false>(scaling_config, dst_x, dst_y, attr.width, attr.height);
 
 				section.surface->memory_barrier(cmd, rsx::surface_access::transfer_read);
 				const bool output_covered = (section.dst_area.width >= attr.width) && (section_end >= slice_end);
@@ -686,9 +690,14 @@ namespace rsx
 
 			if (texptr->resolution_scaling_config.scale_percent != 100)
 			{
-				const auto [scaled_w, scaled_h] = rsx::apply_resolution_scale<true>(texptr->resolution_scaling_config, attr.width, attr.height, surface_width, surface_height);
-				const auto [unused, scaled_slice_h] = rsx::apply_resolution_scale<false>(texptr->resolution_scaling_config, RSX_SURFACE_DIMENSION_IGNORED, attr.slice_h, surface_width, surface_height);
-				const auto [scaled_off_x, scaled_off_y] = rsx::apply_resolution_scale<false>(texptr->resolution_scaling_config, static_cast<u16>(scaled_offset.x), static_cast<u16>(scaled_offset.y), surface_width, surface_height);
+				// PS5SX3 (AI-assisted): the Minimum Scalable Dimension is asked with the size in pixels, as when the surface's image is made. Upstream asks with
+				// the size in samples here: an anti-aliased surface below that size was read with a scaled region although its image is not scaled.
+				const auto ref_width = texptr->template get_surface_width<rsx::surface_metrics::pixels>();
+				const auto ref_height = texptr->template get_surface_height<rsx::surface_metrics::pixels>();
+
+				const auto [scaled_w, scaled_h] = rsx::apply_resolution_scale<true>(texptr->resolution_scaling_config, attr.width, attr.height, ref_width, ref_height);
+				const auto [unused, scaled_slice_h] = rsx::apply_resolution_scale<false>(texptr->resolution_scaling_config, RSX_SURFACE_DIMENSION_IGNORED, attr.slice_h, ref_width, ref_height);
+				const auto [scaled_off_x, scaled_off_y] = rsx::apply_resolution_scale<false>(texptr->resolution_scaling_config, static_cast<u16>(scaled_offset.x), static_cast<u16>(scaled_offset.y), ref_width, ref_height);
 				attr2.width = scaled_w;
 				attr2.height = scaled_h;
 				attr2.slice_h = scaled_slice_h;
@@ -1024,6 +1033,10 @@ namespace rsx
 				// Calculate transfer dimensions from attr
 				if (rtv) [[likely]]
 				{
+					// PS5SX3 (AI-assisted): size in pixels, see process_framebuffer_resource_fast
+					surface_w = rtv->template get_surface_width<rsx::surface_metrics::pixels, u16>();
+					surface_h = rtv->template get_surface_height<rsx::surface_metrics::pixels, u16>();
+
 					std::tie(mip.src_x, mip.src_y) = rsx::apply_resolution_scale<false>(
 						rtv->resolution_scaling_config,
 						mip.src_x, mip.src_y,
