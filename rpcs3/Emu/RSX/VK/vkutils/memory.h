@@ -131,6 +131,9 @@ namespace vk
 		VmaAllocator m_allocator;
 		std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> stats;
 		u32 m_rebar_heap_idx = UINT32_MAX;
+#ifdef RPCS3_PLATFORM_PS5
+		std::array<VmaPool, VK_MAX_MEMORY_TYPES> m_ps5_target_pools{}; // PS5SX3 (AI-assisted): blocks for render targets only, by memory type (memory.cpp)
+#endif
 	};
 
 

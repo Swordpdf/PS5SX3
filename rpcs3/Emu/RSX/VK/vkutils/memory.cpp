@@ -247,6 +247,23 @@ namespace vk
 		// Allow fastest possible allocation on start
 		set_fastest_allocation_flags();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): render targets get blocks of their own. They come and go by the gigabyte (God of War: Ascension, GTA IV, Resistance), and
+		// a few small textures left in the same blocks kept nearly all of that memory from going back to the console: each of 1.0's 28 reports
+		// of video memory running out had 0.4 to 5.3 GB (half of them more than 2.4 GB) reserved in blocks but unused in the minute before. A
+		// pool takes no memory before its first target, and gives a target larger than half a block memory of its own, as the common blocks do.
+		for (const auto& type : dev.get_memory_mapping().device_local)
+		{
+			VmaPoolCreateInfo pool_info = {};
+			pool_info.memoryTypeIndex = type;
+
+			if (vmaCreatePool(m_allocator, &pool_info, &m_ps5_target_pools[type]) != VK_SUCCESS)
+			{
+				m_ps5_target_pools[type] = VK_NULL_HANDLE; // the common blocks, as in upstream
+			}
+		}
+#endif
+
 		// Determine the rebar heap. We will exclude it from stats
 		const auto& memory_map = dev.get_memory_mapping();
 		if (memory_map.device_bar_total_bytes !=
@@ -267,6 +284,16 @@ namespace vk
 
 	void mem_allocator_vma::destroy()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		for (auto& pool : m_ps5_target_pools)
+		{
+			if (pool)
+			{
+				vmaDestroyPool(m_allocator, pool);
+				pool = VK_NULL_HANDLE;
+			}
+		}
+#endif
 		vmaDestroyAllocator(m_allocator);
 	}
 
@@ -286,6 +313,9 @@ namespace vk
 				mem_req.alignment = request.alignment;
 				create_info.memoryTypeBits = 1u << memory_type_index;
 				create_info.flags = m_allocation_flags;
+#ifdef RPCS3_PLATFORM_PS5
+				create_info.pool = request.pool == VMM_ALLOCATION_POOL_SURFACE_CACHE ? m_ps5_target_pools[memory_type_index] : VK_NULL_HANDLE;
+#endif
 
 				error_code = vmaAllocateMemory(m_allocator, &mem_req, &create_info, &vma_alloc, nullptr);
 				if (error_code == VK_SUCCESS)
@@ -423,7 +453,13 @@ namespace vk
 
 	void mem_allocator_vma::set_fastest_allocation_flags()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the fastest strategy puts every new object into the emptiest block, so that no block ever gets empty and goes back to
+		// the console. The best fit fills the fullest block first and takes the same time (0.2 us either way in the host test).
+		m_allocation_flags = VMA_ALLOCATION_CREATE_STRATEGY_BEST_FIT_BIT;
+#else
 		m_allocation_flags = VMA_ALLOCATION_CREATE_STRATEGY_MIN_TIME_BIT;
+#endif
 	}
 
 	mem_allocator_vk::mem_handle_t mem_allocator_vk::alloc(const memory_allocation_request& request)
