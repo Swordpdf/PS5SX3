@@ -1285,7 +1285,9 @@ namespace rsx
 
 				if (
 					// RO sections during a read invalidation can be ignored (unless there are flushables in trampled_set, since those could overwrite RO data)
-					(invalidation_keep_ro_during_read && !trampled_set.has_flushables && cause.is_read() && !tex.is_flushable()) ||
+					// PS5SX3 (AI-assisted): but not a dirty one: flush_set() leaves it locked ("Excluded region overlaps with flushed surface!"). The next upload of
+					// that texture found it still locked and ended the game (VKTextureCache.cpp, create_new_texture).
+					(invalidation_keep_ro_during_read && !trampled_set.has_flushables && cause.is_read() && !tex.is_flushable() && !tex.is_dirty()) ||
 					// Sections that are not fully contained in invalidate_range can be ignored
 					!tex.inside(trampled_set.invalidate_range, bounds) ||
 					// Unsynchronized sections (or any flushable when skipping flushes) that do not overlap the fault range directly can also be ignored
