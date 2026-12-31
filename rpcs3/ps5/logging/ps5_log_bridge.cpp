@@ -169,6 +169,18 @@ namespace ps5::log
 	// The toast says what it was (the report's first line, as far as it fits); logs/boot.log has all of it.
 	std::string_view first = std::string_view(text).substr(std::min(std::string_view(text).find_first_not_of(" \r\n"), text.size()));
 	first = first.substr(0, first.find('\n')).substr(0, 100);
-	ps5::platform::notify(fmt::format("RPCS3 stopped: %s (logs/boot.log)", first));
+	std::string toast = fmt::format("RPCS3 stopped: %s (logs/boot.log)", first);
+
+	// PS5SX3: while a saved state is read (from its header until the game runs, on any thread): the name of RPCS3's check tells a player nothing,
+	// so the toast says what cannot be used, and what can. Two reasons do not speak against the state: too little memory in one piece, which a
+	// fresh start mostly has again (1.0: all 13 states of that kind that were tried once more loaded), and refused executable memory, whose own
+	// text (ps5/memory/vm_ps5.cpp) says what helps.
+	if (Emulator::IsAvailable() && Emu.DeserialManager() && !first.starts_with("The console refused executable memory"))
+	{
+		toast = text.find("std::bad_alloc") != umax ? "PS5SX3: not enough memory for this saved state. The state is fine: start PS5SX3 again and load it first"
+			: "PS5SX3: this saved state cannot be loaded, so PS5SX3 closed. Start the game from its tile instead";
+	}
+
+	ps5::platform::notify(toast);
 	ps5::platform::exit_title(1);
 }
