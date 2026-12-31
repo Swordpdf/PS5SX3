@@ -2082,7 +2082,6 @@ public:
 			return compile_interpreter();
 		}
 
-		const u32 start0 = _func.entry_point;
 		const usz func_size = _func.data.size();
 
 		const auto add_loc = m_spurt->add_empty(std::move(_func));
@@ -2094,16 +2093,33 @@ public:
 
 		const spu_program& func = add_loc->data;
 
-		if (func.entry_point != start0)
+		// Avoid building the same program more than once
+		for (auto state = add_loc->llvm_state.compare_and_swap(spu_item::llvm_build_state::pending, spu_item::llvm_build_state::building);
+			state != spu_item::llvm_build_state::pending;
+			state = add_loc->llvm_state.compare_and_swap(spu_item::llvm_build_state::pending, spu_item::llvm_build_state::building))
 		{
-			// Wait for the duplicate
-			while (!add_loc->compiled)
+			if (state == spu_item::llvm_build_state::built)
 			{
-				add_loc->compiled.wait(nullptr);
+				return add_loc->compiled;
 			}
 
-			return add_loc->compiled;
+			// Wait for another thread to finish building it
+			add_loc->llvm_state.wait(spu_item::llvm_build_state::building);
 		}
+
+		// Make sure to reset the state if the build failed (state is still building at the end of scope)
+		struct llvm_build_guard_t
+		{
+			atomic_t<spu_item::llvm_build_state>& state;
+
+			~llvm_build_guard_t()
+			{
+				if (state.compare_and_swap_test(spu_item::llvm_build_state::building, spu_item::llvm_build_state::pending))
+				{
+					state.notify_all();
+				}
+			}
+		} llvm_build_guard{add_loc->llvm_state};
 
 		bool add_to_file = false;
 
@@ -4604,6 +4620,9 @@ public:
 
 		// Install unconditionally, possibly replacing existing one from spu_fast
 		add_loc->compiled = fn;
+
+		add_loc->llvm_state = spu_item::llvm_build_state::built;
+		add_loc->llvm_state.notify_all();
 
 		// Rebuild trampoline if necessary
 		if (!m_spurt->rebuild_ubertrampoline(func.data[0]))

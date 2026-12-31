@@ -113,6 +113,15 @@ public:
 	atomic_t<u8> cached = false;
 	atomic_t<u8> logged = false;
 
+	enum class llvm_build_state : u32
+	{
+		pending,
+		building,
+		built,
+	};
+
+	atomic_t<llvm_build_state> llvm_state = llvm_build_state::pending;
+
 #ifdef RPCS3_PLATFORM_PS5
 	// RPCS3-PS5 (m35): the program's entry chunk, which its main function jumps to once the code is verified. A return into the
 	// program can go straight here (SPULLVMRecompiler.cpp, "fast returns").
