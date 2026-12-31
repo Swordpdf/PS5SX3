@@ -149,6 +149,23 @@ namespace ps5::quirks
 		return quiet_ms >= k_thread_join_compile_quiet_ms || waited_ms >= k_thread_join_compile_wait_ms;
 	}
 
+	// PS5SX3 (AI-assisted): Battlefield 3 without its update (1.00 on the discs, 1.01 in the download) needs a faster vblank than the PS3's
+	// 60 Hz. These versions stop for good about 5 s after the game's engine takes over the picture: 43 of 43 reports of 1.0 that got there (22
+	// consoles), and none of the 50 sessions with version 1.09 (21 consoles). They flip at HSYNC and time their frames themselves, 3 % shorter
+	// than two vblanks. The first frame that is early for that waits for its vblank, and the game never goes on after it: 21 of 21 logs that show
+	// where the vblanks are stop at that very one. At 1800 Hz two vblanks are over long before the next frame. Upstream RPCS3 #15116 names 1800 Hz
+	// for this game, and only for version 1.00; Need for Speed: The Run, the same engine with the same wait, stopped the same way at 60 Hz and
+	// goes in-game with it (game_configs/config_BLES01298.yml). Not tried with Battlefield 3 on a console.
+	inline constexpr std::string_view k_battlefield_3[] = {"BLES01275", "BLUS30762", "BLJM60384", "BLAS50380", "NPEB00723", "NPUB30742", "NPJB00202",
+		"NPHB00491"};
+	inline constexpr unsigned k_battlefield_3_vblank_rate = 1800;
+
+	// The vblank rate this version of the game needs, 0 for RPCS3's own. Only the two versions the reports show: 1.09 runs at 60 Hz.
+	constexpr unsigned vblank_rate_needed(std::string_view title_id, std::string_view app_version)
+	{
+		return (app_version == "01.00" || app_version == "01.01") && listed(k_battlefield_3, title_id) ? k_battlefield_3_vblank_rate : 0;
+	}
+
 	// PS5SX3 TB22 (every game): RSX's FIFO recovery (rsx::thread::recover_fifo) gives up with "Dead FIFO commands queue state" when the
 	// 20th recovery comes within a window of the oldest of them (2 s, less with a Driver Wake-Up Delay). TB20: every one of the 24 Dead FIFO
 	// crashes is 21 recoveries in the last 2 s (0-4 earlier in the session); in 7 of them the game still flipped frames to the end (Call of

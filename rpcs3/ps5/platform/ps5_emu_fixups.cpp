@@ -6,7 +6,8 @@
 //
 //   defaults -> config.yml -> the console's own defaults -> <root>/config/ps5.yml -> the game's own configuration
 //            -> (PS5SX3 TB11) the settings the game needs to run -> (PS5SX3 TB9) the options chosen on the shelf, when that configuration
-//            is a file of the game's own -> (PS5SX3 TB18) a Second Frame Limit that is frame generation's hold left out -> this build's limits
+//            is a file of the game's own -> (PS5SX3 TB18) a Second Frame Limit that is frame generation's hold left out -> (PS5SX3) the vblank
+//            rate a version of the game needs -> this build's limits
 //
 // The console's own defaults (apply_ps5_defaults) are the few settings whose RPCS3 default is wrong for this machine, and they are
 // only defaults: ps5.yml, a game's configuration and the launcher's options for a game all come after them.
@@ -22,6 +23,7 @@
 #include "ps5/platform/ps5_game_language.h"
 #include "ps5/platform/ps5_game_options.h"
 #include "ps5/platform/ps5_title_folder_writes.h"
+#include "ps5/platform/ps5_title_quirks.h"
 #include "ps5/platform/ps5_fifo_get.h"
 #include "ps5/platform/ps5_gowa_debug.h"
 #include "ps5/launcher/ps5_launcher_framegen.h"
@@ -450,6 +452,31 @@ namespace
 				"not used, the game runs at its own rate (the game's Restore recommended settings puts that file aside)", limit, title_id.c_str());
 		}
 	}
+
+	// PS5SX3 (AI-assisted): a version of a game that stops for good at the PS3's 60 Hz vblank gets the rate it needs (ps5_title_quirks.h,
+	// vblank_rate_needed: Battlefield 3 without its update). A rate the person chose stays. The frame limit Auto follows the vblank, so it would be
+	// no limit any more: 60 then, as in Need for Speed: The Run's configuration. A disc game with an update comes here twice in one start, first
+	// with the disc's version, then with the update's and the settings read anew: only the version that runs decides. Not in what the home menu saves
+	// (Emu/System.cpp keeps its copy of the settings, which a save compares with, after this).
+	void raise_vblank_rate()
+	{
+		const unsigned rate = ps5::quirks::vblank_rate_needed(Emu.GetTitleID(), Emu.GetAppVersion());
+
+		if (!rate || g_cfg.video.vblank_rate.get() != g_cfg.video.vblank_rate.def)
+		{
+			return;
+		}
+
+		g_cfg.video.vblank_rate.set(rate);
+
+		if (g_cfg.video.frame_limit.get() == frame_limit_type::_auto)
+		{
+			g_cfg.video.frame_limit.set(frame_limit_type::_60);
+		}
+
+		sys_log.warning("PS5: Vblank Rate %u for %s version %s, which stops for good in its first scenes at %d Hz (its latest update runs without this); frame limit %s",
+			rate, Emu.GetTitleID(), Emu.GetAppVersion(), g_cfg.video.vblank_rate.def, g_cfg.video.frame_limit.get());
+	}
 }
 
 namespace ps5::gameoptions
@@ -689,6 +716,7 @@ void ps5_fixup_settings(bool global_stage)
 		drop_shader_interpreter(); // (AI-assisted) a shader interpreter, kept by a save while Game Settings still offered it
 		drop_spu_giga_blocks(); // (AI-assisted) and SPU Block Size Giga
 		drop_framegen_second_limit(); // PS5SX3 TB18: frame generation's hold, kept by a save while it ran
+		raise_vblank_rate(); // PS5SX3: Battlefield 3 without its update (ps5_title_quirks.h)
 		tell_game_language();
 		ps5::gowa_debug::start(Emu.GetTitleID()); // PS5SX3 TB19.2: God of War: Ascension's trap debug log, with flags/gowadebug only (ps5_gowa_debug.h)
 	}
