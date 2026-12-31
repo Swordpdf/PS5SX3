@@ -34,6 +34,13 @@ namespace ps5::thread
 	// The calling thread is named (thread_base::set_name). A thread that is not in the list is not added.
 	void note_name(const char* name);
 
+	// The calling thread has just made the thread `handle` (its pthread_t): once a placement below is set, the runtime's pthread_create calls this
+	// for every thread, libraries' too (platform/runtime/threads/ps5_thread_stacks.h). A new thread gets its maker's CPUs, and the title's threads
+	// all have one FIFO priority or a higher one: none hands its CPU to an equal before it waits. So a thread made by one that is alone on a CPU
+	// (the game's main_thread with "Dedicated PPU core" or its Title Steps; the RSX thread, which makes the VBlank thread) did not run before its
+	// maker slept, not even as far as note_name, which moves it. It goes to the other threads' CPUs at once instead. PS5SX3 (AI-assisted).
+	void note_made(std::uintptr_t handle);
+
 	// The calling thread is about to end: it leaves the list (before it ends, so that nobody asks the clock of a thread that is gone),
 	// its CPU time goes into the total of the ended threads. Nothing happens for a thread that is not in the list.
 	void note_ending();

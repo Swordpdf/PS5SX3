@@ -90,6 +90,8 @@ namespace
 	bool g_key_ok = false;
 	size_t g_libkernel_default = 0; // the stack size of a fresh attributes object
 
+	std::atomic<void (*)(pthread_t)> g_made_hook{nullptr};
+
 	std::atomic<unsigned> g_live{0}, g_peak{0};
 	std::atomic<uint64_t> g_live_bytes{0}, g_peak_bytes{0}, g_made{0}, g_fallbacks{0}, g_reaped{0}, g_kernel_errors{0};
 
@@ -339,6 +341,19 @@ namespace
 		if (pthread_attr_getscope(from, &value) == 0)
 			pthread_attr_setscope(to, value);
 	}
+
+	// The real pthread_create, then the hook.
+	int create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)(void*), void* arg)
+	{
+		const int result = __real_pthread_create(thread, attr, start, arg);
+
+		if (void (*const hook)(pthread_t) = g_made_hook.load(std::memory_order_acquire); hook && result == 0)
+		{
+			hook(*thread);
+		}
+
+		return result;
+	}
 }
 
 extern "C"
@@ -349,7 +364,7 @@ extern "C"
 
 		if (attr && caller_stack(attr))
 		{
-			return __real_pthread_create(thread, attr, start, arg);
+			return create(thread, attr, start, arg);
 		}
 
 		size_t stack_bytes = c_default_stack;
@@ -394,7 +409,7 @@ extern "C"
 			}
 
 			g_fallbacks.fetch_add(1, std::memory_order_relaxed);
-			return __real_pthread_create(thread, attr, start, arg);
+			return create(thread, attr, start, arg);
 		}
 
 		pthread_attr_t own;
@@ -413,7 +428,7 @@ extern "C"
 			if (result == 0)
 			{
 				pthread_t made;
-				result = __real_pthread_create(&made, &own, trampoline, s);
+				result = create(&made, &own, trampoline, s);
 
 				if (result == 0)
 				{
@@ -507,6 +522,11 @@ extern "C"
 		}
 
 		return __real_pthread_detach(thread);
+	}
+
+	void ps5_thread_stacks_set_made_hook(void (*hook)(pthread_t thread))
+	{
+		g_made_hook.store(hook, std::memory_order_release);
 	}
 
 	void ps5_thread_stacks_get_counts(ps5_thread_stacks_counts* counts)

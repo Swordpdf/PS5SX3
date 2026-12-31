@@ -6,6 +6,9 @@
 #include "ps5_thread.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_sce.h"
+#ifndef RPCS3_PS5_HOST
+#include "ps5/platform/runtime/threads/ps5_thread_stacks.h"
+#endif
 
 #include <pthread.h>
 #include <signal.h> // pthread_kill (m31, signal_listed)
@@ -378,8 +381,51 @@ namespace ps5::thread
 		default_mask = default_mask & ~bit ? default_mask & ~bit : rest;
 	}
 
+	void note_made(std::uintptr_t handle)
+	{
+		if (!g_pin_any.load(std::memory_order_relaxed))
+		{
+			return;
+		}
+
+		const std::uint64_t own = get_affinity();
+
+		if (!own || (own & (own - 1)))
+		{
+			return; // (more than one CPU: the new thread finds a free one)
+		}
+
+		std::uint64_t others = 0;
+
+		{
+			std::lock_guard guard(g_pin_mutex);
+			others = (g_pin_default ? g_pin_default : g_pin_usable) & ~own;
+		}
+
+		// Only while it still has its maker's one CPU: else it ran already, named itself and went to its own.
+		const pthread_t thread = handle_from_bits(handle);
+		std::uint64_t now = 0;
+
+		if (others && scePthreadGetaffinity(thread, &now) == 0 && now == own)
+		{
+			scePthreadSetaffinity(thread, others);
+		}
+	}
+
+	namespace
+	{
+		// From the first placement on, the runtime's pthread_create calls note_made (the host harness has the system's).
+		void watch_new_threads()
+		{
+#ifndef RPCS3_PS5_HOST
+			ps5_thread_stacks_set_made_hook([](pthread_t thread) { note_made(handle_bits(thread)); });
+#endif
+		}
+	}
+
 	void set_spu_spread(std::vector<int> cpus)
 	{
+		watch_new_threads();
 		std::lock_guard guard(g_pin_mutex);
 		g_spread = std::move(cpus);
 		g_pin_any = !g_pin_rules.empty() || g_pin_default != 0 || !g_spread.empty();
@@ -387,6 +433,7 @@ namespace ps5::thread
 
 	void set_pin_rules(std::vector<pin_rule> rules, std::uint64_t default_mask, std::uint64_t usable)
 	{
+		watch_new_threads();
 		std::lock_guard guard(g_pin_mutex);
 		g_pin_rules = std::move(rules);
 		g_pin_default = default_mask;
