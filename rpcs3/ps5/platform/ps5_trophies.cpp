@@ -282,6 +282,8 @@ namespace ps5::trophies
 			after_partial_line = before.read(&last, 1) == 1 && last != '\n';
 		}
 
+		const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3: the launcher then finds the set in the game's TROPDIR, as below)
+
 		if (fs::file f{path, fs::write + fs::create + fs::append})
 		{
 			if (!exists)

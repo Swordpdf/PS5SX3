@@ -623,6 +623,10 @@ namespace
 				return;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3: the modes are then kept for this run only)
+#endif
+
 			if (m_journal.write(lines.data(), lines.size()) != lines.size())
 			{
 				m_journal_failed = true;
@@ -1958,6 +1962,12 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 
 				errno = e; // for the message below
 			}
+
+			if (error == fs::error::nospace)
+			{
+				// PS5SX3: a new file on a full storage: as in sys_fs_truncate (1.0: Batman: Arkham Origins ended here) (AI-assisted)
+				return {CELL_ENOSPC};
+			}
 #endif
 
 			fmt::throw_exception("unknown error %s (local=%s)", error, local_path);
@@ -3047,6 +3057,13 @@ error_code sys_fs_mkdir(ppu_thread& ppu, vm::cptr<char> path, s32 mode)
 				return { CELL_ENOTDIR, path };
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (error == fs::error::nospace)
+			{
+				return {CELL_ENOSPC, path}; // PS5SX3: as in sys_fs_truncate
+			}
+#endif
+
 			fmt::throw_exception("unknown error %s", error);
 		}
 		}
@@ -3118,6 +3135,13 @@ error_code sys_fs_rename(ppu_thread& ppu, vm::cptr<char> from, vm::cptr<char> to
 			{
 				return {CELL_ENOTDIR, from};
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (error == fs::error::nospace)
+			{
+				return {CELL_ENOSPC, to}; // PS5SX3: as in sys_fs_truncate
+			}
+#endif
 
 			fmt::throw_exception("unknown error %s", error);
 		}

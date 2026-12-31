@@ -232,6 +232,10 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 		is_vfs = true;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	const fs::cache_writes storage; // PS5SX3: a file that does not fit is a failed extraction (below), not the end of PS5SX3 (AI-assisted)
+#endif
+
 	for (iter = get_next(true); iter != m_map.end(); iter = get_next(false))
 	{
 		const TARHeader& header = iter->second.second;
@@ -435,6 +439,15 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 				{
 					break;
 				}
+
+#ifdef RPCS3_PLATFORM_PS5
+				if (storage.full())
+				{
+					tar_log.error("TAR Loader: failed to write file %s (the storage is full)", name);
+					fs::g_tls_error = fs::error::nospace;
+					return false;
+				}
+#endif
 
 				if (mtime != umax && !fs::utime(result, atime, mtime))
 				{

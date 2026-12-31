@@ -29,6 +29,10 @@
 #include "util/asm.hpp"
 #include "util/cctype.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_cache_full.h"
+#endif
+
 LOG_CHANNEL(sceNpTrophy);
 
 #ifdef RPCS3_PLATFORM_PS5
@@ -763,9 +767,29 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 
 	if (!installed_same && !trp.Install(trophyPath))
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the storage is full (1.0 ended the game here: Asura's Wrath, Silent Hill: Downpour). A set installed before is still whole, for
+		// Install() puts the new one in its place last, and is used; without one the game gets the error a PS3 has for it. (AI-assisted)
+		const bool full = fs::g_tls_error == fs::error::nospace;
+#endif
 		sceNpTrophy.error("sceNpTrophyRegisterContext(): Failed to install trophy context '%s' (%s)", trophyPath, fs::g_tls_error);
-		on_error();
-		return SCE_NP_TROPHY_ERROR_ILLEGAL_UPDATE;
+#ifdef RPCS3_PLATFORM_PS5
+		if (full && fs::is_file(install_dir + "/TROPCONF.SFM"))
+		{
+			installed_same = true; // (and is not marked as installed from this pack)
+		}
+		else if (full)
+		{
+			ps5::cachefull::tell_player("this game's trophies were not installed", install_dir);
+			on_error();
+			return SCE_NP_TROPHY_ERROR_INSUFFICIENT_DISK_SPACE;
+		}
+		else
+#endif
+		{
+			on_error();
+			return SCE_NP_TROPHY_ERROR_ILLEGAL_UPDATE;
+		}
 	}
 
 #ifdef RPCS3_PLATFORM_PS5
@@ -779,7 +803,16 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 	const std::string trophyUsrPath = trophyPath + "/TROPUSR.DAT";
 	const std::string trophyConfPath = trophyPath + "/TROPCONF.SFM";
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (!tropusr->Load(trophyUsrPath, trophyConfPath).success)
+	{
+		// PS5SX3: a new set's progress file did not fit: the set is complete in memory, and the next trophy writes the file again (AI-assisted)
+		ensure(fs::g_tls_error == fs::error::nospace && tropusr->GetTrophiesCount());
+		ps5::cachefull::tell_player("this game's trophies cannot be saved", trophyUsrPath);
+	}
+#else
 	ensure(tropusr->Load(trophyUsrPath, trophyConfPath).success);
+#endif
 
 #ifdef RPCS3_PLATFORM_PS5
 	ps5_trophy_set_registered(Emu.GetTitleID(), ctxt->trp_name);

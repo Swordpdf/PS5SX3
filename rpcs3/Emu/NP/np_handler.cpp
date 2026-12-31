@@ -1778,6 +1778,9 @@ namespace np
 			nph_log.error("Could not create path: %s", path_to_cfg);
 		}
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+		const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3: the list of players met is then not kept)
+#endif
 		fs::file history_file(get_players_history_path(), fs::rewrite);
 		if (!history_file)
 			return;

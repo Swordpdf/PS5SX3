@@ -351,7 +351,10 @@ namespace fs
 	// end it either), with g_tls_error nospace, and full() says
 	// a write in its time found the storage full: the shader cache (Emu/RSX/rsx_cache.h), the PPU recompiler's objects (Utilities/JITLLVM.cpp)
 	// and the SPU cache (Emu/Cell/SPUCommonRecompiler.cpp) use one, leave the file out, and the game goes on (ps5/filesystem/ps5_cache_full.h
-	// tells the person once). Every other write, a game's own files and save data among them, is as before.
+	// tells the person once).
+	// PS5SX3: fs::write_file and fs::pending_file hold one too: they have a way to say that a file was not written (false), and the file that
+	// was there before stays whole (1.0: 29 reports of 22 consoles with a full drive ended in one of the two: the library scan at every start, a
+	// game's settings file at its start, PARAM.SFO, trophies). Every other write is as before. (AI-assisted)
 	class cache_writes
 	{
 	public:
@@ -849,6 +852,10 @@ namespace fs
 	private:
 		std::string m_path{}; // Pending file path
 		std::string m_dest{}; // Destination file path
+#ifdef RPCS3_PLATFORM_PS5
+		cache_writes m_full_storage_is_told{}; // PS5SX3: commit() says false after a write that a full storage refused (AI-assisted)
+		u32 m_full_before = 0;                 // cache_writes::hit_count() when the file was opened
+#endif
 	};
 
 	// Delete directory and all its contents recursively
@@ -1035,6 +1042,8 @@ namespace fs
 #ifdef RPCS3_PLATFORM_PS5
 			// PS5SX3 TB16.5: under fs::cache_writes a write the full storage refused returns short: the file is not written then (a
 			// caller that writes a temporary file and renames it over the old one keeps the old one, not a file cut short).
+			// PS5SX3: here always (cache_writes, above). (AI-assisted)
+			const cache_writes full_storage_is_told;
 			const u32 full_before = cache_writes::hit_count();
 #endif
 			if constexpr (sizeof...(args) == 2u && (std::is_pointer_v<Args> || ...))

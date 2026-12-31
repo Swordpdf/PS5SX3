@@ -32,6 +32,7 @@
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/filesystem/ps5_entry.h"
 #include "ps5/platform/ps5_savedata_pfd.h"
+#include "ps5/filesystem/ps5_cache_full.h"
 #include <set>
 #endif
 
@@ -2269,6 +2270,15 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		{
 			fs::remove_all(new_path, false);
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		else if (fs::g_tls_error == fs::error::nospace)
+		{
+			// PS5SX3: as below
+			cellSaveData.error("savedata_op(): failed to create directory %s (%s)", new_path, fs::g_tls_error);
+			ps5::cachefull::tell_player("the game was not saved", dir_path);
+			return CELL_SAVEDATA_ERROR_NOSPACE;
+		}
+#endif
 		else
 		{
 			fmt::throw_exception("Failed to create directory %s (%s)", new_path, fs::g_tls_error);
@@ -2293,6 +2303,18 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 				fs::pending_file f(new_path + vfs::escape(pair.first));
 				f.file.write(fvec.obj);
 				ensure(f.commit());
+#elif defined(RPCS3_PLATFORM_PS5)
+				// PS5SX3: the save does not fit: what is there of it goes, the save from before stays (it is only moved away below), and the game is
+				// told, as by a PS3. ensure() ended the game here (1.0: Sniper Elite after 8 minutes, at an automatic save). (AI-assisted)
+				if (!fs::write_file(new_path + vfs::escape(pair.first), fs::rewrite, fvec.obj))
+				{
+					const auto error = fs::g_tls_error;
+					cellSaveData.error("savedata_op(): failed to write %s%s (%s)", new_path, pair.first, error);
+					ensure(error == fs::error::nospace);
+					fs::remove_all(new_path);
+					ps5::cachefull::tell_player("the game was not saved", dir_path);
+					return CELL_SAVEDATA_ERROR_NOSPACE;
+				}
 #else
 				ensure(fs::write_file(new_path + vfs::escape(pair.first), fs::rewrite, fvec.obj));
 #endif

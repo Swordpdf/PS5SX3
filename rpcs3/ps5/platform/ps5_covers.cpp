@@ -103,9 +103,16 @@ namespace ps5::covers
 
 				if (ok && status == 200 && !body.empty())
 				{
-					fs::write_file(path, fs::rewrite, body);
-					ps5::log::info("COVERS", "LaunchBox image for %s: %zu bytes", key.c_str(), body.size());
-					answer(key, path);
+					// (the storage is full: no picture, rather than one cut short that would stay)
+					const bool written = fs::write_file(path, fs::rewrite, body);
+
+					if (!written)
+					{
+						fs::remove_file(path);
+					}
+
+					ps5::log::info("COVERS", "LaunchBox image for %s: %zu bytes%s", key.c_str(), body.size(), written ? "" : ", not written");
+					answer(key, written ? path : std::string());
 				}
 				else
 				{
