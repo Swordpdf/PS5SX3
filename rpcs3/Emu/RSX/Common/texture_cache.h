@@ -3164,6 +3164,21 @@ namespace rsx
 				return {};
 			}
 
+			// PS5SX3 (AI-assisted): a texture unit that is switched on while its format is still 0 (every format has bit 7) ended the game further down:
+			// "Wrong format 0x0" (TextureUtils.cpp:819) or the unknown dimension (expected.hpp:87). Army of Two: The Devil's Cartel and FIFA Street 3 do it
+			// in the first pictures of their engine, before the texture is loaded. There is nothing to sample either.
+			if (!(tex.format() & 0x80)) [[ unlikely ]]
+			{
+				static atomic_t<u32> s_no_format = 0;
+
+				if (s_no_format++ < 10)
+				{
+					rsx_log.error("Texture unit is on without a format (0x%x, %ux%u, offset 0x%x): it is not sampled", tex.format(), tex.width(), tex.height(), tex.offset());
+				}
+
+				return {};
+			}
+
 			attributes.address = rsx::get_address(tex.offset(), tex.location());
 			attributes.gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 			attributes.bpp = get_format_block_size_in_bytes(attributes.gcm_format);
