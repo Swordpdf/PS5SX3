@@ -413,6 +413,17 @@ error_code open_exit_dialog(const std::string& message, bool is_exit_requested, 
 {
 	cellSysutil.notice("open_exit_dialog(message=%s, is_exit_requested=%d, source=%s)", message, is_exit_requested, source);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): the thread waits in here until the player has pressed OK, and says so, as all other callers of
+	// open_msg_dialog(true, ...) do. It did not, and so it kept its turn: the scheduler gave no other thread one (lv2_obj::schedule_all), and the
+	// next PUTLLC of an SPU thread waited for it too (vm::writer_lock). Picture and sound stood still behind "Game data is corrupted" and the like.
+	// The end of the HLE call puts the thread back.
+	if (const auto ppu = cpu_thread::get_current<ppu_thread>())
+	{
+		lv2_obj::sleep(*ppu);
+	}
+#endif
+
 	vm::bptr<CellMsgDialogCallback> callback = vm::null;
 
 	if (is_exit_requested)
