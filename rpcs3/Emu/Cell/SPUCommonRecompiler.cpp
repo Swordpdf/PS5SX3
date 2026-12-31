@@ -37,6 +37,7 @@
 #include "ps5/filesystem/ps5_cache_full.h"
 #include "ps5/platform/ps5_spu_reach.h"
 #include "ps5/platform/ps5_title_quirks.h"
+#include "ps5/platform/ps5_spu_known_blocks.h"
 #include <chrono>
 #include <thread>
 #endif
@@ -841,6 +842,101 @@ extern void utilize_spu_data_segment(u32 vaddr, const void* ls_data_vaddr, u32 s
 	g_fxo->get<spu_cache>().precompile_funcs.push(std::move(obj));
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): for the games of ps5_spu_known_blocks.h, adds to `list`, what is built before the game starts, the blocks of an SPU
+// program that the building in spu_cache::initialize leaves out: those known from the game's logs, and all that comes in a function behind the block
+// at which the building gives it up.
+static void add_known_spu_blocks(std::deque<spu_program>& list, const spu_cache::precompile_data_t& program)
+{
+	const auto blocks = program.funcs.empty() ? std::span<const u32>{} : ps5::spu_known::blocks(Emu.GetTitleID(), program.funcs.front());
+
+	if (blocks.empty())
+	{
+		return;
+	}
+
+	const auto analyser = spu_recompiler_base::make_fast_llvm_recompiler();
+
+	// The program alone in local storage, as for the building
+	std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
+	const std::span<const u8> code{reinterpret_cast<const u8*>(ls.data()), SPU_LS_SIZE};
+
+	for (usz i = 0; i < program.inst_data.size(); i++)
+	{
+		ls[program.vaddr / 4 + i] = std::bit_cast<be_t<u32>>(program.inst_data[i]);
+	}
+
+	// The analyser writes about every block it sees, and sees these again when they are built
+	const logs::level level = spu_log.enabled.exchange(logs::level::fatal);
+
+	std::vector<bool> done(ls.size());
+	u32 behind = 0;
+	u32 known = 0;
+
+	for (usz i = 0; i < program.funcs.size(); i++)
+	{
+		const u32 end = i + 1 < program.funcs.size() ? program.funcs[i + 1] : SPU_LS_SIZE;
+
+		// The building makes a function's first block and goes on behind a call
+		bool given_up = false;
+
+		for (u32 addr = program.funcs[i]; addr < end && spu_thread::is_exec_code(addr, code, 0, true);)
+		{
+			spu_program block = analyser->analyse(ls.data(), addr);
+
+			if (block.data.empty())
+			{
+				break;
+			}
+
+			done[addr / 4] = true;
+			addr += ::size32(block.data) * 4;
+
+			if (given_up)
+			{
+				list.push_back(std::move(block));
+				behind++;
+			}
+
+			const auto last = g_spu_itype.decode(ls[addr / 4 - 1]);
+
+			if (last != spu_itype::BRSL && last != spu_itype::BRASL && last != spu_itype::BISL && last != spu_itype::SYNC)
+			{
+				given_up = true;
+
+				// What is jumped to begins behind the padding
+				while (addr < end && (ls[addr / 4] == 0x200000u || (ls[addr / 4] & 0xffffff80) == 0x40200000u))
+				{
+					addr += 4;
+				}
+			}
+		}
+	}
+
+	for (const u32 entry : blocks)
+	{
+		const u32 addr = ps5::spu_known::address(entry);
+		const u32 size = ps5::spu_known::size(entry);
+		const auto last = g_spu_itype.decode(ls[addr / 4 + size - 1]);
+
+		// Of the other program or release: no jump or call where the block would end
+		if (done[addr / 4] || (!(last & spu_itype::branch) && last != spu_itype::SYNC) || !spu_thread::is_exec_code(addr, code, 0, true))
+		{
+			continue;
+		}
+
+		if (spu_program block = analyser->analyse(ls.data(), addr); block.data.size() == size)
+		{
+			list.push_back(std::move(block));
+			known++;
+		}
+	}
+
+	spu_log.enabled = level;
+	spu_log.success("PS5: of the SPU program with its first function at 0x%05x %u blocks known from logs and %u more are built before the game starts", program.funcs.front(), known, behind);
+}
+#endif
+
 // For SPU cache validity check
 static u16 calculate_crc16(const uchar* data, usz length)
 {
@@ -1134,6 +1230,13 @@ void spu_cache::initialize(bool build_existing_cache)
 	{
 		// What compiles in this case goes straight to disk
 		g_fxo->get<spu_cache>() = std::move(cache);
+
+#ifdef RPCS3_PLATFORM_PS5
+		for (const auto& sec : data_list)
+		{
+			add_known_spu_blocks(func_list, sec);
+		}
+#endif
 	}
 	else if (!build_existing_cache)
 	{
