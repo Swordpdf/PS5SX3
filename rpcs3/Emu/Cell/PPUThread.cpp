@@ -18,6 +18,7 @@
 #include "PPUThread.h"
 #include "ps5/platform/ps5_ppu_reservation.h"
 #ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_gowa_debug.h"
 #endif
 #include "PPUInterpreter.h"
@@ -3441,6 +3442,61 @@ static void ppu_trace(u64 addr)
 	ppu_log.notice("Trace: 0x%llx", addr);
 }
 
+// PS5SX3: a reservation that counts as lost (ps5/platform/ps5_ppu_reservation.h). Both logs get the 1st, 2nd, 4th, 8th ... of a word since
+// the game started, with the code around the conditional store: which loop needed it, and by a number that keeps growing that the loop does
+// not end by it. For the first 32 words of a game. (AI-assisted)
+struct ppu_lost_reservations
+{
+	shared_mutex mutex;
+	std::unordered_map<u32, u32> words;
+};
+
+static NEVER_INLINE void ppu_lose_reservation(ppu_thread& ppu)
+{
+	const u32 addr = ppu.res_cached; // the word of these stores
+	const u32 stores = std::exchange(ppu.res_own_stores, 0);
+	ppu.rtime = ps5::ppu_reservation::time_when_lost(ppu.rtime);
+
+	u32 count = 0;
+	auto& lost = g_fxo->get<ppu_lost_reservations>();
+
+	if (std::lock_guard lock(lost.mutex); lost.words.size() < 32 || lost.words.contains(addr))
+	{
+		count = ++lost.words[addr];
+	}
+
+	if (!std::has_single_bit(count))
+	{
+		return;
+	}
+
+	// The conditional store is the first one after CIA, which compiled code stores at calls and state checks only
+	u32 start = ppu.cia;
+
+	for (u32 i = 0; i < 64 && vm::check_addr<4>(ppu.cia + i * 4); i++)
+	{
+		if (const u32 op = vm::read32(ppu.cia + i * 4) & 0xFC0007FF; op == 0x7C00012D || op == 0x7C0001AD)
+		{
+			start = ppu.cia + i * 4 - 8 * 4;
+			break;
+		}
+	}
+
+	std::string code;
+
+	for (u32 i = 0; i < 16 && vm::check_addr<4>(start + i * 4); i++)
+	{
+		fmt::append(code, " %08x", vm::read32(start + i * 4));
+	}
+
+	const std::string line = fmt::format("%s: %u conditional stores in a row to 0x%x succeeded, so the reservation there counts as lost, once (number %u for this word; CIA 0x%x, LR 0x%x, code from 0x%x on:%s)",
+		ppu.get_name(), stores, addr, count, ppu.cia, static_cast<u32>(ppu.lr), start, code);
+	ppu_log.warning("PS5: %s", line);
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::log::info("PPU", "%s", line.c_str()); // a report leaves out the middle of a long RPCS3.log
+#endif
+}
+
 template <typename T>
 static T ppu_load_acquire_reservation(ppu_thread& ppu, u32 addr)
 {
@@ -3555,6 +3611,11 @@ static T ppu_load_acquire_reservation(ppu_thread& ppu, u32 addr)
 		// This seems like a hardware feature according to cellSpursAddUrgentCommand function
 		// PS5SX3 TB19: ppu.rtime is the time that store left on the line (ps5/platform/ps5_ppu_reservation.h): the next conditional
 		// store succeeds unless another thread or SPU stored to the line since (it always failed once before: Sportsfriends' freeze)
+		if (ps5::ppu_reservation::counts_as_lost(ppu.res_own_stores)) [[unlikely]]
+		{
+			// ... or unless that went well for too long, for a loop that ends on a failed store (The Force Unleashed II's freeze)
+			ppu_lose_reservation(ppu);
+		}
 	}
 	else
 	{
@@ -3839,6 +3900,7 @@ static bool ppu_store_reservation(ppu_thread& ppu, u32 addr, u64 reg_value)
 		}
 
 		ppu.last_faddr = 0;
+		ppu.res_own_stores = ps5::ppu_reservation::own_stores_in_a_row(ppu.raddr, ppu.res_cached, ppu.res_own_stores);
 		ppu.res_cached = ppu.raddr;
 		// PS5SX3 TB19: keep the time this store left on the line for the cached reservation (upstream kept the time before it)
 		ppu.rtime = ps5::ppu_reservation::time_after_own_store(rtime);

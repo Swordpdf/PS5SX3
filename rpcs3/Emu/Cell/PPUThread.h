@@ -268,6 +268,7 @@ public:
 	u32 res_notify{0};
 	u64 res_notify_time{0};
 	u32 res_notify_postpone_streak{0};
+	u32 res_own_stores{0}; // PS5SX3: successful conditional stores in a row to the word at res_cached (ps5/platform/ps5_ppu_reservation.h)
 
 	union ppu_prio_t
 	{
