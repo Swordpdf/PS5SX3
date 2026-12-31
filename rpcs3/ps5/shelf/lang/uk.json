@@ -521,6 +521,7 @@
   "The game data is no longer where that move started: choose the place again.": "Ігрові дані вже не там, де почалося це перенесення: виберіть місце знову.",
   "The game data drive is connected again.": "Накопичувач з ігровими даними знову підключено.",
   "The game data drive was disconnected: its games are hidden until it is back.": "Накопичувач з ігровими даними відключено: його ігри приховано, доки він не повернеться.",
+  "A drive was disconnected: its games are hidden until it is back.": "Накопичувач відключено: його ігри приховано, доки він не повернеться.",
   "MOVING GAME DATA": "ПЕРЕНЕСЕННЯ ІГРОВИХ ДАНИХ",
   "Moving your game data": "Перенесення ваших ігрових даних",
   "Looking at the game data…": "Перегляд ігрових даних…",

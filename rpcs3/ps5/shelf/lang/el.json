@@ -521,6 +521,7 @@
   "The game data is no longer where that move started: choose the place again.": "Τα δεδομένα παιχνιδιών δεν είναι πια εκεί που ξεκίνησε αυτή η μεταφορά: επιλέξτε ξανά τη θέση.",
   "The game data drive is connected again.": "Η μονάδα των δεδομένων παιχνιδιών συνδέθηκε ξανά.",
   "The game data drive was disconnected: its games are hidden until it is back.": "Η μονάδα των δεδομένων παιχνιδιών αποσυνδέθηκε: τα παιχνίδια της κρύβονται μέχρι να επιστρέψει.",
+  "A drive was disconnected: its games are hidden until it is back.": "Μια μονάδα αποσυνδέθηκε: τα παιχνίδια της κρύβονται μέχρι να επιστρέψει.",
   "MOVING GAME DATA": "ΜΕΤΑΦΟΡΑ ΔΕΔΟΜΕΝΩΝ ΠΑΙΧΝΙΔΙΩΝ",
   "Moving your game data": "Μεταφορά των δεδομένων παιχνιδιών σας",
   "Looking at the game data…": "Εξέταση των δεδομένων παιχνιδιών…",

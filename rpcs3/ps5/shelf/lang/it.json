@@ -521,6 +521,7 @@
   "The game data is no longer where that move started: choose the place again.": "I dati di gioco non sono più dove è iniziato quello spostamento: scegli di nuovo la posizione.",
   "The game data drive is connected again.": "L'unità dei dati di gioco è di nuovo collegata.",
   "The game data drive was disconnected: its games are hidden until it is back.": "L'unità dei dati di gioco è stata scollegata: i suoi giochi sono nascosti finché non torna.",
+  "A drive was disconnected: its games are hidden until it is back.": "Un'unità è stata scollegata: i suoi giochi sono nascosti finché non torna.",
   "MOVING GAME DATA": "SPOSTAMENTO DEI DATI DI GIOCO",
   "Moving your game data": "Spostamento dei tuoi dati di gioco",
   "Looking at the game data…": "Esame dei dati di gioco…",

@@ -2544,6 +2544,9 @@ namespace ps5::launcher
 			} packages;
 			std::set<std::string> told;
 			bool packages_stopped = false; // the person stopped installing: not again until "Scan for games" or the next start
+			u32 drives_seen = 0;           // the drives that were connected when games were looked for last (connected_drives)
+			u32 drives_noted = 0;          // the ones the log named last, and how often it did in this run (note_drives)
+			int drive_notes = 0;
 			std::atomic<bool> updates_done{false}; // PS5SX3 TB23: the scan's update pass ended (not cut by a game's start) in this run
 			std::atomic<bool> no_firmware{false};  // the last scan found no PS3 firmware (ui::set_firmware_missing)
 			std::atomic<bool> bad_pup{false};      // ... and the PS3UPDAT.PUP it found cannot be used
@@ -2850,6 +2853,48 @@ namespace ps5::launcher
 			return list;
 		}
 
+		// (AI-assisted) The USB drives and extended storages that are connected now, one bit each in ps5::hdd0::drive_list()'s order.
+		u32 connected_drives()
+		{
+			u32 drives = 0;
+			u32 bit = 1;
+
+			for (const std::string& drive : ps5::hdd0::drive_list())
+			{
+				drives |= ps5::hdd0::mounted(drive) ? bit : 0;
+				bit <<= 1;
+			}
+
+			return drives;
+		}
+
+		// (AI-assisted) The log says when a drive comes or goes. With 1.0, half of the games on a USB drive that were "not found" at their start had been
+		// listed less than a minute and a half before, and nothing told whether the drive had been pulled out or had dropped out by itself.
+		void note_drives(program& app, u32 drives)
+		{
+			if (drives == app.drives_noted || app.drive_notes >= 60)
+			{
+				return;
+			}
+
+			std::string changes;
+			u32 bit = 1;
+
+			for (const std::string& drive : ps5::hdd0::drive_list())
+			{
+				if ((drives ^ app.drives_noted) & bit)
+				{
+					changes += (changes.empty() ? "" : ", ") + drive + (drives & bit ? " is there" : " is gone");
+				}
+
+				bit <<= 1;
+			}
+
+			app.drives_noted = drives;
+			app.drive_notes++;
+			ps5::log::stage("launcher: drives: %s", changes.c_str());
+		}
+
 		// The games' trophies: every set of the trophy folder, matched to the games just found (their TROPDIR, and the sets their title IDs
 		// registered), for the interface. On the scan's thread: the console's file system can be slow. The job is stopped from the frame
 		// loop ("Scan for games", a game starting), which waits for the thread: a stop is looked at before each set, and a read that was
@@ -2897,6 +2942,9 @@ namespace ps5::launcher
 		// package for later and says so, and the person's installs it with the title's own writes (and says that is slow).
 		void start_scan(program& app, bool check_updates, bool by_person = false)
 		{
+			app.drives_seen = connected_drives();
+			note_drives(app, app.drives_seen);
+
 			// (TB14: not while the game data's drive is not connected, nor while the game data moves: they install into it)
 			const bool game_data_ok = !app.gd.missing() && !app.gd.moving();
 			const bool packages = app.cfg.install_packages && !app.packages_stopped && game_data_ok;
@@ -3965,6 +4013,8 @@ namespace ps5::launcher
 			auto next_flush = last + 1s;
 			auto next_sound_check = last + 500ms;
 			auto next_disc_check = last + 1s;
+			u32 drives_now = app.drives_seen; // (AI-assisted) the connected drives, and since when they have been these
+			auto drives_since = last;
 			uint64_t frames = 0;
 			// After 1.0 (an open issue: the list stutters): the frames that came late, from the second second on, and what the longest one did. Said once, when
 			// the session is over. (AI-assisted)
@@ -5257,6 +5307,44 @@ namespace ps5::launcher
 						{
 							data_quit_at = now + 8s; // (PS5SX3 TB15)
 						}
+					}
+
+					// (AI-assisted) A drive was connected or taken off since games were looked for: they are looked for again. The list kept offering the
+					// games of a drive that was gone (half of the 74 starts that ended "not found" with 1.0), and those of a drive connected later only
+					// came with Scan for games. Only once it has stayed so for 3 s (a drive that comes up, or drops out for a moment).
+					if (const u32 drives = connected_drives(); drives != drives_now)
+					{
+						note_drives(app, drives);
+						drives_now = drives;
+						drives_since = now;
+					}
+					else if (drives != app.drives_seen && now - drives_since >= 3s && ui.idle() && !app.scan.busy() && !installing() && !app.uninstall.deleting() &&
+						!app.gd.busy() && !app.caches.busy() && !deferred_launch && !update_quit_at && !data_quit_at)
+					{
+						bool games_gone = false;
+						u32 bit = 1;
+
+						for (const std::string& drive : ps5::hdd0::drive_list())
+						{
+							const bool gone = (app.drives_seen & ~drives & bit) != 0;
+
+							for (const shelf::game_entry& g : app.games)
+							{
+								games_gone |= gone && ps5::hdd0::drive_of(g.path) == drive;
+							}
+
+							bit <<= 1;
+						}
+
+						ps5::log::info("LAUNCHER", "other drives are connected than at the last look for games: games are looked for again");
+
+						if (games_gone)
+						{
+							ui.show_toast(localized_line(ui.language(), "A drive was disconnected: its games are hidden until it is back."), 6.0f);
+						}
+
+						start_scan(app, false);
+						ui.set_scanning(true);
 					}
 
 					// TB10: the PS5SX3 Helper could not be started and a PS3 disc is in the drive.
