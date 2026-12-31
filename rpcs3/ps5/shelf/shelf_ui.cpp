@@ -10407,8 +10407,19 @@ namespace shelf
 		if (grow > 0.02f && !sub.empty())
 		{
 			const bool problem = it.kind == xmb_kind::game && !(*m_games)[static_cast<size_t>(it.index)].problem.empty();
+			float sub_y = box.cy() + 22.0f * grow;
 			p.push_alpha(grow);
-			p.text_mid(face::medium, p.fit(face::medium, sub, 20.0f, max_w), tx, box.cy() + 22.0f * grow, 20.0f, problem ? k_amber : sub_color);
+
+			// A game that cannot start says why in full, on up to three lines: such a line ends with what to do about it, and one line cut
+			// that off in every language ("... put PS3UPDAT.PUP (4.92 or newer) on a USB drive (or in th..."). (AI-assisted)
+			const std::vector<std::string> lines = problem ? p.wrap(face::medium, sub, 20.0f, max_w, 3) :
+				std::vector<std::string>{p.fit(face::medium, sub, 20.0f, max_w)};
+
+			for (size_t i = 0; i < lines.size(); i++)
+			{
+				sub_y += i ? 28.0f : 0.0f;
+				p.text_mid(face::medium, lines[i], tx, sub_y, 20.0f, problem ? k_amber : sub_color);
+			}
 
 			// PS5SX3 friends step 2: a friend's About me under what they are doing.
 			if (it.kind == xmb_kind::friend_entry)
@@ -10421,10 +10432,11 @@ namespace shelf
 			}
 
 			// TB13: a game running on a configuration file of its own: its recommended settings are off, and Triangle restores them.
-			if (it.kind == xmb_kind::game && (*m_games)[static_cast<size_t>(it.index)].own_config)
+			// (Under a reason of three lines it would run into the next game's name.)
+			if (it.kind == xmb_kind::game && (*m_games)[static_cast<size_t>(it.index)].own_config && lines.size() < 3)
 			{
 				p.text_mid(face::medium, p.fit(face::medium, localize("Your own settings: recommended settings are off · Triangle to restore"), 20.0f, max_w), tx,
-					box.cy() + 22.0f * grow + 30.0f, 20.0f, k_amber);
+					sub_y + 30.0f, 20.0f, k_amber);
 			}
 
 			p.pop_alpha();
