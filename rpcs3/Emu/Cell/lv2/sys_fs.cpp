@@ -1335,7 +1335,7 @@ void lv2_file::save(utils::serial& ar)
 
 		ar(stats);
 
-		const usz old_end = ar.pad_from_end(stats.size);
+		u8* const contents = ar.pad_from_end(stats.size);
 
 #ifdef RPCS3_PLATFORM_PS5
 		fs::file& source = write_only && reopened ? reopened : file;
@@ -1345,23 +1345,23 @@ void lv2_file::save(utils::serial& ar)
 			// The file is gone (or another one has its name): what this descriptor wrote can no longer be read by anyone, the game
 			// included (it cannot read a write-only descriptor). Its size is kept, with zeros for the contents.
 			sys_fs.warning("PS5: '%s' is write-only and its file is gone: kept in the state as 0x%x zero bytes", name.data(), stats.size);
-			std::memset(&ar.data[old_end], 0, stats.size);
+			std::memset(contents, 0, stats.size);
 		}
 		else if (write_only)
 		{
 			sys_fs.warning("PS5: '%s' is write-only: its contents for the state are read from '%s' opened again for reading", name.data(), real_path);
 		}
 
-		if (usz read_size = write_only && !reopened ? stats.size : source.read_at(0, &ar.data[old_end], stats.size); read_size != stats.size)
+		if (usz read_size = write_only && !reopened ? stats.size : source.read_at(0, contents, stats.size); read_size != stats.size)
 #else
-		if (usz read_size = file.read_at(0, &ar.data[old_end], stats.size); read_size != stats.size)
+		if (usz read_size = file.read_at(0, contents, stats.size); read_size != stats.size)
 #endif
 		{
 			ensure(read_size < stats.size);
 			sys_fs.error("Read less than expected! (new-size=0x%x)", read_size);
+			ar.trunc(stats.size - read_size);
 			stats.size = read_size;
-			ar.data.resize(old_end + stats.size);
-			write_to_ptr<fs::stat_t>(ar.data, patch_stats_pos, stats);
+			ar.patch_raw_data(patch_stats_pos, &stats, sizeof(stats));
 		}
 	}
 
