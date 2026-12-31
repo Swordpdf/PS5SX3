@@ -180,7 +180,7 @@ namespace
 	// The console's own defaults. RPCS3's default shader mode draws with a shader interpreter while a game's shaders compile; the
 	// interpreter's own shaders are compiled when the renderer starts, and on the console that took 415 s before the first frame
 	// (m3d, GTA IV). The default here is the asynchronous recompiler alone. An interpreter is one line away: "Video: Shader Mode:
-	// Async Recompiler with Shader Interpreter" in ps5.yml, or the game's option in the launcher.
+	// Async Recompiler with Shader Interpreter" in ps5.yml (and only there, see drop_shader_interpreter).
 	void apply_ps5_defaults()
 	{
 		if (g_cfg.video.shadermode.get() == shader_mode::async_with_interpreter)
@@ -190,8 +190,35 @@ namespace
 			if (!std::exchange(s_told_shader_mode, true))
 			{
 				ps5::log::info("CFG", "shader mode: Async Recompiler (multi-threaded), not RPCS3's default with the shader interpreter, whose start-up compile took "
-					"415 s on the console; \"Video: Shader Mode\" in ps5.yml or a game's options bring the interpreter back");
+					"415 s on the console; \"Video: Shader Mode\" in ps5.yml brings the interpreter back");
 			}
+		}
+	}
+
+	// A shader interpreter is not a choice in Game Settings any more. Of the sessions of 1.0 with one, 131 of 364 ended in a crash or a freeze
+	// (171 consoles; on the same console and game 37 %, with the background compile 10 %), the start took up to seven minutes longer, and the game
+	// was not smoother. A configuration file of the game's own may still name it (RPCS3's in-game "Save custom configuration?" writes every setting):
+	// the shaders compile in the background then too, unless ps5.yml asks for the interpreter. RPCS3's log says so at each boot, the PS5 log once a
+	// game. (AI-assisted)
+	shader_mode s_global_shader_mode = shader_mode::async_recompiler; // what the global stage left (ps5.yml's, when it names one)
+	std::string s_told_interpreter;                                   // the title ID the PS5 log last said it for
+
+	void drop_shader_interpreter()
+	{
+		const shader_mode mode = g_cfg.video.shadermode.get();
+
+		if ((mode != shader_mode::async_with_interpreter && mode != shader_mode::interpreter_only) || mode == s_global_shader_mode)
+		{
+			return;
+		}
+
+		g_cfg.video.shadermode.set(shader_mode::async_recompiler);
+		sys_log.warning("PS5: Shader Mode '%s' in the game's configuration (%s) is not used, it freezes games on the console: '%s'", mode, g_cfg.name, shader_mode::async_recompiler);
+
+		if (const std::string& title_id = Emu.GetTitleID(); std::exchange(s_told_interpreter, title_id) != title_id)
+		{
+			ps5::log::warning("CFG", "the shader interpreter in %s's own configuration file is not used: it freezes games on the console. Shaders compile in the background "
+				"(\"Video: Shader Mode\" in ps5.yml brings it back for every game)", title_id.c_str());
 		}
 	}
 
@@ -623,6 +650,7 @@ void ps5_fixup_settings(bool global_stage)
 	{
 		apply_ps5_defaults();
 		apply_ps5_yml();
+		s_global_shader_mode = g_cfg.video.shadermode.get();
 		apply_frontend_renderer();
 		apply_game_language();
 		apply_multithreaded_rsx(); // PS5SX3 TB19
@@ -632,6 +660,7 @@ void ps5_fixup_settings(bool global_stage)
 		ps5::platform::apply_title_folder_writes(Emu.GetTitleID()); // PS5SX3 TB18.9: ps5.yml's Title Folder Writes (ps5_title_folder_writes.h)
 		ps5::platform::apply_fifo_get_read_pointer(Emu.GetTitleID()); // PS5SX3 TB19.5: ps5.yml's FIFO GET Read Pointer Games (ps5_fifo_get.h)
 		apply_options_over_own_config(); // PS5SX3 TB9: the shelf's choices over a configuration file of the game's own
+		drop_shader_interpreter(); // (AI-assisted) a shader interpreter, kept by a save while Game Settings still offered it
 		drop_framegen_second_limit(); // PS5SX3 TB18: frame generation's hold, kept by a save while it ran
 		tell_game_language();
 		ps5::gowa_debug::start(Emu.GetTitleID()); // PS5SX3 TB19.2: God of War: Ascension's trap debug log, with flags/gowadebug only (ps5_gowa_debug.h)

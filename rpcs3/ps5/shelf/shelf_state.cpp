@@ -323,9 +323,8 @@ namespace shelf
 			// (0, RPCS3's default, overrides nothing: the game's own filtering)
 			{"af", "Anisotropic filtering", "Keeps textures sharp at a slant, such as roads. Costs GPU time.", "Video", "Anisotropic Filter Override", false,
 				{{"Game default", ""}, {"Auto", "0"}, {"2x", "2"}, {"4x", "4"}, {"8x", "8"}, {"16x", "16"}}},
-			// (Background: RPCS3's "Async Recompiler (multi-threaded)", the console's default, ps5_emu_fixups.cpp)
-			{"shader_mode", "Shader compilation", "Shaders compile in the background, so an object can be missing for a moment. The interpreter fills gaps but takes minutes to set up.", "Video", "Shader Mode", true,
-				{{"Game default", ""}, {"Background", "Async Recompiler (multi-threaded)"}, {"Recompiler + interpreter", "Async Recompiler with Shader Interpreter"}, {"Interpreter only", "Shader Interpreter only"}}},
+			// (RPCS3's "Shader Mode" is no choice after 1.0: shaders compile in the background. Its two interpreter modes froze games, see
+			// drop_shader_interpreter in ps5_emu_fixups.cpp; a value stored for them is not read any more. AI-assisted)
 			// (RPCS3 writes V-Sync off as "Disabled")
 			{"vsync", "V-Sync", "Waits for the display before showing a frame. Removes tearing.", "Video", "VSync Mode", true,
 				{{"Game default", ""}, {"Off", "Disabled"}, {"Full", "Full"}, {"Adaptive", "Adaptive"}}},
@@ -383,8 +382,8 @@ namespace shelf
 				{"output_scaling", "af"}},
 			{"Frame rate", "How fast the game may run, and whether it waits for the display.",
 				"ingame_settings_performanceoverlay", {"frame_limit", "vsync"}},
-			{"Performance", "Where the game's threads run and how its shaders and SPU code are compiled. Each can help one game and slow another.",
-				"ingame_settings_advanced", {"ppu_core", "mtrsx", "shader_mode", "rsx_fifo", "spu_block"}},
+			{"Performance", "Where the game's threads run and how its SPU code is compiled. Each can help one game and slow another.",
+				"ingame_settings_advanced", {"ppu_core", "mtrsx", "rsx_fifo", "spu_block"}},
 			{"Graphics fixes", "For missing effects, flickering and other drawing problems in this game. Most cost some speed.", "ingame_settings_debug",
 				{"wcb", "rcb", "zcull_off", "cpu_blit", "strict_rsx"}},
 			{"Compatibility", "Savestates, and the PS3 firmware's libraries the game runs with.", "ingame_savestate", {"savestate_spu", libs_option_id}},
