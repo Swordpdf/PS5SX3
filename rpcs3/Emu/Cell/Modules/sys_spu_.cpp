@@ -418,11 +418,46 @@ error_code sys_raw_spu_image_load(s32 id, vm::ptr<sys_spu_image> img)
 {
 	sysPrxForUser.warning("sys_raw_spu_image_load(id=%d, img=*0x%x)", id, img);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): the SPU's register through its own function. A plain store to it faults, and the fault handler has to read
+	// the instruction to know what was stored: the title's own code cannot be read on the PS5, so every program that came here ended ("Segfault
+	// writing location ... e0044034"). Version 1.0: 9 reports of 7 consoles, homebrew (Apollo Save Tool, Flappy Birds, Friday Night Station +)
+	// started without the PS3 firmware; with it the firmware's own function runs instead of this one.
+	const auto spu = idm::get_unlocked<named_thread<spu_thread>>(spu_thread::find_raw_spu(id));
+
+	if (!spu)
+	{
+		return CELL_ESRCH;
+	}
+
+	vm::ptr<sys_spu_segment> segs = img->segs;
+	s32 nsegs = img->nsegs;
+	u32 entry = img->entry_point;
+
+	if (img->type == SYS_SPU_IMAGE_TYPE_KERNEL)
+	{
+		// sys_spu_image_import with SYS_SPU_IMAGE_PROTECT: the kernel has the segments and the entry point, the image only the kernel's ID
+		const auto image = idm::get_unlocked<lv2_obj, lv2_spu_image>(entry);
+
+		if (!image)
+		{
+			return CELL_ESRCH;
+		}
+
+		segs = image->segs;
+		nsegs = image->nsegs;
+		entry = image->e_entry;
+	}
+
+	sys_spu_image::deploy(spu->ls, std::span(segs.get_ptr(), nsegs));
+	spu->write_reg(RAW_SPU_BASE_ADDR + RAW_SPU_OFFSET * id + RAW_SPU_PROB_OFFSET + SPU_NPC_offs, entry);
+#else
 	// Load SPU segments
 	img->deploy(vm::_ptr<u8>(RAW_SPU_BASE_ADDR + RAW_SPU_OFFSET * id), std::span(img->segs.get_ptr(), img->nsegs));
 
 	// Use MMIO
 	vm::write32(RAW_SPU_BASE_ADDR + RAW_SPU_OFFSET * id + RAW_SPU_PROB_OFFSET + SPU_NPC_offs, img->entry_point);
+#endif
 
 	return CELL_OK;
 }
