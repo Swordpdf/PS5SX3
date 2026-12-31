@@ -760,16 +760,22 @@ namespace
 		return prot == utils::protection::rw || k_protect(a, e - a, kernel_protection(prot), refused);
 	}
 
-	// How long to wait before each new try once the console has refused, in microseconds: 3 seconds in all.
-	constexpr u32 c_refused_waits[]{0, 100, 1'000, 5'000, 10'000, 25'000, 50'000, 100'000, 200'000, 400'000, 800'000, 1'400'000};
+	// How long to wait before each new pair of tries once the console has refused, in microseconds: 3 seconds in all.
+	constexpr u32 c_refused_waits[]{0, 100, 1'000, 2'000, 5'000, 10'000, 20'000, 40'000, 80'000, 160'000, 320'000, 640'000, 800'000, 1'000'000};
 
 	// Makes a protection change of [a, e), and makes it again while the console refuses to make the memory executable. `change(s32* refused)`
 	// runs with `lock` held; the waits are without it, so the other threads' memory calls go on meanwhile. False when the kernel refused to
 	// the end (logged).
 	//
-	// The refusal passes: 1.0 ended the game on the first one (C-NO-EXEC-MEM, 58% of the 1.0 crashes read on 2026-12-30, all on consoles that
-	// report firmware 14.09), and in 28 of 45 reports the same process then started a game again, with new code memory. How long one lasts is
-	// not known: each is logged with its number of tries and its time.
+	// The refusal passes. 1.0 ended the game on the first one (C-NO-EXEC-MEM: 3,212 of its 7,378 reports with a problem, all from firmware
+	// 14.x), but where another compile worker needed the same memory next, it got it in 65 of 66 reports. In 49 reports the same page was
+	// refused again, up to three times: 0.3 to 41 ms after the first time where the log has times (37), and then it was allowed. So the first
+	// new try comes at once, and most of the others in the first 40 ms. All of that is SPU code, which the threads share. PPU code (72% of the
+	// refusals) lies in memory that only the refused thread asks for, so no report shows what a new try does there.
+	//
+	// Why the console refuses is not certain. Likely: the jailbreak's kernel payload looks the mapping up without the kernel's lock, and misses
+	// it when another thread's call turns the kernel's tree of mappings over at that moment. The kernel's own look-up in the refused try leaves
+	// the mapping at the top of that tree, where the next try finds it at once: so every wait ends in two tries. (AI-assisted)
 	template <typename Change>
 	bool ask_until_allowed(std::unique_lock<std::mutex>& lock, u64 a, u64 e, Change&& change)
 	{
@@ -792,28 +798,34 @@ namespace
 
 		for (const u32 wait : c_refused_waits)
 		{
-			lock.unlock();
-			sceKernelUsleep(wait);
-			lock.lock();
-
-			const s32 code = std::exchange(refused, 0);
-			tries++;
-
-			if (change(&refused))
+			if (wait)
 			{
-				if (times <= 20 || times % 100 == 0)
-				{
-					ps5::log::warning("MEM", "the console did not allow 0x%llx bytes of memory to be executable at 0x%llx at first (0x%08x), and did on try %u, "
-						"%.1f ms later (time %u of this run)", static_cast<unsigned long long>(e - a), static_cast<unsigned long long>(a), static_cast<u32>(code), tries,
-						static_cast<double>(now_us() - start) / 1000, times);
-				}
-
-				return true;
+				lock.unlock();
+				sceKernelUsleep(wait);
+				lock.lock();
 			}
 
-			if (!refused)
+			for (int i = 0; i < 2; i++)
 			{
-				return false;
+				const s32 code = std::exchange(refused, 0);
+				tries++;
+
+				if (change(&refused))
+				{
+					if (times <= 20 || times % 100 == 0)
+					{
+						ps5::log::warning("MEM", "the console did not allow 0x%llx bytes of memory to be executable at 0x%llx at first (0x%08x), and did on try %u, "
+							"%.3f ms later (time %u of this run)", static_cast<unsigned long long>(e - a), static_cast<unsigned long long>(a), static_cast<u32>(code), tries,
+							static_cast<double>(now_us() - start) / 1000, times);
+					}
+
+					return true;
+				}
+
+				if (!refused)
+				{
+					return false;
+				}
 			}
 		}
 
