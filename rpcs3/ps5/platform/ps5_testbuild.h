@@ -7,20 +7,20 @@
 //
 // PS5SX3 TB25 (2026-12-07): the names can be versions too (1.0, 1.1, and 1.0.1 for a hotfix): PS5SX3_RELEASE_NAMING 1 shows
 // "PS5SX3 1.0" with PS5SX3_VERSION_MAJOR / _MINOR (the number underneath still goes up by one). PS5SX3 1.0 (2026-12-24) is build 27: TB26
-// under its new name; PS5SX3 1.10 is build 28. Every tool reads both (the installer from 1.2, publish.py, the triage tools).
+// under its new name; PS5SX3 1.10 is build 28, and TB29 is a test build of the work after it. Every tool reads both (the installer from 1.2, publish.py, the triage tools).
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
 #pragma once
 
-#define PS5SX3_TEST_BUILD 28
+#define PS5SX3_TEST_BUILD 29
 
 // A hotfix of that build (TB8.1: 1), 0 for none: the watermark and the session report say "8.1" / "TB8.1".
-#define PS5SX3_TEST_BUILD_HOTFIX 0
+#define PS5SX3_TEST_BUILD_HOTFIX 1
 
 // 0: a test build ("PS5SX3 TEST BUILD 25", reports "TB25"); 1: a version ("PS5SX3 1.0", reports "v1.0").
-#define PS5SX3_RELEASE_NAMING 1
+#define PS5SX3_RELEASE_NAMING 0
 
 // The version people would see with PS5SX3_RELEASE_NAMING 1: major.minor[.hotfix]
 #define PS5SX3_VERSION_MAJOR 1
