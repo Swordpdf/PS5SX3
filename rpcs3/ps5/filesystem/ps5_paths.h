@@ -77,6 +77,7 @@ namespace ps5::paths
 			// and the pointer and next-to-eboot rules decide the root as in PS5SX3 itself (Move everything, a renumbered USB drive, a missing
 			// drive). Without that eboot.bin the usual rules (the tile's rpcs3-root.txt, which the helper keeps) decide.
 			bool game_tile = false;
+			bool disc_tile = false; // the title runs as a PS3 disc's tile: its eboot.bin is a copy too (helper/disc_tile.h). For runs_elsewhere. (AI-assisted)
 		};
 
 		struct root_decision
@@ -123,6 +124,10 @@ namespace ps5::paths
 
 		// The one of title_dirs whose eboot.bin is app_dir's (the same inode, size and modification time: /app0 is a view of it), or "".
 		std::string find_title_folder(const std::string& app_dir, const std::vector<std::string>& title_dirs);
+
+		// After 1.0: the title runs from another folder than those of title_dirs, for certain: its own eboot.bin and /data can be seen (a third of
+		// the consoles: a USB drive's or the M.2 SSD's homebrew folder, another loader's). A disc's tile says it for the PS5SX3 it is a copy of. (AI-assisted)
+		bool runs_elsewhere(const root_places& places);
 
 		root_decision decide_root(const root_places& places);
 	}

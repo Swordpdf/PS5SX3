@@ -419,6 +419,7 @@
   "The installer is running. PS5SX3 closes now and starts again once the update is installed.": "Інсталятор запущено. PS5SX3 зараз закриється і знову запуститься, коли оновлення буде встановлено.",
   "No ELF loader answered on port 9021: installing an update needs a jailbreak with an ELF loader. Nothing was changed.": "Завантажувач ELF на порту 9021 не відповів: для встановлення оновлення потрібен джейлбрейк із завантажувачем ELF. Нічого не змінено.",
   "The installer is not in PS5SX3's folder (PS5SX3-Installer.elf): install the update by hand.": "Інсталятора немає в теці PS5SX3 (PS5SX3-Installer.elf): встановіть оновлення вручну.",
+  "Updates go to /data/homebrew/PPSA99303, but this PS5SX3 runs from another folder: copy the new version's files over the old ones in that other folder by hand.": "Оновлення потрапляють до /data/homebrew/PPSA99303, а цей PS5SX3 запускається з іншої теки: скопіюйте файли нової версії до неї вручну.",
   "Available": "Доступно",
   "PS3 disc": "Диск PS3",
   "Reading the disc…": "Читання диска…",

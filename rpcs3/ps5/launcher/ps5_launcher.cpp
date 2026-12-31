@@ -4945,6 +4945,15 @@ namespace ps5::launcher
 							break;
 						}
 
+						// After 1.0: the installer fills /data/homebrew/PPSA99303 only. A PS5SX3 in another folder would get a second one there, and the
+						// console would go on starting the old one. (AI-assisted)
+						if (ps5::paths::detail::runs_elsewhere(ps5::paths::detail::console_places()))
+						{
+							ps5::log::warning("UPDATE", "the installer was not started: it fills /data/homebrew/PPSA99303, and PS5SX3 runs from another folder");
+							ui.update_start_failed(shelf::ui::update_failure::elsewhere, "");
+							break;
+						}
+
 						bool overridden = app.update.overridden;
 						const std::string url = app.update.url.empty() ? ps5::selfupdate::manifest_url(&overridden) : app.update.url;
 						std::string detail;

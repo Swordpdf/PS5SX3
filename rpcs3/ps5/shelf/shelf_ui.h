@@ -338,7 +338,7 @@ namespace shelf
 		// "Update available: TB10": a toast, and under System Update in the Settings column. Once the installer is on its way (update_started)
 		// the card says PS5SX3 closes now; update_start_failed() closes the card and says why (a toast: no ELF loader, no installer, ...).
 		enum class update_found { error, current, newer, available };
-		enum class update_failure { no_installer, no_loader, other };
+		enum class update_failure { no_installer, no_loader, elsewhere, other };
 		void set_this_build(const std::string& build) { m_upd_this = build; }
 		void set_update_known(const std::string& build, const std::string& notes) // (a later session: what an earlier check found, said nowhere)
 		{

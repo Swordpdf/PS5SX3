@@ -13454,6 +13454,7 @@ namespace shelf
 		m_upd_card.target = 0.0f;
 		show_toast(why == update_failure::no_loader ? localize("No ELF loader answered on port 9021: installing an update needs a jailbreak with an ELF loader. Nothing was changed.") :
 			why == update_failure::no_installer ? localize("The installer is not in PS5SX3's folder (PS5SX3-Installer.elf): install the update by hand.") :
+			why == update_failure::elsewhere ? localize("Updates go to /data/homebrew/PPSA99303, but this PS5SX3 runs from another folder: copy the new version's files over the old ones in that other folder by hand.") :
 			format_text(formats(language()).update_start_failed, detail.c_str()), 9.0f);
 		m_sounds.push_back(sound::denied);
 	}
