@@ -3684,6 +3684,20 @@ void thread_ctrl::set_name(std::string name)
 	g_tls_this_thread->set_name(std::move(name));
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): a PPU thread of the game that ends on an error leaves the memory lock first, like one that goes to sleep.
+// An SPU thread's PUTLLC waits until every running PPU thread has cpu_flag::wait (vm::writer_lock), and this one never got it. So the SPU thread
+// kept the lock for good, every other thread of the game waited for it, and so did the stop after the crash: until PS5SX3 closed itself instead
+// of showing the home screen (version 1.0: 30 reports of 27 consoles, one in five of the crashes with "PPU Trap!").
+static void leave_memory_lock() noexcept
+{
+	if (const auto cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::ppu)
+	{
+		vm::temporary_unlock(*cpu);
+	}
+}
+#endif
+
 [[noreturn]] void thread_ctrl::emergency_exit(std::string_view reason)
 {
 	// Print stacktrace
@@ -3741,6 +3755,8 @@ void thread_ctrl::set_name(std::string name)
 	{
 		ps5::log::report_fatal_callers();
 	}
+
+	leave_memory_lock(); // (waiting for the log can take long)
 #endif
 
 	logs::listener::sync_all();
@@ -3803,6 +3819,10 @@ void thread_ctrl::silent_exit() noexcept
 {
 	if (const auto _this = g_tls_this_thread)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		leave_memory_lock();
+#endif
+
 		g_tls_error_callback();
 
 		u64 _self = _this->finalize(thread_state::errored);
