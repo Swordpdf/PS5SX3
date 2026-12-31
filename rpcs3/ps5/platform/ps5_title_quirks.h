@@ -45,6 +45,17 @@ namespace ps5::quirks
 	inline constexpr std::string_view k_spu_first_run_compiled[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428",
 		"BLUS30607", "BLES01265", "NPUB30545", "NPEB00625"};
 
+	// PS5SX3 (AI-assisted): Warhawk, LittleBigPlanet 2 and LittleBigPlanet 3 (discs, downloads, special editions). The first job that uses many SPU
+	// programs the game has not run before takes seconds, because each runs in RPCS3's slow first stage until it is compiled. The RSX gave up the
+	// wait for that job's label after 1 s, and the game stood still for good: 1.0, 14 freezes on 8 consoles (Warhawk 8 of its 9, always at the same
+	// place). Only these: in other games the same time-out is followed by normal play about as often as by a stop, and a longer wait would only
+	// hold those up (32 reports went on, 31 stopped).
+	inline constexpr std::string_view k_waits_for_compiler[] = {
+		"BCAS20015", "BCES00008", "BCUS98117", "NPEA00017", "NPUA80077", // Warhawk
+		"BCAS20113", "BCAS20201", "BCES00850", "BCES01086", "BCES01345", "BCES01346", "BCES01693", "BCES01694", "BCJS30058", "BCUS98245", "BCUS98372",
+		"NPEA00324", "NPEA00437", "NPUA80662", // LittleBigPlanet 2
+		"BCAS20322", "BCES01663", "BCES02068", "BCUS81138", "BCUS98362", "NPEA00515", "NPHA80277", "NPUA81116"}; // LittleBigPlanet 3
+
 	// Ridge Racer Unbounded: the discs (US, EU), the European download and its demo.
 	inline constexpr std::string_view k_fifo_get_past_semaphore_acquire[] = {"BLUS30777", "BLES01341", "NPEB01141", "NPEB90430"};
 
@@ -65,6 +76,12 @@ namespace ps5::quirks
 	constexpr bool spu_first_run_compiled(std::string_view title_id)
 	{
 		return listed(k_spu_first_run_compiled, title_id);
+	}
+
+	// The RSX's wait for a label is not given up while the game's code is being compiled (nv406e.cpp).
+	constexpr bool waits_for_compiler(std::string_view title_id)
+	{
+		return listed(k_waits_for_compiler, title_id);
 	}
 
 	constexpr bool fifo_get_past_semaphore_acquire(std::string_view title_id)
