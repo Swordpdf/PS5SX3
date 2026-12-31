@@ -109,6 +109,7 @@
   "No games yet": "Игр пока нет",
   "Put game images (.iso, with the .dkey file of a Redump image next to it), game folders or packages (.pkg, installed for you) in one of these places, then choose Scan for games in Settings.": "Поместите образы игр (.iso с лежащим рядом файлом .dkey образа Redump), папки игр или пакеты (.pkg, они установятся автоматически) в одно из этих мест, затем выберите «Найти игры» в разделе «Настройки».",
   "or at the top of a USB drive": "или в корневую папку USB-накопителя",
+  "Found, but not readable as a PS3 game": "Найдено, но не читается как игра PS3",
   "Nothing played yet": "Сыгранных игр пока нет",
   "The games you start show up here, the latest first.": "Здесь появляются игры, которые вы запускаете, начиная с последней.",
   "No favorites yet": "Избранного пока нет",

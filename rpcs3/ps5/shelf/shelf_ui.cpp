@@ -104,6 +104,8 @@ namespace shelf
 		constexpr const char* k_firmware_source = "Sony offers that file on playstation.com: it is the PS3 system software update.";
 		// The last line of the places the empty library page lists (after the first two or three of them). (AI-assisted)
 		constexpr const char* k_or_usb_top = "or at the top of a USB drive";
+		// Before the file names of the disc images there that are no PS3 game's. (AI-assisted)
+		constexpr const char* k_unreadable_images = "Found, but not readable as a PS3 game";
 		constexpr const char* k_libs_incomplete = "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.";
 		// PS5SX3 TB9 (the owner: the shelf's choices win): not a reason any more but a note under the help of every row of the options sheet (and on
 		// the libraries page): the options chosen go over such a file when the game boots (shelf_state.h, options_over_own_config).
@@ -5354,6 +5356,19 @@ namespace shelf
 		return (m_firmware_bad_file.empty() ? localize(k_libs_missing) + " " : localize(m_firmware_bad_file) + ". ") + localize(k_firmware_source);
 	}
 
+	// The disc images found that are no PS3 game's, on the same page: two names, and that there are more. (AI-assisted)
+	std::string ui::unreadable_images_text() const
+	{
+		std::string names;
+
+		for (size_t i = 0; i < m_unreadable_images.size() && i < 2; i++)
+		{
+			names += (i ? ", " : "") + m_unreadable_images[i];
+		}
+
+		return localize(k_unreadable_images) + formats(language()).colon + names + (m_unreadable_images.size() > 2 ? ", …" : "");
+	}
+
 	void ui::draw_empty(painter& p, float a)
 	{
 		p.push_alpha(a);
@@ -10341,6 +10356,17 @@ namespace shelf
 				for (const std::string& firmware_line : p.wrap(face::medium, firmware_missing_text(), 21.0f, 900.0f, 4))
 				{
 					line(y, [&] { p.text_mid(face::medium, firmware_line, tx, y, 21.0f, k_amber); });
+					y += 31.0f;
+				}
+
+				y += 8.0f;
+			}
+
+			if (places && !m_unreadable_images.empty())
+			{
+				for (const std::string& images_line : p.wrap(face::medium, unreadable_images_text(), 21.0f, 900.0f, 2))
+				{
+					line(y, [&] { p.text_mid(face::medium, images_line, tx, y, 21.0f, k_amber); });
 					y += 31.0f;
 				}
 

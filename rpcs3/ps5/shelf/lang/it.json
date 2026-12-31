@@ -109,6 +109,7 @@
   "No games yet": "Ancora nessun gioco",
   "Put game images (.iso, with the .dkey file of a Redump image next to it), game folders or packages (.pkg, installed for you) in one of these places, then choose Scan for games in Settings.": "Copiare le immagini dei giochi (.iso, con accanto il file .dkey di un'immagine Redump), le cartelle dei giochi o i pacchetti (.pkg, installati automaticamente) in una di queste posizioni, quindi selezionare Cerca giochi in Impostazioni.",
   "or at the top of a USB drive": "o nella cartella principale di un'unità USB",
+  "Found, but not readable as a PS3 game": "Trovato, ma non leggibile come gioco PS3",
   "Nothing played yet": "Ancora nessun gioco avviato",
   "The games you start show up here, the latest first.": "I giochi avviati compaiono qui, dal più recente.",
   "No favorites yet": "Ancora nessun preferito",

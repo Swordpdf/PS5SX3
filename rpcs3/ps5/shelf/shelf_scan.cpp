@@ -1547,6 +1547,12 @@ namespace shelf
 				if (!read_candidate(c, g, icon, pic, extras))
 				{
 					report.rejected++;
+
+					if (c.kind == "Disc image" && c.game_dir.empty())
+					{
+						report.unreadable_images.push_back(name_of(c.path));
+					}
+
 					return false;
 				}
 

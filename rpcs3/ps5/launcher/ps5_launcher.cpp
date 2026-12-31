@@ -2520,6 +2520,7 @@ namespace ps5::launcher
 				std::mutex mutex;
 				package_progress progress;
 				std::vector<std::string> toasts;
+				std::vector<std::string> unreadable_images; // the last scan's disc images that are no PS3 game's (AI-assisted)
 				bool stopped_by_person = false;
 				std::atomic<bool> stop{false};
 				// After 1.0 (AI-assisted): the titles whose updates were looked for in this run, those a start left for the home screen
@@ -2976,6 +2977,10 @@ namespace ps5::launcher
 					std::vector<shelf::game_entry> games = shelf::scan_games(scan_cfg, &r, &ctx.cancel);
 					ps5::log::info("LAUNCHER", "scan: %zu game(s) (%zu read, %zu remembered, %zu rejected)%s in %.2f s", r.games, r.read, r.remembered, r.rejected,
 						r.duplicates ? fmt::format(" (%zu found again through another path: listed once)", r.duplicates).c_str() : "", r.seconds);
+					{
+						std::lock_guard lock(app.packages.mutex);
+						app.packages.unreadable_images = std::move(r.unreadable_images);
+					}
 #ifndef RPCS3_PS5_HOST
 					// PS5SX3 TB18.1: a PS1 Classic runs in the PS3 firmware's PS1 emulator: without it, it says so (RPCS3 would say "did not boot:
 					// Invalid file or folder"). Before the PS3 games' line, which one whose ID is a PSN title's (NPUJ00001) would get otherwise.
@@ -3972,6 +3977,9 @@ namespace ps5::launcher
 					have_pending = false;
 					ui.set_scanning(false);
 					ui.set_firmware_missing(app.no_firmware, app.bad_pup ? shelf::k_problem_bad_firmware_file : "");
+
+					std::lock_guard lock(app.packages.mutex);
+					ui.set_unreadable_images(app.packages.unreadable_images);
 				}
 
 				// The trophies read after a scan, at the same kind of moment (the interface keeps them by game key).

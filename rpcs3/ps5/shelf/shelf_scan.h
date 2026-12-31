@@ -54,6 +54,7 @@ namespace shelf
 		size_t read = 0;       // of those, read again
 		size_t remembered = 0; // of those, taken from library.txt
 		size_t rejected = 0;   // looked at, not a game (or unreadable)
+		std::vector<std::string> unreadable_images; // ... the disc images among those, by file name: another console's, or damaged (AI-assisted)
 		size_t duplicates = 0; // TB8: disc images and folders found a second time through another path (not looked at again)
 		size_t folders_dropped = 0; // TB8: game folders that are a folder listed before (looked in once)
 		double seconds = 0.0;
