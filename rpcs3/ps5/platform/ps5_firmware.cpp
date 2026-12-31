@@ -14,8 +14,10 @@
 #include "stdafx.h"
 #include "ps5/platform/ps5_firmware.h"
 #include "ps5/platform/ps5_platform.h"
+#include "ps5/platform/ps5_updates.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_testbuild.h"
 
 #include "Crypto/key_vault.h"
 #include "Crypto/unself.h"
@@ -27,10 +29,12 @@
 #include "Utilities/File.h"
 #include "util/sysinfo.hpp"
 #include "Utilities/Thread.h"
+#include "util/atomic.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string_view>
 
@@ -79,6 +83,45 @@ namespace
 	// Written after an installation from a PUP that still left one of them out: that firmware is taken as it is from then on (the PUP
 	// cannot give more), so a file some firmware lacks never has it installed again at every start.
 	constexpr std::string_view k_spot_check_accepted = ".ps5-firmware-spot-check-accepted";
+
+	// (AI-assisted) The first of k_firmware_spot_checks, or the font of RPCS3's overlays, that is there with nothing in it: no bytes, or zeros where each
+	// of them has the mark of its format. Empty when none is. (One that cannot be opened is another matter.)
+	std::string_view first_empty_firmware_file(const std::string& dev_flash)
+	{
+		const auto has_nothing = [&](std::string_view name)
+		{
+			const fs::file file(dev_flash + std::string(name));
+			u32 mark = 0;
+			return file && (!file.read(mark) || !mark);
+		};
+
+		for (std::string_view name : k_firmware_spot_checks)
+		{
+			if (has_nothing(name))
+			{
+				return name;
+			}
+		}
+
+		constexpr std::string_view overlay_font = "data/font/SCE-PS3-VR-R-LATIN.TTF";
+		return has_nothing(overlay_font) ? overlay_font : std::string_view();
+	}
+
+	// (AI-assisted) "<version of PS5SX3> <number>": the installations by that version that left such a file all the same. After the second one the
+	// firmware is taken as it is, so that it is not installed at every start; another version of PS5SX3 tries again.
+	constexpr std::string_view k_empty_file_tries = ".ps5-firmware-empty-file-tries";
+	constexpr u32 k_most_tries = 2;
+
+	u32 empty_file_tries(const std::string& dev_flash)
+	{
+		constexpr std::string_view version = PS5SX3_VERSION " ";
+		const fs::file file(dev_flash + std::string(k_empty_file_tries));
+		const std::string text = file ? file.to_string() : std::string();
+		return text.starts_with(version) ? static_cast<u32>(std::strtoul(text.c_str() + version.size(), nullptr, 10)) : 0;
+	}
+
+	// (AI-assisted) ... and not a second time in a run: what the first one failed on is still so.
+	atomic_t<bool> g_repair_tried{false};
 
 	// The first of k_firmware_spot_checks that dev_flash does not hold, or empty.
 	std::string_view first_missing_firmware_file(const std::string& dev_flash)
@@ -311,7 +354,21 @@ namespace ps5::firmware
 		// says the firmware is not installed.
 		// PS5SX3 TB18.2: and so is one without any of the files every firmware has (first_missing_firmware_file).
 		const std::string_view missing = installed.empty() ? std::string_view() : first_missing_firmware_file(g_cfg_vfs.get_dev_flash());
-		const bool incomplete = fs::is_file(marker) || !missing.empty();
+		// (AI-assisted) And so is one with a file that has nothing in it (damaged_file). Games may well run with that one, so an older PUP does not
+		// replace it: the one of a disc can be as old as 1.02.
+		const std::string damaged = installed.empty() || !missing.empty() || fs::is_file(marker) ? std::string() : damaged_file();
+		const bool incomplete = fs::is_file(marker) || !missing.empty() || !damaged.empty();
+
+		if (!damaged.empty())
+		{
+			g_repair_tried = true;
+
+			if (ps5::updates::version_number(version) < ps5::updates::version_number(installed))
+			{
+				ps5::log::warning("FW", "%s holds PS3 firmware %s, which is older than the damaged one (%s): not installed", path.c_str(), version.c_str(), installed.c_str());
+				return fail("it is older than the installed one");
+			}
+		}
 
 		if (!missing.empty() && !fs::is_file(marker))
 		{
@@ -456,6 +513,19 @@ namespace ps5::firmware
 			fs::write_file(g_cfg_vfs.get_dev_flash() + std::string(k_spot_check_accepted), fs::rewrite, std::string(still) + "\n");
 		}
 
+		// (AI-assisted) And one that is there with nothing in it: what was to be written into it went elsewhere. The firmware is as good as before.
+		if (const std::string still(first_empty_firmware_file(dev_flash)); !still.empty())
+		{
+			const u32 tries = empty_file_tries(dev_flash) + 1;
+			ps5::log::error("FW", "PS3 firmware %s went in, but dev_flash/%s is empty (installation %u of %u by this version of PS5SX3)", version.c_str(), still.c_str(),
+				tries, k_most_tries);
+			fs::write_file(dev_flash + std::string(k_empty_file_tries), fs::rewrite, fmt::format("%s %u\n", PS5SX3_VERSION, tries));
+			g_repair_tried = true;
+			return fail("its file " + still + " is empty");
+		}
+
+		fs::remove_file(dev_flash + std::string(k_empty_file_tries));
+
 		ps5::log::stage("PS3 firmware %s installed in %.1f s", version.c_str(), secs);
 		say(fmt::format("RPCS3: PS3 firmware %s installed in %.0f s", version, secs));
 		fw_log.success("Installed firmware %s", version);
@@ -485,6 +555,33 @@ namespace ps5::firmware
 		}
 
 		return libraries_state::ready;
+	}
+
+	std::string damaged_file()
+	{
+		const std::string dev_flash = g_cfg_vfs.get_dev_flash();
+		const std::string file(first_empty_firmware_file(dev_flash));
+
+		if (file.empty())
+		{
+			return {};
+		}
+
+		const u32 tries = empty_file_tries(dev_flash);
+
+		if (static atomic_t<bool> s_said{false}; !s_said.exchange(true))
+		{
+			ps5::log::warning("FW", "PS3 firmware %s is damaged: dev_flash/%s is there but empty, and others may be: %s", installed_version().c_str(), file.c_str(),
+				tries < k_most_tries ? "a PS3UPDAT.PUP of that version or a newer one is installed over it when there is one" :
+				fmt::format("%u installations by this version of PS5SX3 left it so, there is no further one (delete dev_flash/%s for that)", tries, k_empty_file_tries).c_str());
+		}
+
+		return tries < k_most_tries ? file : std::string();
+	}
+
+	bool wants_repair()
+	{
+		return !g_repair_tried && !damaged_file().empty();
 	}
 
 	std::vector<external_library> external_libraries()

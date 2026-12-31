@@ -251,6 +251,7 @@ namespace ps5::launcher
 
 	// The PS3 firmware: whether it is installed, and the words a game shows when it is not.
 	bool firmware_installed();
+	bool firmware_usable(); // (AI-assisted) games start with it: also when it is to be installed again because one of its files is empty
 	// PS5SX3 TB16.2: <root>/flags/nofirmwarecheck (or <root>/nofirmwarecheck, .txt too): games are started without the firmware all the same.
 	bool firmware_check_off();
 	// PS5SX3 TB16.2: a PS3 game (shelf::is_ps3_product_id) while the firmware is not installed and the check is not off: it is not started

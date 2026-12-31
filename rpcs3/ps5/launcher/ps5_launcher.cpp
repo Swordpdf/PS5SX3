@@ -5184,7 +5184,7 @@ namespace ps5::launcher
 			// PS5SX3 TB16.2: a disc request is a PS3 disc's game: without the firmware it is not started (below), so the PS3's game screen is not
 			// shown for it.
 			const bool refused_disc = session.kind == exit_kind::launch && session.game == k_disc_request &&
-				(have_disc_game ? game_needs_firmware(disc_game) : !firmware_installed() && !firmware_check_off());
+				(have_disc_game ? game_needs_firmware(disc_game) : !firmware_usable() && !firmware_check_off());
 #else
 			const bool refused_disc = false;
 #endif
