@@ -34,6 +34,8 @@ LOG_CHANNEL(sceNpTrophy);
 #ifdef RPCS3_PLATFORM_PS5
 // RPCS3-PS5: the launcher shows each game's trophies, and learns here which sets a game has (ps5/platform/ps5_trophies.h).
 void ps5_trophy_set_registered(const std::string& title_id, const std::string& set_name);
+
+extern void lv2_sleep(u64 timeout, ppu_thread* ppu = nullptr);
 #endif
 
 TrophyNotificationBase::~TrophyNotificationBase()
@@ -920,6 +922,15 @@ error_code sceNpTrophyGetRequiredDiskSpace(u32 context, u32 handle, vm::ptr<u64>
 	{
 		return SCE_NP_TROPHY_ERROR_NOT_SUPPORTED;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): give the CPU away here, as sceNpDrmIsAvailable does for its question to the console's system software.
+	// Telltale's games start a thread of higher priority for this call alone. Since sys_ppu_thread_start lets such a thread run first until it
+	// blocks (5 ms at most), a call without any pause let it end before its creator went on, and the creator then waited for ever for its end,
+	// at the first picture. Version 1.0: 23 reports of 18 consoles (Back to the Future, Jurassic Park, CSI: Fatal Conspiracy, The Walking Dead,
+	// Minecraft: Story Mode). All 25 starts in which the thread was done within those 5 ms stood still, all 48 others went on.
+	lv2_sleep(5'000);
+#endif
 
 	auto& trophy_manager = g_fxo->get<sce_np_trophy_manager>();
 
