@@ -864,7 +864,15 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 
 					// Minimum register trophy time 2 seconds globally.
 					const u64 until_min = current + (2'000'000 / total_events);
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5 (AI-assisted): one cellSysutilCheckCallback call takes all events that wait. With three older ones untaken the game has not
+					// called it for 0.2 s, and some games cannot before this function returns: Ratchet & Clank: A Crack in Time calls it from this
+					// very thread. The 50 ms more for each event then only make the start longer, with a picture that stands still (A Crack in Time:
+					// 74 events, 3.5 s; it stood here in 9 of 1.0's freeze reports, 9 consoles). The events stay in the queue.
+					const u64 until_max = until_min + (*queued > 3 ? 0 : 50'000);
+#else
 					const u64 until_max = until_min + 50'000;
+#endif
 
 					// If too much time passes just send the rest of the events anyway
 					for (u32 old_value = *queued; current < (old_value ? until_max : until_min);
