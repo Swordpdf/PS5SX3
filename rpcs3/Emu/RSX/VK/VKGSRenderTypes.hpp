@@ -111,6 +111,17 @@ namespace vk
 			return !is_pending;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): poke()'s answer without what poke() does: that one also reports the buffer's event as completed, and everything
+		// disposed of up to it is deleted, on another thread. In a flip that can be the picture about to be shown (VKPresent.cpp:
+		// upload_image_simple hands it over at once), when frame generation has submitted pictures of its own since.
+		bool ps5_finished()
+		{
+			reader_lock lock(guard_mutex);
+			return !is_pending || (m_submit_fence->flushed && vkGetFenceStatus(pool->get_owner(), m_submit_fence->handle) == VK_SUCCESS);
+		}
+#endif
+
 		VkResult wait(u64 timeout = 0ull)
 		{
 			reader_lock lock(guard_mutex);

@@ -245,8 +245,9 @@ namespace ps5::rsxtime
 		const part m_before;
 	};
 
-	// The pictures presented last. `command_buffer` is vk::command_buffer_chunk: poke() says whether the chip has finished it, and a new reset_id
-	// that it was used again since (it was finished then). The RSX thread only.
+	// The pictures presented last. `command_buffer` is vk::command_buffer_chunk: ps5_finished() says whether the chip has finished it, and a new
+	// reset_id that it was used again since (it was finished then). Never poke(): it deletes what waited for the buffer, in a flip with generated
+	// pictures the picture that is about to be shown. The RSX thread only.
 	template <typename command_buffer>
 	class picture_queue
 	{
@@ -277,7 +278,7 @@ namespace ps5::rsxtime
 			}
 
 			const picture& it = m_last[(m_count - back) % k_kept];
-			return it.cb->reset_id != it.id || it.cb->poke();
+			return it.cb->reset_id != it.id || it.cb->ps5_finished();
 		}
 
 		// Is one of the last `n` pictures frame generation's?
