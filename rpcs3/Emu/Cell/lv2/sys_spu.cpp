@@ -1581,6 +1581,15 @@ error_code sys_spu_thread_group_terminate(ppu_thread& ppu, u32 id, s32 value)
 		{
 			thread_ctrl::notify(*thread);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): a thread of a suspended group (sys_spu_thread_group_suspend) sleeps in check_state on its state
+			// alone, which the line above does not reach: this loop then held the group's mutex and never ended. Games with the FMOD sound
+			// library suspend its SPU group and terminate it when they start another program. Version 1.0: 22 reports of 16 consoles (Devil
+			// May Cry HD Collection, The Sly Collection, Bejeweled 3, Plants vs. Zombies) stood still there until the hang watch, after 8 s,
+			// sent its signals to all threads, which woke this one too.
+			thread->state.notify_one();
+#endif
+
 			if (u32 resv = atomic_storage<u32>::load(thread->raddr))
 			{
 				if (prev_resv && (prev_resv != resv || prev_time != thread->rtime))
