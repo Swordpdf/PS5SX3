@@ -280,7 +280,11 @@ namespace ps5::quirks
 	// for good after 3 when the SPU cache is empty, on every console since TB17.2 (27 of 27 such starts in the reports TB17.2-TB19), while
 	// a start with the cache that run leaves behind goes through: TB18-TB19's second starts built 3600-4300 new SPU programs and played).
 	// TB19's spu_first_run_compiled did not change it (8 of 8 TB19 first starts stopped; no "no LLVM code after 2 s" line in any).
-	inline constexpr std::string_view k_restart_on_start_stall[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428"};
+	// PS5SX3 (AI-assisted, 2026-12-31): and James Bond 007: Blood Stone, the same studio's engine with the same stop: in 1.0's reports 9 of its 10
+	// first starts stopped for good at picture 3 and 0 of 25 later ones; no start that went on stood still for a second at its first 10 pictures.
+	// rsx::thread::ps5_idle_page_locks (RSXThread.cpp) is to end that stop itself; this is for the case that it does not.
+	inline constexpr std::string_view k_restart_on_start_stall[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428", // Blur
+		"BLES01017", "BLUS30289"}; // James Bond 007: Blood Stone
 
 	// At most this many frames flipped, then none for k_start_stall_seconds: Blur stops at 3. TB19.7: 12 s, was 20. In the hang logs of
 	// TB3-TB19.6 (runs of Blur alone), 135 of 143 stops at 10 frames or fewer (142 of them at 3) never flipped a frame again; the earliest
