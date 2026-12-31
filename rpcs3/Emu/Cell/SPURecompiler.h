@@ -890,6 +890,11 @@ protected:
 
 	void add_pattern(inst_attr attr, u32 start, u64 info, std::shared_ptr<void> info_ptr = nullptr);
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): analyse() returns as soon as it has the program's code (spu_fast)
+	bool m_code_only = false;
+#endif
+
 private:
 	// For private use
 	bit_set<0x10000> m_bits;

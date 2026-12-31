@@ -2522,6 +2522,9 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 #if defined(__APPLE__)
 	pthread_jit_write_protect_np(false);
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+	const auto ps5_since = std::chrono::steady_clock::now();
+#endif
 	auto program = spu.jit->analyse(spu._ptr<u32>(0), spu.pc);
 #ifdef ARCH_ARM64
 	const auto func = compile_spu_llvm_with_retry(spu.jit, program);
@@ -2534,6 +2537,22 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 		spu_log.fatal("[0x%05x] Compilation failed.", spu.pc);
 		return;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): what it costs the SPU threads that a game uses programs for the first time: a line at every 64th, and at each that took 10 ms
+	{
+		static atomic_t<u64> s_programs{}, s_us{};
+
+		const u64 us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - ps5_since).count();
+		const u64 all_us = s_us.add_fetch(us);
+		const u64 programs = ++s_programs;
+
+		if (us >= 10'000 || programs % 64 == 0)
+		{
+			spu_log.notice("PS5: the SPU program at 0x%05x is new and held its thread for %u us before it ran (%u new ones, %u ms so far)", spu.pc, us, programs, all_us / 1000);
+		}
+	}
+#endif
 
 	// Diagnostic
 	if (g_cfg.core.spu_block_size == spu_block_size_type::giga)
@@ -4547,6 +4566,16 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 			}
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): the program's code is complete here. The rest (register use, functions, the search for loops and atomic patterns) is for LLVM
+	// alone, and the LLVM worker does it for itself. The SPU thread did it as well when a game used a program for the first time, and threw it away: God of
+	// War III stood still for 21 s while one SPU thread did it for some 60 programs.
+	if (m_code_only && !g_cfg.core.spu_debug && m_preds.count(entry_point))
+	{
+		return result;
+	}
+#endif
 
 	// Fill block info
 	for (auto& pred : m_preds)
@@ -9865,6 +9894,13 @@ using spu_llvm_thread = named_thread<spu_llvm>;
 
 struct spu_fast : public spu_recompiler_base
 {
+#ifdef RPCS3_PLATFORM_PS5
+	spu_fast()
+	{
+		m_code_only = true; // compile() uses nothing but the program's code
+	}
+#endif
+
 	virtual void init() override
 	{
 		if (!m_spurt)
