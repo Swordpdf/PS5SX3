@@ -28,7 +28,8 @@ namespace ps5::watermark
 	}
 } // namespace ps5::watermark
 
-// cmake -DRPCS3_PS5_TEST_WATERMARK=OFF (PS5SX3_NO_WATERMARK) leaves the watermark out of the build entirely.
+// PS5SX3_NO_WATERMARK leaves the watermark out of the build entirely: every release has it (ps5_testbuild.h, PS5SX3_RELEASE_NAMING), and a test
+// build made with cmake -DRPCS3_PS5_TEST_WATERMARK=OFF.
 #ifndef PS5SX3_NO_WATERMARK
 namespace rsx::overlays
 {

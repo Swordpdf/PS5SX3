@@ -1,5 +1,5 @@
-// RPCS3-PS5: the build's name, shown as a watermark in every game (video/ps5_watermark.cpp), in Settings > System Update and
-// Settings > About, and written to boot.log at the start. One place to change it.
+// RPCS3-PS5: the build's name, shown in Settings > System Update and Settings > About, written to boot.log at the start, and shown by a test
+// build as a watermark in every game (video/ps5_watermark.cpp). One place to change it.
 //
 // The updater counts builds by number: every PS5SX3 and every installer already on a console compares latest.json's "number" and "hotfix"
 // with its own, so PS5SX3_TEST_BUILD goes up by one for each build that goes out (TB25 = 25) and PS5SX3_TEST_BUILD_HOTFIX names a hotfix
@@ -50,6 +50,10 @@
 #define PS5SX3_VERSION_TEXT "PS5SX3 " PS5SX3_VERSION
 #define PS5SX3_REPORT_PREFIX "v"
 #define PS5SX3_VERSION_MARKER "PS5SX3 VERSION " PS5SX3_VERSION
+// A release shows no watermark over a game, however it was built: 1.10 went out with one because the CMake option is on by default.
+#ifndef PS5SX3_NO_WATERMARK
+#define PS5SX3_NO_WATERMARK 1
+#endif
 #else
 // "TB25", or "TB25.1" for a hotfix (Settings > System Update; the session reports)
 #if PS5SX3_TEST_BUILD_HOTFIX
