@@ -385,7 +385,7 @@ namespace
 		u32 test_mode_text_seconds = 4; // m75 "Test Mode Text Seconds": the overlay shows the mode that long after each change (0: all the time)
 		bool log_upload = true; // "Log Upload": the previous runs' reports go to the testers' relay (ps5/platform/ps5_session_report.h)
 		bool test_watermark = true; // "Test Watermark": the testing build's number in the corner of every game (ps5/video/ps5_watermark.cpp)
-		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's own SDATA files that it opens as plain files are read decrypted (sys_fs.cpp)
+		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's plain opens of its own SDATA files read them decrypted, except .sdat/.edat ones (sys_fs.cpp)
 		std::string game_data_folder; // PS5SX3 TB14 "Game Data Folder": where dev_hdd0 is (ps5/filesystem/ps5_hdd0.h); empty: the shelf's choice
 		bool bench_notifications = true; // m51 "Bench Notifications": a boot.txt game's frame rate every "Progress Seconds", and each switch to
 		                                 // a test mode or a step, also as a system notification (false: the log only)
@@ -1763,7 +1763,8 @@ namespace
 	// "trophy-toast <set> <trophy>" announces a trophy of an installed set the way an unlock does, without unlocking it, to see the
 	// notification on the TV ("trophy-toast NPWR00153_00 1"; ps5/platform/ps5_trophies.h).
 	// m78: "sdata-check <file>" (a path under the emulator folder, or absolute) logs what a game's plain open of that file reads: an SDATA
-	// file decrypted (Emu/Cell/lv2/sys_fs.cpp), its size and first bytes, and whether every block decrypts.
+	// file decrypted (Emu/Cell/lv2/sys_fs.cpp; a .sdat/.edat file for this check only), its size and first bytes, and whether every block
+	// decrypts.
 	// "launcher" (anywhere in the file) runs the launcher after all the other lines have run, so that the probes of a test run come first
 	// and the person then chooses a game; without a boot.txt line at all the launcher runs on its own.
 	struct boot_target

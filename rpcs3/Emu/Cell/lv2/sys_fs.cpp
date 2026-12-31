@@ -47,7 +47,7 @@ namespace
 	// not load and the game crashed a second later. A PS3 would hand out the same wrapper; SDATA takes no licence (its key comes from the
 	// file's own header), so for a read-only plain open of a file in the running game's own folder the PS5 build reads the file
 	// decrypted. The SDATA opens (cellFsSdataOpen, type sdata) are not affected, and cellFsSdataOpenByFd on such a descriptor decrypts
-	// the file itself (0x80000009).
+	// the file itself (0x80000009). A file named .sdat or .edat is never read so (ps5::sdata::named_npdrm).
 
 	// The file decrypted when it is SDATA (true), or left as it was.
 	bool ps5_wrap_sdata(fs::file& file)
@@ -94,13 +94,6 @@ namespace
 		}
 	}
 
-	// PS5SX3 TB18.2: a file whose name marks it as NPDRM data (".sdat" or ".edat", any case). The game that names its files so opens them
-	// as SDATA itself (cellFsSdataOpen) and takes the size sys_fs_stat gives for the file's own size, as the PS3 gives it.
-	bool ps5_named_npdrm(std::string_view vpath)
-	{
-		return ps5::sdata::named_npdrm(vpath);
-	}
-
 	// PS5SX3 TB17.1: the size sys_fs_stat gives for a file that a plain open reads decrypted (ps5_read_plain_sdata): the decrypted size,
 	// the one that open's fstat and reads give, or 0 for a file read as it is. Mortal Kombat Komplete Edition from a "[GO]" copy
 	// (NPEB01508 as the disc, the BLES01508 update; TB17, one console, 2 of 2) copies its SDATA COALESCED.INI / .ENG from /dev_bdvd into
@@ -110,29 +103,12 @@ namespace
 	// TB18.7: the size the game read came from its stat of /dev_bdvd/PS3_GAME/USRDIR/CONFIG/COALESCED.INI (the [GO] copy's own SDATA file,
 	// out of scope while the update folder is booted), not of the copy, which it does not stat after copying: TB18.5 crashed the same way.
 	// A disc game kept on the HDD is in scope now (ps5_plain_sdata_scope), so the disc file reads and stats as the plain file a disc has.
+	// TB18.2: a .sdat/.edat file keeps the size of the file itself (ps5::sdata::named_npdrm), and a plain open reads it as it is.
 	// Answers are kept per host path while the file's size and time stay the same (otherwise a stat costs an open and a header read).
 	u64 ps5_plain_sdata_size(std::string_view vpath, const std::string& local_path, const fs::stat_t& info)
 	{
 		if (info.is_directory || info.size < 0x100 || !ps5_plain_sdata_scope(vpath, local_path))
 		{
-			return 0;
-		}
-
-		// TB18.2: never for a .sdat/.edat file (ps5_named_npdrm), which keeps the size of the file itself, as before TB17.1. PlayStation
-		// Home (NPIA00005) keeps what it downloads as USRDIR/CACHE_*/SCENES|OBJECTDEFS/<n>_DAT.sdat and stats a cached file against the
-		// size it downloaded before it uses it: given the decrypted (smaller) size it took the complete file for a cut-short download,
-		// fetched the "missing" bytes again and wrote them after the file's end (open O_CREAT|O_RDWR, +raw-decrypted bytes), which broke
-		// the cached space. A space then loaded the first time (a fresh download) and not when it was opened again (the cache): TB17.2 to
-		// TB18.1 on two consoles (both revival clients), 12 such appends in one TB18.1 session; never in TB16.x, which has no such stat.
-		if (ps5_named_npdrm(vpath))
-		{
-			static atomic_t<u32> s_named = 0;
-
-			if (const u32 n = ++s_named; n <= 3 || std::has_single_bit(n))
-			{
-				sys_fs.notice("PS5: stat of '%s' gives the file's own size: the game opens its .sdat/.edat files as SDATA (%u so far)", vpath, n);
-			}
-
 			return 0;
 		}
 
@@ -255,7 +231,8 @@ namespace
 	}
 }
 
-// m78: boot.txt "sdata-check <file>" (ps5_main.cpp): what a plain open of that file reads in a game's folder.
+// m78: boot.txt "sdata-check <file>" (ps5_main.cpp): what a plain open of that file reads in a game's folder. A .sdat/.edat file, which that
+// open gives as it is, is decrypted here all the same, to check its blocks.
 std::string ps5_sdata_check(const std::string& local_path)
 {
 	fs::file file(local_path);
@@ -286,7 +263,8 @@ std::string ps5_sdata_check(const std::string& local_path)
 	}
 
 	return fmt::format("%s: %u bytes; %s; reads %u bytes, %u in all, starting \"%s\"", local_path, raw_size,
-		wrapped ? "SDATA, read decrypted" : "not SDATA, read as it is", file.size(), total, text);
+		!wrapped ? "not SDATA, read as it is" : ps5::sdata::named_npdrm(local_path) ? "SDATA, decrypted for this check (a game's plain open gets it as it is)" :
+		"SDATA, read decrypted", file.size(), total, text);
 }
 #endif
 
