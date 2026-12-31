@@ -34,6 +34,11 @@
 #define RPCS3_TAIL (2u << 20)     // ... its end ...
 #define RPCS3_WHOLE (3u << 20)    // ... (or all of it when it is this small), and a summary of what is between
 #define SUMMARY_LINES 300
+#define FATAL_WINDOWS 3             // the places in the part between with a fatal line, whole: at most so many, ...
+#define FATAL_BEFORE (64ll << 10)   // ... from so much before the first fatal line of a place ...
+#define FATAL_AFTER (16ll << 10)    // ... to so much after its last, ...
+#define FATAL_WINDOW (192ll << 10)  // ... each at most this long
+#define MESSAGE_LINES 8             // the lines after a fatal line of boot.log that belong to its message
 #define HANG_CAP (512u << 10)
 
 static const char* const k_session_header = "==== RPCS3-PS5 session ====";
@@ -427,6 +432,84 @@ void lg_log_summary(const char* path, long long from, long long to, lg_buf* out)
 	}
 
 	free(table);
+}
+
+// What RPCS3 writes about a crash stands around its fatal line: before it the thread's registers, call stack, last calls and code (11 to
+// 21 KB for a PPU thread, about 52 KB for the RSX, more for a group of SPU threads), after it the other threads' fatal lines. A player who
+// starts another game after the crash pushes all of it out of the log's end: 312 of the 1,831 crash reports of 1.0 with a fatal line had
+// lost it. So the places with a fatal line in the part that is left out go in whole, the first FATAL_WINDOWS of them (AI-assisted).
+static void fatal_windows(const char* path, long long from, long long to, lg_buf* out)
+{
+	struct { long long from, to; } w[FATAL_WINDOWS];
+	int count = 0;
+	FILE* f = fopen(path, "rb");
+
+	if (!f)
+	{
+		return;
+	}
+
+	fseek(f, (long)from, SEEK_SET);
+	char line[4096];
+	int starts = from <= 0; // `line` is the start of a line (a longer one comes in pieces, the first one may start before `from`)
+
+	for (long long at = from; at < to && fgets(line, sizeof(line), f);)
+	{
+		const size_t len = strlen(line);
+		const int fatal = starts && len > 3 && (unsigned char)line[0] == 0xC2 && (unsigned char)line[1] == 0xB7 && line[2] == 'F'; // "·F 0:01:02 ..."
+
+		if (fatal)
+		{
+			const int same_place = count && at - FATAL_BEFORE <= w[count - 1].to;
+
+			if (same_place && at + FATAL_AFTER - w[count - 1].from <= FATAL_WINDOW)
+			{
+				w[count - 1].to = at + FATAL_AFTER;
+			}
+			else if (!count || at >= w[count - 1].to)
+			{
+				if (count == FATAL_WINDOWS)
+				{
+					break;
+				}
+
+				const long long least = count ? w[count - 1].to : from;
+				w[count].from = at - FATAL_BEFORE > least ? at - FATAL_BEFORE : least;
+				w[count++].to = at + FATAL_AFTER;
+			}
+		}
+
+		starts = len && line[len - 1] == '\n';
+		at += (long long)len;
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		const long long end = w[i].to < to ? w[i].to : to;
+		lg_buf_printf(out, "[... of the bytes left out, the %lld around a fatal line: ...]\n", end - w[i].from);
+		fseek(f, (long)w[i].from, SEEK_SET);
+		starts = w[i].from <= 0;
+
+		for (long long at = w[i].from; at < end && fgets(line, sizeof(line), f);)
+		{
+			const size_t len = strlen(line);
+
+			if (starts)
+			{
+				lg_buf_add(out, line, len);
+			}
+
+			starts |= len && line[len - 1] == '\n';
+			at += (long long)len;
+		}
+
+		if (out->len && out->p[out->len - 1] != '\n')
+		{
+			lg_buf_str(out, "\n");
+		}
+	}
+
+	fclose(f);
 }
 
 // ---- the run's part of boot.log
@@ -1128,8 +1211,10 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 	// ---- the sections
 	{
-		// Every crash and fatal line of the run first (the boot.log part below may be cut).
+		// Every crash and fatal line of the run first (the boot.log part below may be cut), with the rest of its message: the lines after
+		// it without a tag of their own ("(in file ...RSXFIFO.cpp:935[:6], in function ...)": which check failed; AI-assisted).
 		lg_buf crash = {0};
+		int rest = 0;
 
 		for (const char* p = b->p; p && p < b->p + b->len;)
 		{
@@ -1138,7 +1223,17 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 			if (lg_find_line(p, ll, "[RPCS3-PS5][CRASH]") || lg_find_line(p, ll, "][FATAL]"))
 			{
+				rest = MESSAGE_LINES;
 				lg_buf_printf(&crash, "%.*s\n", (int)(ll > 1000 ? 1000 : ll), p);
+			}
+			else if (rest && ll && strncmp(p, "[RPCS3-PS5]", 11) && strncmp(p, "====", 4))
+			{
+				rest--;
+				lg_buf_printf(&crash, "%.*s\n", (int)(ll > 1000 ? 1000 : ll), p);
+			}
+			else
+			{
+				rest = 0;
 			}
 
 			if (crash.len > (256u << 10))
@@ -1228,6 +1323,12 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 			lg_buf_add(&text, part.p, head_len);
 			lg_buf_printf(&text, "\n[... %lld bytes left out; what they hold, summarised: ...]\n", rpcs3_size - (long long)(RPCS3_HEAD + RPCS3_TAIL));
 			lg_log_summary(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, &text);
+
+			if (!strcmp(end, "crash"))
+			{
+				fatal_windows(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, &text);
+			}
+
 			lg_buf_str(&text, "[... the end of the log: ...]\n");
 
 			if (cut)
