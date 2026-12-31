@@ -11,6 +11,7 @@ Version: 1.2
 # it in patch_config.yml (the same keys) turns this one on.
 # PS5SX3 TB25: a second one, after it: Uncharted 2 BCUS98123's "Disable Motion Blur", on by default as the database's is (its row of
 # patch_defaults.tsv has the same keys).
+# After 1.0: a third one, after that: Lollipop Chainsaw BLJS10125's "Disable Image Grain", on by default in the same way. (AI-assisted)
 
 # Grand Theft Auto IV (BLUS30127, BLUS30682, NPUB30702): lets the game run on SPU XFloat Accuracy "Approximate" (its shipped settings,
 # game_configs) without falling through the world. ARMSX3's "Approximate collision fix" by jpolo1224 (github.com/ARMSX2/ARMSX3,
@@ -829,3 +830,31 @@ PPU-9fe364d48b610e4b0a1c41d526bec9b1b2039c07:
     Patch:
       - [ byte, 0x0075a7fc, 0x41 ] # bne -> beq on the motion blur flag (mem address: 0x0e9b64f); the database's 0x0075a7e4 is addi r1,r1,0x2b0
       - [ byte, 0x0075b46c, 0x40 ] # beq -> bne on the motion blur flag (the database's: 0x0075b454)
+
+# Lollipop Chainsaw Premium Edition, the Japanese disc (BLJS10125; RPCS3.log: "PPU executable hash: PPU-9b8394d2..." at 01.00): RPCS3's "Disable
+# Image Grain" with its address corrected. The database writes its one word, 0x4800007c (b +0x7c), to 0x00408bb9, which is not the start of an
+# instruction: the four bytes land across two of them, and the second one becomes a trap. The patch is one of the recommended ones, so it was on
+# unless the person switched it off: in the reports of 1.0 all three consoles that played this disc crashed with "PPU Trap!" in main_thread at
+# 0x00408bbc, 7 reports, 21 s to 6 minutes into the game. One of them then played 2 hours without the patch, switched it on in the home menu,
+# and crashed 44 s after the restart.
+#
+# The function at 0x00408b8c, as those reports' disassembly shows it:
+#   00408ba0  80 63 00 64  lwz r3,0x64(r3)
+#   00408bac  2c 03 00 00  cmpwi cr0,r3,0
+#   00408bb0  41 82 00 7c  beq cr0,0x408c2c     the branch this patch makes unconditional: 48 00 00 7c, b 0x408c2c
+#   00408bb4  38 60 00 0c  li r3,0xc
+#   00408bb8  3b 48 00 00  addi r26,0(r8)       the database's word starts in the second byte of this one ...
+#   00408bbc  7c 80 00 08  tw 4,r0,r0           ... and ends in the first byte of this one: the trap
+# In the game's three other executables the word also lies 0x1f8 behind the last word of their Depth of Field patch (0x00408498 and 0x00408690,
+# 0x00408748 and 0x00408940); here that is 0x004089b8 and 0x00408bb0. Same hash, name, game, serial and version as the database's, Patch
+# Version 2.1: RPCS3's loader keeps this one, the database's is never applied, and the recommended list's row turns this one on. (AI-assisted)
+PPU-9b8394d269924a9b8b27916d3052718d914ff5c2:
+  "Disable Image Grain":
+    Games:
+      "Lollipop Chainsaw":
+        BLJS10125: [ All ]
+    Author: "RPCS3's patch database (corrected by PS5SX3)"
+    Notes: "Turns the film grain off. PS5SX3's correction of the database's patch for this disc: its address was a typing error, and the game crashed within minutes."
+    Patch Version: 2.1
+    Patch:
+      - [ be32, 0x00408bb0, 0x4800007c ] # b 0x408c2c (was beq cr0,0x408c2c); the database's 0x00408bb9 is in the middle of an instruction
