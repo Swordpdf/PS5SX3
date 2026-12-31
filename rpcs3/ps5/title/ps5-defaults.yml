@@ -55,6 +55,8 @@ PS5:
   # them at 57 or more. The owner, with that PS5 Pro's files: "locked 60, no frame generation". TB18's Auto would turn it off for the run
   # after 20 s at ~60, but 30 s at 30 or less before that (a film, a load) would turn it on until a later check: the list spares the game
   # the measuring.
+  # PS5SX3 (AI-assisted, 2026-12-31, proposal): ProStreet off the list again. Held at 60, 40 of its 58 starts in the reports of 1.0 ended in
+  # a crash of its SPU jobs, held at 30 1 of 19 (game_configs/config_BLES00176.yml): its frame limit is 30 now, and Auto shows that as 60.
   # TB18.10 (proposal; the owner: "can we optimize it so it runs steady 60?"): Ratchet & Clank Future: Tools of Destruction (BCUS98127,
   # BCES00052; the downloads NPUA80965, NPEA00452; BCJS30014, the JP disc). The testers' reports TB3-TB18.8, base PS5 (Pro apart), the
   # game's play seconds only (the RSX thread at 0.3 cores or more, no compile, 20 s after the first frame: its films and menus run at 60
@@ -72,7 +74,7 @@ PS5:
   # at 30 or below (FG Auto turned it on in most runs) and frame generation's x2 holds it at 29.92, cuts to three refreshes a frame below
   # 30 (14-23 game fps in races: "frames of three refreshes, not two") and turns itself off and on for its checks every 2-4 minutes: on a
   # game with photosensitivity complaints it stays off unless the player chooses On (the game's own row or Settings > Display).
-  Frame Generation Auto Off: "BLUS30902 BLES01702 BLJS10187 BLUS31002 NPEB01140 BLES00635 BLUS30359 BLES01976 BLUS31426 BLES00668 BLUS30427 BLES00296 BLUS30160 BLES00134 BLUS30074 BCUS98472 BCES01435 NPUA70232 BLES01709 BCUS98289 NPUA70173 BLUS31212 BLES01897 BLUS30966 BLES01658 BLUS30463 BLUS30147 BLUS30285 BLES00538 BCUS98281 BLUS31045 NPUA80316 BCES01277 BLES01617 BLUS30903 NPUB31133 BLJS10093 NPJB90302 BLUS30066 BLES00175 BLES00176 BLES00177 BLJM60059 NPEB90042 NPJB90068 NPUB90033 BCUS98127 BCES00052 NPUA80965 NPEA00452 BCJS30014 BLES00759 BLUS30295 BLJM60244 NPEB90250 NPUB90428"
+  Frame Generation Auto Off: "BLUS30902 BLES01702 BLJS10187 BLUS31002 NPEB01140 BLES00635 BLUS30359 BLES01976 BLUS31426 BLES00668 BLUS30427 BLES00296 BLUS30160 BLES00134 BLUS30074 BCUS98472 BCES01435 NPUA70232 BLES01709 BCUS98289 NPUA70173 BLUS31212 BLES01897 BLUS30966 BLES01658 BLUS30463 BLUS30147 BLUS30285 BLES00538 BCUS98281 BLUS31045 NPUA80316 BCES01277 BLES01617 BLUS30903 NPUB31133 BLJS10093 NPJB90302 BCUS98127 BCES00052 NPUA80965 NPEA00452 BCJS30014 BLES00759 BLUS30295 BLJM60244 NPEB90250 NPUB90428"
   # TB18: frame generation is off for these games whatever is chosen (the game's own row in Game Settings, Settings > Display, ps5.yml's
   # Frame Generation, Auto): their frames stop for good with it (ps5/launcher/ps5_launcher_framegen.h). Frostbite 2 and 3 games: at a load
   # the RSX waits for GCM label 67 ("nv406e::semaphore_acquire has timed out. semaphore_address=0x60300430 (0x90300430), expected 0x6,

@@ -45,9 +45,24 @@
 # which of these settings keeps the assert away, if one does, is not known. If a report shows "mIterPerWindow", "Unknown STOP code:
 # 0x3fff" or a Job Thread fault with them, put the two Core settings back. Not checked yet: the game's speed at 60 against a clock (no
 # report says it runs fast).
-# Frame limit 60 is what Auto gives at the 60 Hz vblank (RPCS3's default: its config database names no limit for the game); it is here so
-# that a 30 in config.yml does not hold the game at 30. The options sheet (Frame rate limit, Resolution scale, SPU Block Size) still wins.
+# TB18.1's frame limit 60 is what Auto gives at the 60 Hz vblank (RPCS3's default: its config database names no limit for the game); it was
+# here so that a 30 in config.yml does not hold the game at 30. The options sheet (Frame rate limit, Resolution scale, SPU Block Size)
+# still wins.
 # The first start after this change compiles the game's PPU code (Cache Line Stores are part of it) and SPU code (the block size) again.
+#
+# PS5SX3 (AI-assisted, 2026-12-31, proposal): frame limit 30 instead of TB18.1's 60, and the game is off ps5-defaults.yml's "Frame Generation
+# Auto Off", so that Auto shows the 30 as 60. The risk named above came true. The reports of 1.0, every start of the game in them:
+#   held at 60   58 starts on 23 consoles   40 ended in the assert or in a Job Thread's access violation (18 consoles), 27 of them within
+#                                           5 s of a load (a race's start)
+#   no limit      4 starts on 1 console      4 (it ran at 120)
+#   held at 30   19 starts on 7 consoles     1 (136 minutes)
+# (Where the log names the other settings: Mega 32 of 47 at 60 and 1 of 5 at 30, Safe 2 of 4 and none of 10; Accurate SPU DMA, which RPCS3's
+# config database has for the game by now, 9 of 13 at 60.)
+# Six consoles did both: 12 of 18 starts at 60 or more, 1 of 18 at 30. By loads: with SPU code already built, 19 of 42 at 60 ended so and
+# none of 35 at 30; with new SPU code (a first race) 21 of 41 and 1 of 5. The jobs read memory filled with 0xEEEEEEEE, so probably given
+# back already: the game seems to keep a frame's data for a number of frames, and at 60 that is half the time its jobs have at 30. It fits
+# TB16.1-TB18's races with the two Core settings (20-34 fps, no assert) and #9885, where whatever slows the game was reported to help. Not
+# a cure: TB14-TB15 saw the assert at a limit of 30 too. Who wants 60 picks it in the options sheet (Frame rate limit).
 # BLJM60059 has no entry in RPCS3's config database (no wiki layer): the wiki layer's four settings are here too.
 Core:
   # TB18.1: no Accurate SPU DMA and Accurate Cache Line Stores (TB16.1-TB18 had them): in races they held the game at 20-34 fps (above).
@@ -61,8 +76,8 @@ Core:
   Libraries Control:
     - libvdec.sprx:lle
 Video:
-  # TB18.1: Auto's rate at the 60 Hz vblank (above).
-  Frame limit: "60"
+  # PS5SX3 (AI-assisted, 2026-12-31): 30, for the assert (above); TB18.1 had 60.
+  Frame limit: "30"
   # The wiki's 800 ("increases stability during loading") until TB18; TB18.1: the tester's 400, as in the 60 fps session.
   Driver Wake-Up Delay: 400
   Accurate ZCULL stats: false
