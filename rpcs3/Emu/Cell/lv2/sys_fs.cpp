@@ -33,6 +33,23 @@ LOG_CHANNEL(sys_fs);
 #include "ps5/platform/ps5_fdlimit.h"
 #include "ps5/filesystem/ps5_pooled_file.h"
 #include "ps5/platform/ps5_gowa_debug.h"
+#include "ps5/platform/ps5_platform.h"
+
+// PS5SX3: what a read that waits for its drive needs from the emulator (ps5_drive_wait.h)
+[[maybe_unused]] static const bool s_drive_wait_hooks = []
+{
+	ps5::drivewait::g_hooks =
+	{
+		.stopping = [] { return Emu.IsStopped(); },
+		.may_wait = []
+		{
+			const cpu_thread* const cpu = cpu_thread::get_current();
+			return (cpu && cpu->get_class() == thread_class::ppu) || !(Emu.IsRunning() || Emu.IsPaused());
+		},
+		.tell = [](const char* text) { ps5::platform::notify(text); },
+	};
+	return true;
+}();
 
 // The PS5's setting for collecting a game's small writes to a file (ps5_platform.cpp): the buffer's size in bytes, 0 = off.
 extern u64 ps5_write_buffer_bytes();

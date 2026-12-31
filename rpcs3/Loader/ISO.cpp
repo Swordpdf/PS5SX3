@@ -8,6 +8,10 @@
 #include "Emu/System.h"
 #include "Crypto/utils.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_drive_wait.h"
+#endif
+
 #include <chrono>
 #include <codecvt>
 #include <algorithm>
@@ -33,6 +37,9 @@ namespace
 	{
 		static std::atomic<u32> s_failures = 0;
 		bool told = false;
+#ifdef RPCS3_PLATFORM_PS5
+		std::optional<ps5::drivewait::notice> wait;
+#endif
 
 		const auto keep_waiting = [&]
 		{
@@ -40,6 +47,21 @@ namespace
 			{
 				return false; // (the shelf looks into images too, and a game that is stopped does not wait for its drive)
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): not in the pad's thread, which loads the game's icon for the menu: no button would do anything any more.
+			if (!ps5::drivewait::g_hooks.may_wait())
+			{
+				return false;
+			}
+
+			if (!wait)
+			{
+				wait.emplace();
+			}
+
+			wait->tick(path);
+#endif
 
 			if (!std::exchange(told, true))
 			{
@@ -52,6 +74,13 @@ namespace
 		return image.read(offset, buffer, size, keep_waiting, [&](const iso_hostread::failure& f)
 		{
 			const u32 n = ++s_failures;
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (f.retried && !f.retry_err)
+			{
+				ps5::drivewait::notice::back();
+			}
+#endif
 
 			if (n <= 16 || n % 256 == 0 || told)
 			{
@@ -79,7 +108,11 @@ namespace
 			if (const int fd = file.get_handle(); fd >= 0)
 			{
 				file.release_handle(); // the descriptor is the image's now
+#ifdef RPCS3_PLATFORM_PS5
+				image.emplace(fd, path, ps5::drivewait::c_away);
+#else
 				image.emplace(fd, path);
+#endif
 			}
 #endif
 		}

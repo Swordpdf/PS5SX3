@@ -126,6 +126,17 @@ namespace ps5::fdpool
 			return closed;
 		}
 
+		// PS5SX3 (AI-assisted, 2026-12-31): closes every descriptor that is not in use right now, as slot::drop() does: a drive went away. Those of other
+		// drives open again at their next use, as after the cap.
+		void drop_idle()
+		{
+			std::lock_guard lock(m_mutex);
+			const std::size_t before = m_open;
+			evict_locked(nullptr, 0);
+			m_stats.drops += before - m_open;
+			m_stats.evictions -= before - m_open; // counted as drops, not as evictions for the cap
+		}
+
 		stats get_stats() const
 		{
 			std::lock_guard lock(m_mutex);

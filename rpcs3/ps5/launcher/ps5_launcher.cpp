@@ -25,6 +25,7 @@
 #include "ps5/filesystem/ps5_fsinfo.h"
 #include "ps5/filesystem/ps5_hdd0.h"
 #include "ps5/filesystem/ps5_disc_play.h"
+#include "ps5/filesystem/ps5_drive_wait.h"
 #include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/filesystem/ps5_rootloc.h"
@@ -5695,6 +5696,7 @@ namespace ps5::launcher
 			{
 				~boot_update_off() { ps5::bootupdate::set({}); }
 			} boot_update_guard;
+			ps5::drivewait::begin();
 			const game_run run = h.run_game(game.path, [&chord, from_drive]()
 			{
 				hometile::run_touch();
@@ -5702,7 +5704,7 @@ namespace ps5::launcher
 			});
 			hometile::run_end();
 			ps5::gameoptions::clear(); // (the next game's boots get only what is handed over for it)
-			const std::string drive_failure = from_drive ? ps5::discplay::failure_text() : std::string();
+			const std::string drive_failure = from_drive ? ps5::discplay::failure_text() : ps5::drivewait::failure_text();
 
 			if (from_drive)
 			{
@@ -5729,7 +5731,7 @@ namespace ps5::launcher
 
 			if (!drive_failure.empty())
 			{
-				// TB15: why a game played from the drive stopped (the disc out, a part of it that did not read), over RPCS3's own words
+				// TB15: why a game played from the drive stopped (the disc out, a part of it that did not read; or its USB drive gone), over RPCS3's own words
 				ps5::log::warning("LAUNCHER", "\"%s\": %s", game.title.c_str(), drive_failure.c_str());
 				app.notice = localized_line(session.language, drive_failure);
 				app.notice_problem = false;
