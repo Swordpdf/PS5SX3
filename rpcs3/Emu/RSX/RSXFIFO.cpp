@@ -478,7 +478,15 @@ namespace rsx
 				return true;
 			}
 
-			m_fifo_pos += 4;
+			// PS5SX3 (AI-assisted, 2026-12-31): from the packet's last argument on to the next header. Not when set_get() has put the position on a
+			// header while the packet ran (a method's recover_fifo(), a GET the game set): the step then went one word past the restore point, and
+			// the retry ran that header's argument as a command. 1.0's reports: WWE '13 with the restore point 0x6b4f65c and the first retry at
+			// 0x6b4f660; Resistance with an argument 1, a jump to 0, and "RET found without corresponding CALL" (0x98c) in every second retry.
+			if (m_fifo_pos != m_next_cmd_entry)
+			{
+				m_fifo_pos += 4;
+			}
+
 			return false;
 		}
 
