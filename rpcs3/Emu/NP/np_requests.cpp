@@ -47,6 +47,49 @@ namespace np
 		return trans;
 	}
 
+	// Gives the game the error a PS3 has for a request the server refused. False: not for this kind of request (AI-assisted)
+	bool np_handler::refuse_request(rpcn::CommandType command, u32 req_id)
+	{
+		if (command == rpcn::CommandType::RequestTicket)
+		{
+			if (manager_cb)
+			{
+				sysutil_register_cb([manager_cb = this->manager_cb, manager_cb_arg = this->manager_cb_arg](ppu_thread& cb_ppu) -> s32
+					{
+						manager_cb(cb_ppu, SCE_NP_MANAGER_EVENT_GOT_TICKET, SCE_NP_AUTH_ERROR_INVALID_SERVICE_ID, manager_cb_arg);
+						return 0;
+					});
+			}
+
+			return true;
+		}
+
+		if (command == rpcn::CommandType::RequestSignalingInfos)
+		{
+			// As for a player who is not online (reply_req_sign_infos)
+			std::lock_guard lock(mutex_pending_sign_infos_requests);
+			pending_sign_infos_requests.erase(req_id);
+			return true;
+		}
+
+		if (const auto cb_info = take_pending_request(req_id))
+		{
+			cb_info->queue_callback(req_id, 0, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+			return true;
+		}
+
+		std::lock_guard lock_trans(mutex_async_transactions);
+
+		if (const auto found = async_transactions.find(req_id); found != async_transactions.end())
+		{
+			std::lock_guard lock(found->second->mutex);
+			found->second->set_result_and_wake(SCE_NP_COMMUNITY_SERVER_ERROR_BAD_REQUEST);
+			return true;
+		}
+
+		return false;
+	}
+
 	std::vector<SceNpMatching2ServerId> np_handler::get_match2_server_list(SceNpMatching2ContextId ctx_id)
 	{
 		std::vector<SceNpMatching2ServerId> server_list{};
@@ -920,6 +963,14 @@ namespace np
 		const u32 req_id = get_req_id(REQUEST_ID_HIGH::MISC);
 
 		std::string service_id_str(service_id);
+
+		if (service_id_str.empty())
+		{
+			// MotorStorm: Pacific Rift asks like this. The server takes it for a malformed request and hangs up (AI-assisted)
+			rpcn_log.error("The game asks for a ticket without the name of a service");
+			refuse_request(rpcn::CommandType::RequestTicket, req_id);
+			return;
+		}
 
 		std::vector<u8> cookie_vec;
 		if (cookie && cookie_size)

@@ -1337,6 +1337,27 @@ namespace np
 					const auto error = static_cast<rpcn::ErrorType>(data[0]);
 					vec_stream reply_data(data, 1);
 
+					switch (error)
+					{
+					case rpcn::ErrorType::Malformed:
+					case rpcn::ErrorType::Invalid:
+					case rpcn::ErrorType::InvalidInput:
+					case rpcn::ErrorType::DbFail:
+					case rpcn::ErrorType::Unsupported:
+						// The server could do nothing with the request (and hangs up after the first two). No function below expects it: each threw,
+						// and the game ended with this thread (AI-assisted)
+						rpcn_log.error("The server refused a request of the game (command=%d, error=%s)", static_cast<u16>(command), error);
+
+						if (refuse_request(command, req_id))
+						{
+							continue;
+						}
+
+						break;
+					default:
+						break;
+					}
+
 					switch (command)
 					{
 					case rpcn::CommandType::GetWorldList: reply_get_world_list(req_id, error, reply_data); break;
