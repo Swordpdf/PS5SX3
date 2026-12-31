@@ -1,0 +1,18 @@
+# Lightning Returns: Final Fantasy XIII (BLJM60558). Shipped with the title: the launcher writes these into the game's custom
+# configuration, with the options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 (AI-assisted, 2026-12-31; 66 sessions of 1.0 from 25 consoles): nobody got past the scene after the first boss. All 5 consoles
+# that reached it crashed or froze there, after about 24 minutes of play, and one of them again each time it loaded its save: 9 reports.
+# SPU jobs then work with broken data (asserts, STOP 0x3fff at 0x0b500 and 0x09100; writes to 0x0, 0x70000 and 0xffdead00; STOP 0x1a4 at
+# 0x056a0), or the main thread follows a broken pointer at 0x00a5aa50.
+# RPCS3 has the same crash at the same place on PCs, open since 2020 (#8241). Two people got past it with the two settings below together
+# (the delay at 600 and at 320 microseconds; at 1 it always crashed, at 3 sometimes), for a third they helped only once. The first one
+# makes the PPU's atomic stores check the whole cache line of 128 bytes, as a PS3 does. The second holds the RSX back for that long when it
+# starts again after it ran out of commands: an emulated RSX is done far sooner than a PS3's, and the game seems to use a frame's memory
+# again as soon as it is, while SPU jobs still work on it (likely, not proven).
+# 320, not 600: the smaller value that was enough. There is room for both: in 35 sessions at a steady 30 fps the RSX was busy a third of
+# the time at most (median), and all PPU threads together took about one core. Not yet run on a console with them: if a report shows the
+# crash again, try 600; if one shows fewer frames, take them out.
+Core:
+  Accurate PPU 128-byte Reservation Op Max Length: -1
+Video:
+  Driver Wake-Up Delay: 320
