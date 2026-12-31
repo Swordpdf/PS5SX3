@@ -5635,7 +5635,13 @@ bool Emulator::IsValidSfb(const std::string& path)
 
 	if (sfb_file)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): read<u32>() throws when the read fails. With the disc in the drive and no answer from the PS5SX3 Helper
+		// that closed PS5SX3 in the middle of a game's start; now the start fails, and the shelf says why.
+		if (u32 magic = 0; sfb_file.size() < 4 || !sfb_file.read(magic) || magic != ".SFB"_u32)
+#else
 		if (sfb_file.size() < 4 || sfb_file.read<u32>() != ".SFB"_u32)
+#endif
 		{
 			sys_log.error("PS3_DISC.SFB file may be truncated or corrupted. (path='%s')", path);
 			return false;
