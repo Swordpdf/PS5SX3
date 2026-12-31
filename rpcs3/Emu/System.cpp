@@ -76,6 +76,7 @@
 #include "ps5/filesystem/ps5_memory_cache.h"
 #include "ps5/platform/ps5_boot_update.h" // PS5SX3 TB23: a disc game's updates after its first start's own data
 #include "ps5/platform/ps5_custom_config.h"
+#include "ps5/platform/ps5_pkg_disc_data.h"
 #include "ps5/platform/ps5_pkg_version.h"
 #include "ps5/platform/ps5_stop_rules.h"
 #include "ps5/platform/ps5_savestate.h"
@@ -2703,6 +2704,11 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				}
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// The game's first start from its disc (asked before the mark below is written)
+			const bool ps5_first_start = !ps5::pkg::disc_marked(hdd0_game, m_title_id);
+#endif
+
 			if (!lock_file)
 			{
 				// Create lock file to prevent double installation
@@ -2713,10 +2719,13 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 #ifdef RPCS3_PLATFORM_PS5
 			// PS5SX3 TB23: this start installed the disc's own data just now (the game's first start from its disc): its updates, which waited
 			// for that, go in before the executable is chosen ("Updates found" below switches to the update's) and before anything compiles, so
-			// the game's modules are compiled once (ps5/platform/ps5_boot_update.h; the launcher's function, none outside a launcher run)
-			if (!pkgs.empty() && recursion_count == 0 && !m_ar)
+			// the game's modules are compiled once (ps5/platform/ps5_boot_update.h; the launcher's function, none outside a launcher run).
+			// After 1.0: at the first start of a few discs without own data too, whose first version crashes far more often than their update
+			// (ps5::bootupdate::before_first_run). The launcher keeps the updates of every disc game back until the mark above is there.
+			// (AI-assisted)
+			if (((ps5_first_start && ps5::bootupdate::before_first_run(m_title_id)) || !pkgs.empty()) && recursion_count == 0 && !m_ar)
 			{
-				ps5::bootupdate::run(m_title_id);
+				ps5::bootupdate::run(m_title_id, !pkgs.empty());
 			}
 #endif
 		}

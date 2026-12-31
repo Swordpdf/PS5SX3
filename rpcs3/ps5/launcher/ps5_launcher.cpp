@@ -3396,20 +3396,42 @@ namespace ps5::launcher
 		// compiled twice): the scan's update pass stops when a game starts (app.scan.stop), so a game started before the pass reached it booted
 		// at its old version. The game about to start gets its update pass now, with the same rules (a version chosen in Game version, the
 		// frame-rate patch's hold, a disc game's own data first, Settings' Game updates); and a disc game's first start gets it right after
-		// its disc's own data went in (after_disc_data: Emu::Load through ps5_boot_update.h), before anything compiles.
-		void update_game_now(program& app, const shelf::game_entry& game, bool after_disc_data)
+		// its disc's own data went in, or was looked for (in_boot: Emu::Load through ps5_boot_update.h), before anything compiles. After 1.0: a start
+		// that just installed gigabytes of that data (own_data) waits for all of them, any other one only for what is in within a minute. (AI-assisted)
+		void update_game_now(program& app, const shelf::game_entry& game, bool in_boot, bool own_data = false)
 		{
 			const bool game_data_ok = !app.gd.missing() && !app.gd.moving();
 
 			if (!app.cfg.game_updates || app.state.setting("updates", "on") == "off" || app.packages_stopped || !game_data_ok ||
 				game.title_id.size() != 9 || shelf::is_ps1_classic(game))
 			{
+				if (in_boot)
+				{
+					ps5::log::info("UPD", "%s: at its first start from the disc its updates are not looked for (%s)", game.title_id.c_str(),
+						app.packages_stopped ? "installing was stopped" : "Settings > Game updates, or the game data's place");
+				}
+
 				return;
 			}
 
 			const frame_rate_source frame_rate = [&app](const shelf::game_entry& g) { return frame_rate_facts_for(g, app.state.find(g.key)); };
 			const auto stop = [&]() { return app.packages.stop.load() || ps5::platform::exit_requested(); };
-			const auto report = [](const package_progress&) {};
+			const auto t0 = std::chrono::steady_clock::now();
+			double next_notice = 0.0;
+			const auto report = [&](const package_progress& progress)
+			{
+				const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+
+				// The launcher's display is let go of by now: what the black screen waits for, then once a minute how far it is (as for a disc's
+				// own data: ps5_install_writer.h, disc_install_notices)
+				if (progress.kicker.starts_with("DOWNLOADING") && secs >= next_notice)
+				{
+					ps5::platform::notify(next_notice == 0.0 ? "RPCS3: " + game.title + ": its update is downloaded before it starts (the screen stays black until it is in)"
+						: fmt::format("RPCS3: %s: update %d of %d is %d%% downloaded after %.0f min (the screen stays black until it is in)", game.title,
+							progress.index, progress.count, progress.permille / 10, secs / 60.0));
+					next_notice = secs + 60.0;
+				}
+			};
 			const install_gate gate = [&](u64 bytes) -> bool
 			{
 				namespace start = ps5::pkg::start;
@@ -3427,10 +3449,10 @@ namespace ps5::launcher
 #ifdef RPCS3_PLATFORM_PS5
 			const fs::cache_writes full_storage_is_not_fatal; // (AI-assisted) as in the scan's jobs: the game starts without the update then
 #endif
-			const auto t0 = std::chrono::steady_clock::now();
 			std::set<std::string> told; // (nothing is shown here: the home screen says what does not come in)
-			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !after_disc_data);
-			ps5::log::info("UPD", "%s %s: %s (%.1f s)", after_disc_data ? "after its disc's own data, before its executable," : "before its start,",
+			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !own_data);
+			ps5::log::info("UPD", "%s %s: %s (%.1f s)", own_data ? "after its disc's own data, before its executable," :
+				in_boot ? "at its first start from the disc, before its executable," : "before its start,",
 				game.title_id.c_str(), pass.summary.empty() ? "nothing to do" : pass.summary.c_str(),
 				std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 
@@ -5527,12 +5549,13 @@ namespace ps5::launcher
 			// PS5SX3 game tiles: in a tile's process, the run file while the game runs (the PS5 starting the tile's app again right after it is the
 			// way back to the shelf, not a new press); touched from the leave predicate, which run_program polls (savestate boots too).
 			hometile::run_begin(game.key);
-			// PS5SX3 TB23: a disc game's first start: its updates right after its disc's own data, in the boot (ps5_boot_update.h)
-			ps5::bootupdate::set([&app, game](const std::string& id)
+			// PS5SX3 TB23: a disc game's first start: its updates right after its disc's own data (or without any), in the boot (ps5_boot_update.h)
+			ps5::bootupdate::set([&app, game](const std::string& id, bool own_data)
 			{
-				if (id == game.title_id)
+				// (not for a disc without own data when this run has found no update server: the look before the start said so already)
+				if (id == game.title_id && (own_data || !app.packages.no_update_server))
 				{
-					update_game_now(app, game, true);
+					update_game_now(app, game, true, own_data);
 				}
 			});
 			struct boot_update_off
