@@ -516,7 +516,11 @@ bool lv2_socket_p2ps::handle_connected(p2ps_encapsulated_tcp* tcp_header, u8* da
 
 bool lv2_socket_p2ps::handle_listening(p2ps_encapsulated_tcp* tcp_header, [[maybe_unused]] u8* data, ::sockaddr_storage* op_addr)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	std::unique_lock lock(mutex); // (PS5SX3: let go of below while the new socket gets its id)
+#else
 	std::lock_guard lock(mutex);
+#endif
 
 	if (status != p2ps_stream_status::stream_listening)
 	{
@@ -558,7 +562,19 @@ bool lv2_socket_p2ps::handle_listening(p2ps_encapsulated_tcp* tcp_header, [[mayb
 		const u64 new_cur_seq      = send_hdr.seq + 1;
 		const u64 new_data_beg_seq = send_hdr.ack;
 		auto sock_lv2 = make_shared<lv2_socket_p2ps>(native_socket, port, vport, new_op_addr, new_op_port, new_op_vport, new_cur_seq, new_data_beg_seq, so_nbio);
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the id manager's lock is never waited for with this socket locked. Everywhere else in sys_net it is the other way round: first
+		// the id manager's lock, then a socket's (network_clear_queue of a select() or poll() that ran out, for one). LittleBigPlanet 1.00-1.20
+		// connects to its own host thread about 33 ms after that thread starts, just as the thread's first select() of 33 ms runs out: each then
+		// waited for the lock the other one held and the picture stood still for good (25 reports of 1.0). Nothing here can change meanwhile: only
+		// the P2P thread comes here, and it still holds the locks of the port list and of its bound sockets, which bind(), connect() and close()
+		// need. accept() can only make the backlog shorter, and the new socket gets there further down. (AI-assisted)
+		lock.unlock();
 		const s32 new_sock_id      = idm::import_existing<lv2_socket>(sock_lv2);
+		lock.lock();
+#else
+		const s32 new_sock_id      = idm::import_existing<lv2_socket>(sock_lv2);
+#endif
 		sock_lv2->set_lv2_id(new_sock_id);
 		const u64 key_connected = (reinterpret_cast<struct sockaddr_in*>(op_addr)->sin_addr.s_addr) | (static_cast<u64>(tcp_header->src_port) << 48) | (static_cast<u64>(tcp_header->dst_port) << 32);
 
