@@ -12,6 +12,8 @@ Version: 1.2
 # PS5SX3 TB25: a second one, after it: Uncharted 2 BCUS98123's "Disable Motion Blur", on by default as the database's is (its row of
 # patch_defaults.tsv has the same keys).
 # After 1.0: a third one, after that: Lollipop Chainsaw BLJS10125's "Disable Image Grain", on by default in the same way. (AI-assisted)
+# After 1.0: and three that RPCS3's public list has and the database shipped here does not yet: Prince of Persia Trilogy BLES01092, at the end.
+# (AI-assisted)
 
 # Grand Theft Auto IV (BLUS30127, BLUS30682, NPUB30702): lets the game run on SPU XFloat Accuracy "Approximate" (its shipped settings,
 # game_configs) without falling through the world. ARMSX3's "Approximate collision fix" by jpolo1224 (github.com/ARMSX2/ARMSX3,
@@ -858,3 +860,49 @@ PPU-9b8394d269924a9b8b27916d3052718d914ff5c2:
     Patch Version: 2.1
     Patch:
       - [ be32, 0x00408bb0, 0x4800007c ] # b 0x408c2c (was beq cr0,0x408c2c); the database's 0x00408bb9 is in the middle of an instruction
+
+# Prince of Persia Trilogy, the European disc (BLES01092; its menu starts a program of its own for each game): 60 fps instead of 30. The
+# database shipped here has frame-rate patches for the US disc only (BLUS30754: Warrior Within and The Two Thrones); RPCS3's public list, read on
+# 2026-12-31 at the address in SOURCE.txt (sha256 d2a4a3ed...), has one for each of the three games of this disc. These are those three, byte for
+# byte, under its hashes, names and versions, so that a person who downloaded that list (System Update > Download patches and settings) gets them
+# switched on by the rows of ps5sx3_patch_defaults.tsv as well. Once the database shipped here is renewed and has them, delete them in both files.
+#
+# Each skips the game's own wait of 33.3 ms per frame; the frame limit (Auto: the 60 Hz vblank) then holds the game at 60. Above 60 the physics
+# would run too fast, as the list's notes say. The cutscenes keep their own rate.
+#
+# The reports of 1.0 show that this disc runs exactly these three programs (RPCS3.log, "PPU executable hash": PPU-e2eab39c... on 16 consoles,
+# PPU-f2b9766a... and PPU-3095524f... on 13 each). There the games play at 29.9 to 30.2 fps; the US disc's patched games ran at 59.4 to 59.8
+# (medians of 20 to 25 minutes of play, three sessions on two base PS5s). No report shows these three patches running yet, and for The Sands of
+# Time no disc had one before. (AI-assisted)
+PPU-e2eab39ce601af4dacf26a445b8d71f656cdd9ea:
+  "60 FPS":
+    Games:
+      "Prince of Persia: The Sands of Time":
+        BLES01092: [ 01.00 ]
+    Author: "RPCS3's patch database"
+    Notes: "Runs the game at 60 frames a second instead of 30. Cutscenes keep their own frame rate. Above 60 the physics and the speed of the game would change."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0065b16c, 0x60000000 ]
+
+PPU-f2b9766a3588f68495b11d8f0d8649242f508c0c:
+  "60 fps":
+    Games:
+      "Prince of Persia: Warrior Within":
+        BLES01092: [ 01.00 ]
+    Author: "RPCS3's patch database"
+    Notes: "Runs the game at 60 frames a second instead of 30. Cutscenes keep their own frame rate. Above 60 animations and physics would run too fast."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0094f59c, 0x480000c8 ]
+
+PPU-3095524f29bfee78d4890252703d54b02ac57a54:
+  "Unlock FPS":
+    Games:
+      "Prince of Persia: The Two Thrones":
+        BLES01092: [ 01.00 ]
+    Author: "RPCS3's patch database"
+    Notes: "Skips the game's own wait of 33.3 ms per frame, so that it runs at 60 frames a second instead of 30. Cutscenes keep their own frame rate."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x001be0e4, 0x480000cc ]

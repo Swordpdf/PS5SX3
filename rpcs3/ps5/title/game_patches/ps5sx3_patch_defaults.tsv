@@ -174,3 +174,9 @@ PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	ActorCause Save Bloat Fix (EU discs
 PPU-43f93d8813c1ab40afc09dfa47c05c943d71334e	ActorCause Save Bloat Fix (EU discs)	Fallout New Vegas: Ultimate Edition	BLES01477	01.00	fix	-
 PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67	Light Prepass on GPU (fixes white blocks)	Blur	BLUS30295	01.02	fix	-
 PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67	Light Prepass on GPU (fixes white blocks)	Blur	BLES00759	01.02	fix	-
+#
+# After 1.0 (AI-assisted): Prince of Persia Trilogy's European disc: the frame-rate patches RPCS3's public list has for its three games and the
+# database shipped here does not (ps5sx3_patches.yml says where they are from). They need no setting: the list's notes name none.
+PPU-e2eab39ce601af4dacf26a445b8d71f656cdd9ea	60 FPS	Prince of Persia: The Sands of Time	BLES01092	01.00	fps	-
+PPU-f2b9766a3588f68495b11d8f0d8649242f508c0c	60 fps	Prince of Persia: Warrior Within	BLES01092	01.00	fps	-
+PPU-3095524f29bfee78d4890252703d54b02ac57a54	Unlock FPS	Prince of Persia: The Two Thrones	BLES01092	01.00	fps	-
