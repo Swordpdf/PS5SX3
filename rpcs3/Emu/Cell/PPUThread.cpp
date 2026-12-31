@@ -80,6 +80,8 @@
 #ifdef RPCS3_PLATFORM_PS5
 // PS5SX3 TB9: ppu_initialize removes the temporary files of module writes an earlier run did not finish.
 #include "ps5/platform/ps5_jit_cache.h"
+// PS5SX3 (AI-assisted, 2026-12-31): thread_start_hold_us (ppu_cmd::entry_call)
+#include "ps5/platform/ps5_title_quirks.h"
 #endif
 
 extern atomic_t<u64> g_watchdog_hold_ctr;
@@ -2784,6 +2786,20 @@ void ppu_thread::cpu_task()
 					}
 				}
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): Riddick: Assault on Dark Athena's graphics start-up thread sleeps before its first instruction, so that
+			// the main thread, which started it, gets ahead of it as on a PS3 (ps5_title_quirks.h thread_start_hold_us: 0 for every other game and
+			// thread). test_stopped() first: the thread has to take its turn, or the sleep ends at once on the scheduler's signal.
+			if (const u32 hold_us = ps5::quirks::thread_start_hold_us(Emu.GetTitleID(), *ppu_tname.load()); hold_us && !test_stopped())
+			{
+				ppu_log.notice("PS5: %s: thread \"%s\" starts %u ms later (ps5_title_quirks.h thread_start_hold_us)", Emu.GetTitleID(), *ppu_tname.load(), hold_us / 1000);
+
+				state += cpu_flag::wait;
+				lv2_obj::sleep(*this);
+				lv2_obj::wait_timeout(hold_us, this);
+			}
+#endif
 
 			cmd_pop(), fast_call(entry_func.addr, entry_func.rtoc, true);
 			break;

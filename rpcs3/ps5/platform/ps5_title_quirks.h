@@ -96,6 +96,23 @@ namespace ps5::quirks
 		return listed(k_fifo_get_past_semaphore_acquire, title_id);
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): The Chronicles of Riddick: Assault on Dark Athena (US disc, EU discs) never showed a picture: all 48
+	// starts in the reports of TB6 to 1.0 (25 reports, 10 consoles) end with "Access violation reading location 0x4" in its thread "PS3 GCM Init
+	// thread", 3-9 ms after the main thread started it. That thread calls cellGcmInit and then sets up the game's video memory heap, an object
+	// whose first pointer is still 0. The main thread is in the middle of its own start-up then: it had at most 2.7 ms for it, because it waits
+	// in sys_ppu_thread_start until the new thread (of higher priority) blocks, or 5 ms. It goes on for up to 26 ms more and then goes quiet, as
+	// if it waited for this thread. So the game most likely counts on cellGcmInit taking its time, as on a PS3, and the thread sleeps first.
+	// Not proven: that the main thread sets that pointer. If it does not, the crash stays, k_late_thread_us later.
+	inline constexpr std::string_view k_late_thread_games[] = {"BLUS30156", "BLES00311", "BLES00554"};
+	inline constexpr std::string_view k_late_thread_name = "PS3 GCM Init thread";
+	inline constexpr unsigned k_late_thread_us = 250'000;
+
+	// How long a new PPU thread sleeps before its first instruction, in microseconds (0, as in RPCS3: every other game and every other thread).
+	constexpr unsigned thread_start_hold_us(std::string_view title_id, std::string_view thread_name)
+	{
+		return thread_name == k_late_thread_name && listed(k_late_thread_games, title_id) ? k_late_thread_us : 0;
+	}
+
 	// Alice: Madness Returns: the discs (US, EU) and the downloads (US, EU).
 	inline constexpr std::string_view k_memory_free_grace[] = {"BLUS30607", "BLES01265", "NPUB30545", "NPEB00625"};
 
