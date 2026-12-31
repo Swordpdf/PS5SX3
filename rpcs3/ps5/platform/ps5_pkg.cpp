@@ -900,6 +900,12 @@ namespace ps5::pkg
 					fmt::format("%.0f MB", static_cast<double>(package.install_bytes) / 1048576.0));
 			}
 
+			if (reader.leaves_folder())
+			{
+				why = k_outside;
+				ps5::log::info("PKG", "%s: its files belong in %s", path.c_str(), reader.places().c_str());
+			}
+
 			if (outcome.error == package_install_result::error_type::app_version)
 			{
 				const auto& v = outcome.version;
@@ -913,7 +919,7 @@ namespace ps5::pkg
 			ps5::log::error("PKG", "%s: %s", label.c_str(), why.c_str());
 			say(fmt::format("RPCS3: %s did not install: %s", label, plain(why, 70)));
 			end_record(ending_of());
-			return {false, false, why, reader.no_room()};
+			return {false, false, why, reader.no_room(), reader.leaves_folder()};
 		}
 
 		// What can be booted now, in the form boot.txt can name it: the EBOOT.BIN of a game installed on the hard disk. (A

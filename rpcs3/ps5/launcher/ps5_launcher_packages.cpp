@@ -57,6 +57,9 @@ namespace ps5::launcher
 		// the game, the patch, its versions and the files)
 		constexpr const char* k_fps_folder_held = "Updates found in a folder were left out: they would take their game past the last version its frame-rate patch fits (Triangle > Game version updates it anyway)";
 
+		// ... and when packages are installers for a modified PS3 (ps5::pkg::k_outside): one line for all of them, however many. (AI-assisted)
+		constexpr const char* k_modified_ps3_packages = "Packages made for a modified PS3 (CFW) cannot be installed here and were left out (logs/boot.log names them)";
+
 		// RPCS3's marks of a disc's first start, for the log: dev_hdd0/game/<this>/<ID>_v<APP_VER> (a full-width dollar sign, U+FF04; ps5_pkg_disc_data.cpp)
 		constexpr const char* k_locks_folder = "\xEF\xBC\x84locks/";
 
@@ -1405,6 +1408,7 @@ namespace ps5::launcher
 		std::map<std::string, cached> now;
 		std::vector<to_install> todo;
 		std::vector<std::string> problems; // what to say about packages that cannot be installed at all
+		bool told_modified = false;        // ... of them, some are made for a modified PS3
 
 		for (const found_file& f : packages)
 		{
@@ -1440,6 +1444,8 @@ namespace ps5::launcher
 				if (told.insert("bad|" + f.path + "|" + std::to_string(f.size) + "|" + std::to_string(f.mtime)).second)
 				{
 					ps5::log::info("PKG", "%s: %s: left alone", f.path.c_str(), c.info.error.c_str());
+
+					told_modified |= c.info.error == ps5::pkg::k_outside;
 
 					// A PS3 package that does not read (damaged, a part missing) is worth saying on the screen; another console's is not.
 					// TB22.2: nor is a package in parts that misses some (ps5_pkg_split.h).
@@ -1611,6 +1617,18 @@ namespace ps5::launcher
 				ps5::pkg::empty_partials(stop);
 			}
 
+			// (AI-assisted) An installer for a modified PS3 is remembered as a file that cannot be used, so that it is not tried again at every start
+			// (a build that can install them has to raise k_cache_header, then every file is read again).
+			if (r.outside)
+			{
+				ps5::pkg::info& i = now[t.file.path].info;
+				i.valid = false;
+				i.error = r.text;
+				save_cache(now);
+				told_modified |= told.insert("bad|" + t.file.path + "|" + std::to_string(t.file.size) + "|" + std::to_string(t.file.mtime)).second;
+				continue;
+			}
+
 			if (told.insert("failed|" + t.file.path + "|" + r.text).second)
 			{
 				failed.push_back(label_of(t) + " did not install: " + r.text);
@@ -1667,6 +1685,11 @@ namespace ps5::launcher
 		if (!problems.empty())
 		{
 			add(problems.size() == 1 ? problems.front() : fmt::format("%zu files are not usable packages (logs/boot.log names them)", problems.size()));
+		}
+
+		if (told_modified)
+		{
+			add(k_modified_ps3_packages);
 		}
 
 		if (pass.licences)

@@ -20,7 +20,12 @@ namespace ps5::pkg
 		bool skipped = false; // an earlier run installed it: nothing was done
 		std::string text;     // one line for the boot summary and the notification
 		bool no_room = false; // not installed: the storage has no room for it (AI-assisted)
+		bool outside = false; // not installed, and never will be: k_outside (AI-assisted)
 	};
+
+	// What an installer for a modified PS3 is (its files belong in folders of the console other than its own, which RPCS3 refuses): the reason in
+	// result::text, and in info::error once the launcher knows it. (AI-assisted)
+	inline constexpr const char* k_outside = "made for a modified PS3: it puts files outside its own folder";
 
 	// What a package is, read from its header and its PARAM.SFO; nothing is installed.
 	struct info

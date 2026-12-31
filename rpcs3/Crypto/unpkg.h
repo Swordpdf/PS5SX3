@@ -416,6 +416,11 @@ public:
 
 	// RPCS3-PS5: extract_data did not install the package because the storage has no room for its files. (AI-assisted)
 	bool no_room() const { return m_no_room; }
+
+	// RPCS3-PS5: extract_data did not install the package because it puts files outside its own folder (an installer for a modified PS3), and
+	// where they belong, for the log (ps5/platform/ps5_pkg_games.h, places_of). (AI-assisted)
+	bool leaves_folder() const { return m_leaves_folder; }
+	std::string places();
 #endif
 
 	fs::file& file()
@@ -455,6 +460,8 @@ private:
 	std::string m_games_id;        // PS5SX3 TB24: games_folder_title()
 	bool m_games_complete = false; // PS5SX3 TB24: every file of that package is in its games/<ID>/ already, with its size
 	bool m_no_room = false; // no_room()
+	bool m_leaves_folder = false; // leaves_folder()
+	bool read_names(const std::vector<PKGEntry>& entries, std::vector<std::string>& names);
 	void find_games_folder();      // PS5SX3 TB24: sets both (set_install_path)
 #endif
 

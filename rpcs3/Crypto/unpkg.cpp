@@ -1105,6 +1105,55 @@ package_install_result package_reader::check_target_app_version() const
 }
 
 #ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the names of the entries, as the package has them
+bool package_reader::read_names(const std::vector<PKGEntry>& entries, std::vector<std::string>& names)
+{
+	names.clear();
+	names.reserve(entries.size());
+
+	for (const PKGEntry& entry : entries)
+	{
+		if (entry.name_size > PKG_MAX_FILENAME_SIZE)
+		{
+			return false;
+		}
+
+		std::string name_buf(entry.name_size + BUF_PADDING, '\0');
+		const bool is_psp = (entry.type & PKG_FILE_ENTRY_PSP) != 0u;
+
+		if (decrypt(entry.name_offset, entry.name_size, is_psp ? PKG_AES_KEY2 : m_dec_key.data(), std::span<u8>{reinterpret_cast<u8*>(name_buf.data()), name_buf.size()}) < entry.name_size)
+		{
+			return false;
+		}
+
+		names.emplace_back(fmt::trim_back_sv(name_buf, "\0"sv));
+	}
+
+	return true;
+}
+
+// RPCS3-PS5: where the package's files belong, for the log (leaves_folder)
+std::string package_reader::places()
+{
+	std::vector<PKGEntry> entries;
+	std::vector<std::string> names, files;
+
+	if (!read_entries(entries) || !read_names(entries, names))
+	{
+		return "its file list could not be read";
+	}
+
+	for (usz i = 0; i < entries.size(); i++)
+	{
+		if (const u8 type = entries[i].type & 0xff; type != PKG_FILE_ENTRY_FOLDER && type != 0x12)
+		{
+			files.push_back(std::move(names[i]));
+		}
+	}
+
+	return ps5::pkg::games_folder::places_of(files);
+}
+
 // RPCS3-PS5 (PS5SX3 TB24): whether this package is a "[GO]" one (ps5/platform/ps5_pkg_games.h), and whether every file of it is in its
 // games/<ID>/ already with its size (set_install_path, extract_data)
 void package_reader::find_games_folder()
@@ -1120,24 +1169,10 @@ void package_reader::find_games_folder()
 	}
 
 	std::vector<std::string> names;
-	names.reserve(entries.size());
 
-	for (const PKGEntry& entry : entries)
+	if (!read_names(entries, names))
 	{
-		if (entry.name_size > PKG_MAX_FILENAME_SIZE)
-		{
-			return;
-		}
-
-		std::string name_buf(entry.name_size + BUF_PADDING, '\0');
-		const bool is_psp = (entry.type & PKG_FILE_ENTRY_PSP) != 0u;
-
-		if (decrypt(entry.name_offset, entry.name_size, is_psp ? PKG_AES_KEY2 : m_dec_key.data(), std::span<u8>{reinterpret_cast<u8*>(name_buf.data()), name_buf.size()}) < entry.name_size)
-		{
-			return;
-		}
-
-		names.emplace_back(fmt::trim_back_sv(name_buf, "\0"sv));
+		return;
 	}
 
 	const std::optional<std::string> id = ps5::pkg::games_folder::title_of(names);
@@ -1441,6 +1476,9 @@ bool package_reader::fill_data(std::map<std::string, install_entry*>& all_instal
 		{
 			num_failures++;
 			pkg_log.error("PKG entry path escapes installation directory: '%s'", name);
+#ifdef RPCS3_PLATFORM_PS5
+			m_leaves_folder = true;
+#endif
 			break;
 		}
 
