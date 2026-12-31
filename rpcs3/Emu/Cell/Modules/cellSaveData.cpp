@@ -1246,7 +1246,13 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 
 		const auto delete_save = [&]()
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: cellSaveDataFixedDelete can name a save that is not there (`selected` is -1, save_entry has its name): the game is told
+			// "no data" below, as for one that is gone. It ended the game here (1.0: Dead Island after 81 minutes). (AI-assisted)
+			const SaveDataEntry& entry = selected >= 0 ? ::at32(save_entries, selected) : save_entry;
+#else
 			const SaveDataEntry& entry = ::at32(save_entries, selected);
+#endif
 			strcpy_trunc(doneGet->dirName, entry.dirName);
 			doneGet->hddFreeSizeKB = 40 * 1024 * 1024 - 256; // Read explanation in cellHddGameCheck
 			doneGet->excResult     = CELL_OK;
