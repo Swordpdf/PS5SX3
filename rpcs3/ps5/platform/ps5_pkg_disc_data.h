@@ -22,4 +22,7 @@ namespace ps5::pkg
 	// Whether RPCS3's mark of a first start of a disc of the title is in `hdd0_game` (dev_hdd0/game/, with its '/'): a name of the title in its
 	// <full-width $>locks/ folder (names_title_lock: any version of the disc), or .locks/<ID> (older builds).
 	bool disc_marked(const std::string& hdd0_game, const std::string& title_id);
+
+	// The version of the disc that such a mark names (title_lock_version), the newest of several; empty: none names one. (AI-assisted)
+	std::string disc_marked_version(const std::string& hdd0_game, const std::string& title_id);
 }

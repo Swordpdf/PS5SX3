@@ -242,6 +242,9 @@ namespace ps5::launcher
 	// of the title in dev_hdd0/game/<full-width $>locks/, or .locks/<ID>). The package pass and the update pass wait for it.
 	bool disc_started_before(const std::string& title_id);
 
+	// The disc's own version in that mark ("01.00"), the newest when discs of more than one version were started; empty when none says it.
+	std::string disc_started_version(const std::string& title_id);
+
 	// PS5SX3 TB18.1: after a game of the title ran (`booted`: it got past RPCS3's boot): while its updates wait for its disc's own data and
 	// RPCS3's mark of that data is still not there, the start is counted (the wait ends after a few, ps5::pkg::k_disc_data_starts). Logged.
 	void note_disc_data_start(const std::string& title_id, bool booted);
@@ -370,11 +373,17 @@ namespace ps5::launcher
 		std::string summary;      // one line for the screen, or empty when there is nothing to say
 		std::set<std::string> updated_ids; // the title IDs updates were installed for
 		size_t fps_kept = 0;      // PS5SX3 TB18.1: titles kept below an update at the last version their frame-rate patch fits
+		// After 1.0 (AI-assisted): the title IDs that were asked about or are kept at a chosen version (not those that wait for their disc's first
+		// start), and the bytes of the updates left for the home screen (`at_start`).
+		std::set<std::string> looked_ids;
+		u64 left_bytes = 0;
 	};
 
+	// After 1.0: `at_start`: the game starts right after it, and the screen is black meanwhile. Updates of more than 300 MB together are left for the
+	// home screen then, and so is what is not down after a minute (an installation is not cut). (AI-assisted)
 	update_pass update_games(const std::vector<shelf::game_entry>& games, const std::function<bool()>& stop,
 		const std::function<void(const package_progress&)>& report, std::set<std::string>& told, const install_gate& may_install = {},
-		const frame_rate_source& frame_rate = {});
+		const frame_rate_source& frame_rate = {}, bool at_start = false);
 
 	// After 1.0: what downloads that were stopped or cut left (ps5::updates::download goes on behind it), once nobody came back for it in two
 	// weeks. (AI-assisted)

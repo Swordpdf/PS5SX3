@@ -44,6 +44,10 @@ namespace ps5::launcher
 	{
 		constexpr const char* k_update_note = "Updates come from Sony's update server, the way a PS3 gets them. Settings can turn this off.";
 
+		// After 1.0: what a start waits for (`at_start`): 300 MB take 40 s at the median speed of 1.0's downloads (7.9 MB/s). (AI-assisted)
+		constexpr u64 k_start_bytes = 300ull << 20;
+		constexpr std::chrono::seconds k_start_time{60};
+
 		// PS5SX3 TB18.1: the games kept at the last version their frame-rate patch fits (fixed texts: the menu shows them in its language; the log
 		// names the games, the patches and the versions)
 		constexpr const char* k_fps_kept_one = "Checked for updates: the game is kept at the last version its frame-rate patch fits (Triangle > Game version updates it anyway)";
@@ -178,10 +182,11 @@ namespace ps5::launcher
 
 	update_pass update_games(const std::vector<shelf::game_entry>& games, const std::function<bool()>& stop,
 		const std::function<void(const package_progress&)>& report, std::set<std::string>& told, const install_gate& may_install,
-		const frame_rate_source& frame_rate)
+		const frame_rate_source& frame_rate, bool at_start)
 	{
 		update_pass pass;
 		const auto start = std::chrono::steady_clock::now();
+		const auto late = [&]() { return at_start && std::chrono::steady_clock::now() - start > k_start_time; };
 
 		// Each title ID once, with the newest version the shelf knows for it (a disc image and an installed copy may both be there).
 		std::map<std::string, std::pair<std::string, double>> titles; // ID -> (name, version)
@@ -239,6 +244,15 @@ namespace ps5::launcher
 			{
 				ps5::log::info("UPD", "%s \"%s\": not started from its disc yet, so the disc's own install data is not in: its updates wait for the first start", id.c_str(), name.c_str());
 				continue;
+			}
+
+			pass.looked_ids.insert(id);
+
+			// After 1.0: a disc in the drive says no version (disc_game_of): the mark of its first start names it. Without it the updates would take a
+			// frame-rate patch of the disc's version away (DARK SOULS at 1.00), and older ones than the disc would go in. (AI-assisted)
+			if (current < 0.0)
+			{
+				current = ps5::updates::version_number(disc_started_version(id));
 			}
 
 			const std::string hdd = hdd_version(id);
@@ -341,6 +355,30 @@ namespace ps5::launcher
 				}
 			}
 
+			// After 1.0: right before a start (`at_start`) only what is in soon: the updates from the `k`th on are left (AI-assisted)
+			const auto bytes_from = [&](size_t k)
+			{
+				u64 bytes = 0;
+
+				for (; k < newer.size(); k++)
+				{
+					bytes += newer[k].size;
+				}
+
+				return bytes;
+			};
+			const auto leave = [&](size_t k, const char* why)
+			{
+				pass.left_bytes += bytes_from(k);
+				ps5::log::info("UPD", "%s: %zu update(s), %s, left for the home screen: %s", id.c_str(), newer.size() - k, shelf::format_size(bytes_from(k)).c_str(), why);
+			};
+
+			if (at_start && bytes_from(0) > k_start_bytes)
+			{
+				leave(0, "too much right before a start");
+				continue;
+			}
+
 			const std::string dir = ps5::paths::cache_dir() + "updates/" + id + "/";
 			fs::create_path(dir);
 			std::string reached;
@@ -350,6 +388,12 @@ namespace ps5::launcher
 				if (stop())
 				{
 					pass.stopped = true;
+					break;
+				}
+
+				if (late())
+				{
+					leave(k, "the game has waited for a minute");
 					break;
 				}
 
@@ -396,13 +440,19 @@ namespace ps5::launcher
 						progress.status = fmt::format("%s of %s%s", shelf::format_size(done), shelf::format_size(total),
 							secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done - earlier) / secs))) : std::string{});
 						report(progress);
-					}, stop, error);
+					}, [&]() { return stop() || late(); }, error);
 
 					if (!ok)
 					{
 						if (stop())
 						{
 							pass.stopped = true;
+							break;
+						}
+
+						if (late())
+						{
+							leave(k, "the game has waited for a minute");
 							break;
 						}
 
@@ -528,6 +578,11 @@ namespace ps5::launcher
 			// (fixed texts, so that the menu shows them in its language: the number is in the log)
 			add(pass.pending == 1 ? "An update waits for the PS5SX3 Helper, which did not start: choose Scan for games to install it anyway (slowly)" :
 				"Updates wait for the PS5SX3 Helper, which did not start: choose Scan for games to install them anyway (slowly)");
+		}
+
+		if (pass.left_bytes)
+		{
+			add("updates left for the home screen"); // (a start's: for the log)
 		}
 
 		// PS5SX3 TB15.3: the games kept at a chosen version, said (fixed texts: the menu shows them in its language).

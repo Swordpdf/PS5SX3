@@ -778,6 +778,11 @@ namespace ps5::launcher
 		return ps5::pkg::disc_marked(rpcs3::utils::get_hdd0_game_dir(), title_id);
 	}
 
+	std::string disc_started_version(const std::string& title_id)
+	{
+		return ps5::pkg::disc_marked_version(rpcs3::utils::get_hdd0_game_dir(), title_id);
+	}
+
 	void note_disc_data_start(const std::string& title_id, bool booted)
 	{
 		ps5::pkg::hold_record record;

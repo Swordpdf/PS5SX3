@@ -131,4 +131,28 @@ namespace ps5::pkg
 
 		return false;
 	}
+
+	std::string disc_marked_version(const std::string& hdd0_game, const std::string& title_id)
+	{
+		std::string newest;
+		double newest_number = 0;
+
+		if (title_id.empty() || hdd0_game.empty())
+		{
+			return newest;
+		}
+
+		for (auto&& entry : fs::dir{hdd0_game + k_locks_folder})
+		{
+			const std::string version(title_lock_version(entry.name, title_id));
+
+			if (double number = 0; version_number(version, number) && (newest.empty() || number > newest_number))
+			{
+				newest = version;
+				newest_number = number;
+			}
+		}
+
+		return newest;
+	}
 }
