@@ -129,6 +129,11 @@ namespace stx
 
 enum cpu_threads_emulation_info_dump_t : u32 {};
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: Emu/Cell/PPUThread.cpp (AI-assisted)
+std::string dump_ppu_callers();
+#endif
+
 std::string dump_useful_thread_info()
 {
 	std::string result;
@@ -2403,6 +2408,12 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 	if (g_tls_access_violation_recovered != addr)
 	{
 		vm_log.notice("\n%s", dump_useful_thread_info());
+#ifdef RPCS3_PLATFORM_PS5
+		if (const std::string callers = dump_ppu_callers(); !callers.empty())
+		{
+			vm_log.notice("\n%s", callers);
+		}
+#endif
 		vm_log.fatal("Access violation %s location 0x%x (%s)", is_writing ? "writing" : (is_exec ? "executing" : "reading"), addr, (is_writing && vm::check_addr(addr)) ? "read-only memory" : "unmapped memory");
 	}
 
@@ -3653,6 +3664,13 @@ void thread_ctrl::set_name(std::string name)
 	{
 		sys_log.notice("\n%s", info);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	if (const std::string callers = dump_ppu_callers(); !callers.empty())
+	{
+		sys_log.notice("\n%s", callers);
+	}
+#endif
 
 	std::string reason_buf;
 

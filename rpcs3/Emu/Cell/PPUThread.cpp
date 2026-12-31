@@ -2512,6 +2512,93 @@ void ppu_thread::dump_all(std::string& ret) const
 	}
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: what a crash of a game's thread needs besides dump_all (Utilities/Thread.cpp). Three of four use a null pointer, and it seldom comes
+// from the function that used it (often a memcpy, or a stub that only jumps on); of its callers dump_all has the addresses alone. So here is the
+// code before the return addresses, LR first (the call stack can miss the caller of a function without a frame), and the memory the registers
+// point at: r14-r31 are still the caller's variables where the function does not use them itself. (AI-assisted)
+std::string dump_ppu_callers()
+{
+	const ppu_thread* ppu = cpu_thread::get_current<ppu_thread>();
+
+	// An SPU thread's crash: main_thread, whose registers and call stack dump_useful_thread_info() prints then. It is mostly the one that gave
+	// the job its bad address (Dante's Inferno: only the four jobs fault, while main_thread copies to the same null pointer).
+	shared_ptr<named_thread<ppu_thread>> main_thread;
+
+	if (!ppu && cpu_thread::get_current<spu_thread>())
+	{
+		main_thread = idm::get_unlocked<named_thread<ppu_thread>>(ppu_thread::id_base);
+		ppu = main_thread.get();
+	}
+
+	if (!ppu)
+	{
+		return {};
+	}
+
+	constexpr usz max_callers = 4;
+	constexpr u32 code_before = 24;
+	constexpr u32 memory_size = 64;
+
+	std::vector<u32> callers;
+
+	if (ppu->lr <= u32{umax} && vm::check_addr(ppu->lr, vm::page_executable))
+	{
+		callers.emplace_back(static_cast<u32>(ppu->lr));
+	}
+
+	for (const auto& [addr, sp] : ppu->dump_callstack_list())
+	{
+		if (callers.size() < max_callers && std::find(callers.begin(), callers.end(), addr) == callers.end())
+		{
+			callers.emplace_back(addr);
+		}
+	}
+
+	std::string ret = main_thread ? "Code of main_thread's callers:\n==============================\n" : "Code of the callers:\n====================\n";
+	PPUDisAsm dis_asm(cpu_disasm_mode::interpreter, vm::g_sudo_addr);
+
+	for (const u32 addr : callers)
+	{
+		for (u32 pc = addr - code_before * 4; pc != addr + 4; pc += 4)
+		{
+			if (dis_asm.disasm(pc))
+			{
+				ret += dis_asm.last_opcode;
+				ret += '\n';
+			}
+		}
+
+		ret += '\n';
+	}
+
+	ret += "Memory at the registers:\n========================\n";
+
+	for (u32 i = 3; i < 32; i++)
+	{
+		const u64 addr = ppu->gpr[i];
+
+		// (each address once; not r13, the thread's TLS, nor code)
+		if (i == 13 || addr % 4 || std::find(ppu->gpr + 3, ppu->gpr + i, addr) != ppu->gpr + i ||
+			!vm::check_addr(addr, vm::page_readable, memory_size) || vm::check_addr(addr, vm::page_executable))
+		{
+			continue;
+		}
+
+		fmt::append(ret, "r%u 0x%08x:", i, addr);
+
+		for (u32 j = 0; j < memory_size; j += 4)
+		{
+			fmt::append(ret, " %08x", *vm::get_super_ptr<u32>(static_cast<u32>(addr) + j));
+		}
+
+		ret += '\n';
+	}
+
+	return ret;
+}
+#endif
+
 extern thread_local std::string(*g_tls_log_prefix)();
 
 void ppu_thread::cpu_task()
