@@ -3145,10 +3145,19 @@ namespace
 		// PS5SX3 TB19: a game that exitspawned and then ended on its own left continuous mode on (only RPCS3's Qt window resets it), so its
 		// stop kept its disc image loaded, and the next disc image's load_iso() was a no-op: the next game booted as the earlier one (TB18.8:
 		// Dragon Age: Origins' installer -> eclipse.self, then The Darkness booted as BLUS30649). Off for this boot, and the image dropped.
+		// (AI-assisted) And when the program it started did not boot, what was meant for that one stayed too (BootGame puts back the arguments, the
+		// disc's folder, /dev_hdd1 and the licence key): with 1.0, 13 later starts on 2 consoles ended "Failed to decrypt content", and on 8
+		// consoles another game ran under the earlier program's title ID, or under none. Kill() of a stopped emulator clears these and no more.
 		if (Emu.ContinuousModeEnabled(true))
 		{
-			ps5::log::info("BOOT", "the previous game had exitspawned (continuous mode was still on): its disc image is unloaded before this boot");
+			ps5::log::info("BOOT", "the previous game had exitspawned (continuous mode was still on): its disc image is unloaded before this boot, and "
+				"what it had handed on to the next program is dropped");
 			unload_iso();
+
+			if (Emu.IsStopped(true))
+			{
+				Emu.Kill(false);
+			}
 		}
 
 		// AI-assisted (2026-11-04): a game's steps may have switched "SPU Reservation Commit", "Stats Seconds", "Inaccurate One-Block Lock"
