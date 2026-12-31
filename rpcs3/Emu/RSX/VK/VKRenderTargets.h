@@ -905,6 +905,11 @@ namespace vk
 		// 2026-11-21 RSX Fast Paths "rtcap" (ps5/video/ps5_rsx_fast.h): at the frame end (ps5_evict_allowed set), over the budget: the
 		// least recently used unbound targets dropped down to it. True when it dropped any.
 		bool ps5_cap_to_budget();
+
+		// PS5SX3 (AI-assisted): a target that sync_scaling_config has just replaced goes once the command buffer that copies from it is done,
+		// not a frame or two later in trim(). Returns its bytes; 0: it stays for trim(), because the current framebuffer is made of it or
+		// something still reads from it.
+		u64 ps5_release_replaced(vk::render_target* surface);
 #endif
 	};
 }

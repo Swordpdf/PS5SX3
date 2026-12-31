@@ -24,6 +24,9 @@
 
 #include "Emu/RSX/GSRender.h"
 #include "Emu/RSX/Host/RSXDMAWriter.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_scale_change.h"
+#endif
 #include <functional>
 #include <initializer_list>
 
@@ -232,6 +235,10 @@ private:
 
 	// ps5sx3-tod-rsx "RSX Fast Paths: vring" (VKVertexBuffers.cpp): at a frame's first draw, the attribute ring grown for vkeep's entries.
 	void ps5_vring_check();
+
+	// PS5SX3 (AI-assisted): a Resolution Scale picked in the in-game menu is applied once it has rested (VKPresent.cpp, ps5/video/ps5_scale_change.h).
+	ps5::scale_change::rest_timer<rsx::surface_scaling_config_t> m_ps5_scale_rest;
+	void ps5_sync_resolution_scale(const rsx::surface_scaling_config_t& wanted);
 #endif
 
 	//Vertex layout

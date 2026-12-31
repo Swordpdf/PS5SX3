@@ -41,6 +41,8 @@ extern void ps5_note_flip_resolution(u32 render_width, u32 render_height, u32 ou
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_platform.h" // TB19.6: notify
 #include "ps5/launcher/ps5_launcher_framegen.h"
+#include "ps5/memory/vm_ps5.h" // free_direct_bytes
+#include "VKCommandStream.h"
 
 namespace
 {
@@ -652,6 +654,92 @@ vk::viewable_image* VKGSRender::get_present_source(/* inout */ vk::present_surfa
 
 	return image_to_flip;
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted): a Resolution Scale (or its threshold) picked in the in-game menu while the game runs, asked at the end of every flip()
+// (upstream's "Data sync" there). It waits until the slider rests (ps5/video/ps5_scale_change.h says why). Then every render target is made
+// again as upstream does it, but each old one goes as soon as the new one has its picture, and every 256 MB of them the GPU is waited for, so
+// that their memory is there for the next ones: at the most one set of targets and a bit, instead of the old and the new set together.
+void VKGSRender::ps5_sync_resolution_scale(const rsx::surface_scaling_config_t& wanted)
+{
+	const u64 start_us = get_system_time();
+
+	if (!m_ps5_scale_rest.due(wanted, this->resolution_scaling_config, start_us))
+	{
+		return;
+	}
+
+	const auto reclaim = [this]()
+	{
+		if (const auto severity = vk::vmm_determine_memory_load_severity();
+			severity > rsx::problem_severity::low && m_rtts.handle_memory_pressure(*m_current_command_buffer, severity))
+		{
+			flush_command_queue(true);
+		}
+	};
+
+	const auto target_bytes = []()
+	{
+		return vk::vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+	};
+
+	// First, try to reclaim any memory since the res scale upgrade is so memory intensive
+	reclaim();
+
+	const rsx::surface_scaling_config_t previous = this->resolution_scaling_config;
+	const u64 bytes_before = target_bytes();
+	u64 bytes_most = bytes_before;
+	u32 replaced = 0, released = 0, waits = 0;
+	ps5::scale_change::batch batch;
+
+	// Then apply the change
+	m_rtts.sync_scaling_config(*m_current_command_buffer, wanted, [&](vk::render_target* from, vk::render_target* to)
+	{
+		replaced++;
+		bytes_most = std::max<u64>(bytes_most, target_bytes());
+
+		if (from->has_refs() && !from->is_bound)
+		{
+			// Write Color Buffers, Write Depth Buffer: the texture cache holds it for the PS3's memory. `to` has the same picture.
+			// (The current framebuffer's own targets stay as they are until the next one is set up: the draws still go to them.)
+			m_texture_cache.ps5_replace_render_target(from, to);
+		}
+
+		const u64 bytes = m_rtts.ps5_release_replaced(from);
+		released += !!bytes;
+
+		if (batch.add(bytes))
+		{
+			// As in on_vram_exhausted: the command buffer stays the same object, sync_scaling_config goes on recording in it.
+			flush_command_queue(true, true);
+			g_fxo->get<vk::driver_manager_thread>().drain();
+			waits++;
+		}
+	});
+
+	this->resolution_scaling_config = wanted;
+
+	// A texture unit can still point to a target that is gone: each is looked up again before its next use (m_samplers_dirty, set at every frame
+	// end, does that for the units the next draw uses only).
+	m_textures_dirty.fill(true);
+	m_vertex_textures_dirty.fill(true);
+
+	// Finally reclaim any unused resources
+	reclaim();
+
+	if (!replaced)
+	{
+		return;
+	}
+
+	ps5::log::info("RSX", "Resolution Scale %u%% -> %u%% (threshold %u -> %u): %u render target(s) made again in %.1f ms, %u of the old ones freed "
+		"meanwhile (%u wait(s) for the GPU); render targets %llu MiB before, %llu at the most, %llu now; %llu MiB of direct memory free",
+		previous.scale_percent, wanted.scale_percent, previous.min_scalable_dimension, wanted.min_scalable_dimension, replaced,
+		(get_system_time() - start_us) / 1000., released, waits, static_cast<unsigned long long>(bytes_before / 0x100000),
+		static_cast<unsigned long long>(bytes_most / 0x100000), static_cast<unsigned long long>(target_bytes() / 0x100000),
+		static_cast<unsigned long long>(ps5::mem::free_direct_bytes() / 0x100000));
+}
+#endif
 
 void VKGSRender::flip(const rsx::display_flip_info_t& info)
 {
@@ -2128,6 +2216,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
 	};
 
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_sync_resolution_scale(active_res_scaling_config); // above
+#else
 	if (active_res_scaling_config != this->resolution_scaling_config)
 	{
 		// First, try to reclaim any memory since the res scale upgrade is so memory intensive
@@ -2148,4 +2239,5 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			flush_command_queue(true);
 		}
 	}
+#endif
 }

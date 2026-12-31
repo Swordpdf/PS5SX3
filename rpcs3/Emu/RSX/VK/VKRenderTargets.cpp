@@ -278,6 +278,33 @@ namespace vk
 
 		return dropped;
 	}
+
+	// PS5SX3 (AI-assisted), VKRenderTargets.h. The resource manager keeps a disposed target until the GPU is done with it, as in ps5_evict_unused.
+	u64 surface_cache::ps5_release_replaced(vk::render_target* surface)
+	{
+		if (surface->is_bound || surface->has_refs() || !surface->old_contents.empty())
+		{
+			return 0;
+		}
+
+		const auto found = std::find_if(invalidated_resources.begin(), invalidated_resources.end(), FN(x.get() == surface));
+
+		if (found == invalidated_resources.end())
+		{
+			return 0;
+		}
+
+		u64 bytes = surface->memory ? surface->memory->size() : 0;
+
+		if (surface->resolve_surface && surface->resolve_surface->memory)
+		{
+			bytes += surface->resolve_surface->memory->size();
+		}
+
+		vk::get_resource_manager()->dispose(*found);
+		invalidated_resources.erase(found);
+		return bytes;
+	}
 #endif
 
 	bool surface_cache::can_collapse_surface(const std::unique_ptr<vk::render_target>& surface, rsx::problem_severity severity)

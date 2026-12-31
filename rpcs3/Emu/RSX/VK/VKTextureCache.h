@@ -191,6 +191,21 @@ namespace vk
 		{
 			return reinterpret_cast<u64>(vram_texture);
 		}
+
+		// PS5SX3 (AI-assisted): `to` is `from` at another resolution scale, with the same picture (texture_cache::ps5_replace_render_target).
+		// A locked section takes it in its place, as create() does; what was already copied for the PS3's memory stays valid.
+		bool ps5_replace_render_target(vk::render_target* from, vk::render_target* to)
+		{
+			if (vram_texture != from || managed_texture || !is_locked() || context != rsx::texture_upload_context::framebuffer_storage)
+			{
+				return false;
+			}
+
+			from->on_swap_out();
+			to->on_swap_in(true);
+			vram_texture = to;
+			return true;
+		}
 #endif
 
 		std::unique_ptr<vk::viewable_image>& get_texture()
@@ -581,6 +596,12 @@ namespace vk
 		u32 get_unreleased_textures_count() const override;
 
 		bool handle_memory_pressure(rsx::problem_severity severity) override;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the sections that hold `from` to write it to the PS3's memory (Write Color Buffers, Write Depth Buffer) hold `to`
+		// from now on, so that `from` can go (VKPresent.cpp, ps5_sync_resolution_scale).
+		void ps5_replace_render_target(vk::render_target* from, vk::render_target* to);
+#endif
 
 		u64 get_temporary_memory_in_use() const;
 

@@ -1786,7 +1786,14 @@ namespace rsx
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): ps5_on_replaced(old, new) is called as soon as `new` has the picture of `old`, so that `old` can go before the
+		// next one is made (VKPresent.cpp, ps5_sync_resolution_scale).
+		void sync_scaling_config(command_list_type cmd, const rsx::surface_scaling_config_t& active_config,
+			const std::function<void(surface_type, surface_type)>& ps5_on_replaced = {})
+#else
 		void sync_scaling_config(command_list_type cmd, const rsx::surface_scaling_config_t& active_config)
+#endif
 		{
 			auto process_list_function = [&](surface_ranged_map& data, const utils::address_range32& range)
 			{
@@ -1845,6 +1852,13 @@ namespace rsx
 
 					// Force barrier to reduce VRAM pressure
 					new_surface->memory_barrier(cmd, rsx::surface_access::memory_read);
+
+#ifdef RPCS3_PLATFORM_PS5
+					if (ps5_on_replaced)
+					{
+						ps5_on_replaced(surface, new_surface);
+					}
+#endif
 				}
 			};
 

@@ -1695,6 +1695,19 @@ namespace vk
 		return any_released;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted), VKTextureCache.h
+	void texture_cache::ps5_replace_render_target(vk::render_target* from, vk::render_target* to)
+	{
+		std::lock_guard lock(m_cache_mutex);
+
+		for (auto It = m_storage.range_begin(from->get_memory_range(), rsx::section_bounds::full_range, true); It != m_storage.range_end(); ++It)
+		{
+			It->ps5_replace_render_target(from, to);
+		}
+	}
+#endif
+
 	void texture_cache::on_frame_end()
 	{
 		trim_sections();
