@@ -460,6 +460,41 @@ namespace vm
 		}
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): lets cpu_thread::suspend_all go on while an SPU thread waits in vm::writer_lock (a PUTLLC or PUTLLUC with
+	// Accurate SPU Reservations; it comes without cpu_flag::wait, which a PPU caller has to set). suspend_all stops the threads one after the
+	// other, and an SPU thread it has stopped can still hold its range lock: range_lock_internal and handle_access_violation call check_state
+	// with the lock held. Then this thread waited for the range lock, the lock's owner for the end of suspend_all, and suspend_all for this
+	// thread's wait flag, for good. "Save state" in the home menu runs suspend_all again and again for up to 2 s: version 1.0, 24 reports of
+	// 20 consoles in which the game stood still from then on (Exit game and Restart did nothing any more), each with one SPU thread in here.
+	// Nothing was read or written under the lock yet when the constructor waits, so the thread may count as stopped.
+	// (Not check_state(): with the emulation's own pause set at the same moment it would sleep in here until that ends.)
+	static void let_suspend_all_pass(cpu_thread* cpu)
+	{
+		if (!cpu || !(cpu->state & cpu_flag::pause) || cpu->state & cpu_flag::wait)
+		{
+			return;
+		}
+
+		cpu->state += cpu_flag::wait;
+
+		// The wait flag goes only at a moment without cpu_flag::pause: suspend_all relies on it from the time it has seen it
+		while (!cpu->state.fetch_op([](bs_t<cpu_flag>& flags)
+		{
+			if (flags & cpu_flag::pause)
+			{
+				return false;
+			}
+
+			flags -= cpu_flag::wait;
+			return true;
+		}).second)
+		{
+			busy_wait(300);
+		}
+	}
+#endif
+
 	writer_lock::writer_lock() noexcept
 		: writer_lock(0, nullptr, 1)
 	{
@@ -468,7 +503,13 @@ namespace vm
 	writer_lock::writer_lock(u32 const addr, atomic_t<u64, 128>* range_lock, u32 const size, u64 const flags) noexcept
 		: range_lock(range_lock)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		cpu_thread* const this_cpu = cpu_thread::get_current(); // for let_suspend_all_pass
+
+		if (cpu_thread* cpu = this_cpu; cpu && cpu->get_class() == thread_class::ppu)
+#else
 		if (cpu_thread* cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::ppu)
+#endif
 		{
 			// cpu_flag::wait must be added by the caller
 			// We cannot manage it internally within vm::writer_lock
@@ -516,6 +557,10 @@ namespace vm
 
 				range_lock->release(0);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			let_suspend_all_pass(this_cpu);
+#endif
 
 			if (i < 100)
 			{
@@ -594,6 +639,9 @@ namespace vm
 					break;
 				}
 
+#ifdef RPCS3_PLATFORM_PS5
+				let_suspend_all_pass(this_cpu);
+#endif
 				utils::pause();
 			}
 
