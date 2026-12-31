@@ -653,14 +653,24 @@ static void last_line_with(const lg_buf* b, const char* needle, char* out, size_
 // Why a run that ended in "crash" or "hang" did: the kind of the first fatal line, so that the reports can be sorted into what is
 // the game's (it used memory that is not there), what RPCS3 does not implement, what the console refused, and what is a missing
 // file of the tester's. "crash" alone says none of that. Only the report's header carries it ("Cause:"); "Ended:" stays as it was.
-static void classify_cause(const lg_buf* b, const char* end, char* out, size_t size)
+static void classify_cause(const lg_buf* b, const lg_buf* hang, const char* end, char* out, size_t size)
 {
 	out[0] = 0;
 
 	if (!strcmp(end, "hang"))
 	{
+		// RPCS3-PS5 (AI-assisted): in 382 of 1.0's 1,751 reports of stopped frames they had come again before the run ended.
+		const char* last = NULL;
+
+		for (const char* p = hang->p; p && (p = lg_find_line(p, (size_t)(hang->p + hang->len - p), "no frame flipped for")); p++)
+		{
+			last = p;
+		}
+
+		const int again = last && lg_find_line(last, (size_t)(hang->p + hang->len - last), "frames again (");
 		snprintf(out, size, contains(b, "leaving the title (status 0)") ?
-			"stall: frames stopped for a while, and the run then ended normally" :
+			"stall: frames stopped for a while, and the run then ended normally" : again ?
+			"stall: frames stopped for a while and came again before the run was closed from the console or killed" :
 			"hang: frames stopped, and the run did not end normally (closed from the console or killed)");
 		return;
 	}
@@ -1118,7 +1128,7 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 	if (boot.found)
 	{
-		classify_cause(b, end, info->cause, sizeof(info->cause));
+		classify_cause(b, &hang, end, info->cause, sizeof(info->cause));
 	}
 
 	if (boot.found && rank < 2)
