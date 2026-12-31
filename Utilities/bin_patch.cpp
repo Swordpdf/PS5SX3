@@ -1496,6 +1496,158 @@ static usz apply_modification(std::vector<u32>& applied, patch_engine::patch_inf
 	return old_applied_size;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+u32 ppu_get_far_jump(u32 pc);
+
+// PS5SX3: a patch with code of its own (calloc), for an executable that loads from a savestate. The savestate's memory has that code and every other
+// word the patch wrote, but not the jumps to the code and back, nor the patch's jump, jumpl and jumpf lines: RPCS3 keeps those outside the game's memory
+// (ppu_form_branch_to_code). The game then ran the code the patch replaces, among lines the patch had changed: Demon's Souls with "Unlock FPS" 3.0
+// crashed right after a savestate had loaded, every time (version 1.0's reports).
+//
+// So the jumps of a patch whose code is in the memory are formed again. It does not matter whether the patch is on now: the game needs the ones it was
+// saved with. Nothing is written into the game's memory.
+static void ps5_restore_jumps(std::vector<u32>& applied, const patch_engine::patch_info& patch, const std::function<u8*(u32, u32)>& mem_translate, u32 filesz, u32 min_addr)
+{
+	constexpr u32 nop = 0x6000'0000;
+
+	patch_engine::patch_info jumps{}; // Each at its place in the emulated memory
+	std::map<u32, u32> caves; // Address and size
+
+	const auto place = [&](u32 offset) -> u32
+	{
+		offset &= -4;
+
+		if (filesz < 4 || offset < min_addr || offset - min_addr > filesz - 4)
+		{
+			return 0; // Not in this part of the program
+		}
+
+		return vm::try_get_addr(mem_translate(offset - min_addr, 4)).first;
+	};
+
+	const auto add_jump = [&](u32 entry, u32 target)
+	{
+		patch_engine::patch_data& jump = jumps.data_list.emplace_back();
+		jump.type = patch_type::jump;
+		jump.offset = entry;
+		jump.value.long_value = target;
+	};
+
+	const auto is_jump = [](patch_type type)
+	{
+		return type == patch_type::jump || type == patch_type::jump_link || type == patch_type::jump_func;
+	};
+
+	for (usz i = 0; i < patch.data_list.size(); i++)
+	{
+		const patch_engine::patch_data& p = patch.data_list[i];
+		const u32 entry = (is_jump(p.type) || p.type == patch_type::code_alloc) ? place(p.offset) : 0;
+
+		if (entry < 0x10000 || entry >= 0x4000'0000 || !vm::check_addr<4>(entry, vm::page_executable))
+		{
+			continue; // Not a jump, or one that apply_modification() does not form either
+		}
+
+		if (is_jump(p.type))
+		{
+			jumps.data_list.emplace_back(p).offset = entry;
+			continue;
+		}
+
+		const u32 count = static_cast<u32>(std::min<u64>(p.value.long_value, 0x10000));
+
+		// The code: the lines that follow, an instruction each, then what is left of the NOPs. A jump leaves its NOP. 0 is for a word that may be another
+		// by now: a place for a value of the patch's own, or a value the person chooses.
+		std::vector<u32> code(count, nop);
+		const usz first_inside = jumps.data_list.size();
+
+		for (u32 pos = 0; pos < count && i + 1 < patch.data_list.size(); pos++)
+		{
+			const patch_engine::patch_data& line = patch.data_list[++i];
+
+			if (is_jump(line.type))
+			{
+				jumps.data_list.emplace_back(line).offset = pos * 4;
+			}
+			else
+			{
+				const bool is_known = line.type == patch_type::be32 && !patch.default_config_values.contains(line.original_value);
+				code[pos] = is_known ? static_cast<u32>(line.value.long_value) : 0;
+			}
+		}
+
+		// Where is it? Code that has a value of its own among its instructions may have changed a little, which counts if there is no other like it
+		std::vector<u32> same, similar;
+
+		if (const auto block = vm::get(vm::any, entry); block && count && std::count(code.begin(), code.end(), 0u) <= count / 2)
+		{
+			for (u64 at = utils::align<u64>(block->addr, 0x10000); at < u64{block->addr} + block->size && same.empty(); at += 0x10000)
+			{
+				const u32 addr = static_cast<u32>(at);
+				const u32 end = addr + count * 4;
+
+				if (place(addr) || !vm::check_addr(addr, vm::page_executable, count * 4 + 4) || caves.contains(addr) || ppu_get_far_jump(end))
+				{
+					continue; // The program itself, or code that has its jumps already
+				}
+
+				// Nothing was ever written where the jump back is, right after the last instruction: other versions of the patch are longer or shorter
+				if (vm::read32(end) || (code.back() && !vm::read32(end - 4)))
+				{
+					continue;
+				}
+
+				u32 changed = 0;
+
+				for (u32 pos = 0; pos < count; pos++)
+				{
+					changed += code[pos] && vm::read32(addr + pos * 4) != code[pos];
+				}
+
+				if (changed <= count / 8)
+				{
+					(changed ? similar : same).push_back(addr);
+				}
+			}
+		}
+
+		if (same.empty() && similar.size() != 1)
+		{
+			patch_log.notice("The savestate does not have this patch's code for 0x%x: %u place(s) like it (hash='%s', description='%s', patch_version='%s', file_version='%s')",
+				entry, similar.size(), patch.hash, patch.description, patch.patch_version, patch.version);
+			return;
+		}
+
+		const u32 addr = same.empty() ? similar[0] : same[0];
+		patch_log.success("Found the savestate's code at 0x%x (entry=0x%x)%s", addr, entry, same.empty() ? ", changed a little" : "");
+
+		for (usz inside = first_inside; inside < jumps.data_list.size(); inside++)
+		{
+			jumps.data_list[inside].offset += addr;
+		}
+
+		add_jump(addr + count * 4, entry + 4);
+		add_jump(entry, addr);
+		caves.emplace(addr, utils::align(count * 4 + 4, 0x10000));
+	}
+
+	if (caves.empty())
+	{
+		return;
+	}
+
+	for (const auto& [addr, size] : caves)
+	{
+		ppu_register_range(addr, size);
+	}
+
+	apply_modification(applied, jumps, [](u32 addr, u32) { return vm::get_super_ptr<u8>(addr); }, umax, 0);
+
+	patch_log.success("Formed the jumps of a patch in the savestate again (hash='%s', description='%s', author='%s', patch_version='%s', file_version='%s') (<- %u)",
+		patch.hash, patch.description, patch.author, patch.patch_version, patch.version, jumps.data_list.size());
+}
+#endif
+
 void patch_engine::apply(std::vector<u32>& applied_total, const std::string& name, std::function<u8*(u32, u32)> mem_translate, u32 filesz, u32 min_addr)
 {
 	// applied_total may be non-empty, do not clear it
@@ -1514,6 +1666,17 @@ void patch_engine::apply(std::vector<u32>& applied_total, const std::string& nam
 	std::vector<std::shared_ptr<patch_info>> patches_for_this_serial_and_all_versions;
 	std::vector<std::shared_ptr<patch_info>> patches_for_all_serials_and_this_version;
 	std::vector<std::shared_ptr<patch_info>> patches_for_all_serials_and_all_versions;
+
+#ifdef RPCS3_PLATFORM_PS5
+	for (const auto& [description, patch] : container.patch_info_map)
+	{
+		// PS5SX3: not applied to an executable that loads from a savestate (below): its words are in the memory already, its jumps are not
+		if (ps5_patch_load_skips(name, description))
+		{
+			ps5_restore_jumps(applied_total, patch, mem_translate, filesz, min_addr);
+		}
+	}
+#endif
 
 	// Sort patches into different vectors based on their serial and version
 	for (const auto& [description, patch] : container.patch_info_map)
