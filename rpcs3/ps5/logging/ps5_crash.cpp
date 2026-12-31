@@ -23,6 +23,7 @@
 #include "stdafx.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_platform.h"
+#include "ps5/platform/ps5_program_file.h"
 #include "ps5/platform/ps5_sce.h"
 #include "ps5/memory/vm_ps5.h"
 
@@ -36,9 +37,11 @@
 #include <cstring>
 #include <cxxabi.h>
 #include <exception>
+#include <fcntl.h>
 #include <system_error>
 #include <typeinfo>
 #include <ucontext.h>
+#include <unistd.h>
 #include <unwind.h>
 
 [[noreturn]] void report_fatal_error(std::string_view text, bool is_html = false, bool include_help_text = true);
@@ -398,6 +401,45 @@ namespace
 		}
 	}
 
+	// PS5SX3: is the code that stopped in the part of the program that some consoles load as zeros (ps5_program_file.h)? Then the report
+	// says so, with what the file holds there when it is read now, and the notification tells the player what helps.
+	void look_at_program_file(unsigned long long rip)
+	{
+		void* code = nullptr;
+		void* code_end = nullptr;
+		int prot = 0;
+
+		if (sceKernelQueryMemoryProtection(reinterpret_cast<void*>(&_start), &code, &code_end, &prot) != 0)
+		{
+			return;
+		}
+
+		const int fd = ::open("/app0/eboot.bin", O_RDONLY);
+
+		if (fd < 0)
+		{
+			return;
+		}
+
+		static unsigned char s_block[ps5::program_file::hole_bytes]; // (not on the stack of a thread that has just faulted)
+		const auto head = ::pread(fd, s_block, 4096, 0);
+		const auto place = ps5::program_file::find_code(s_block, head > 0 ? static_cast<std::size_t>(head) : 0);
+		const auto got = place.has_hole_range() ? ::pread(fd, s_block, sizeof(s_block), static_cast<off_t>(ps5::program_file::hole_at)) : 0;
+		::close(fd);
+
+		const long long at = place.in_file(rip - reinterpret_cast<unsigned long long>(code));
+		const unsigned zero = got > 0 ? ps5::program_file::zero_pieces(s_block, static_cast<std::size_t>(got)) : 0;
+
+		if (!ps5::program_file::in_hole(at) && !zero)
+		{
+			return;
+		}
+
+		line("the program file: the console most likely loaded zeros for part of eboot.bin, after its first 64 MiB (seen where PS5SX3 runs from an image or a drive); "
+			"the code that stopped is at %lld of the file; read now, %u of the %lld pieces of 4 KiB there are zeros", at, zero, static_cast<long long>(got) / 4096);
+		ps5::log::set_player_text("PS5SX3 did not load completely. Start it again. If this comes back, install PS5SX3 as a folder in /data/homebrew/PPSA99303, not as an image or on a USB drive.");
+	}
+
 	// The report: what happened (one line), the thread and the calling stack (or, from a signal, the interrupted code's).
 	void write_report(const char* what, const siginfo_t* info = nullptr, void* uctx = nullptr)
 	{
@@ -639,6 +681,18 @@ namespace
 
 namespace ps5::log
 {
+	static std::atomic<const char*> s_player_text{nullptr};
+
+	void set_player_text(const char* text)
+	{
+		s_player_text = text;
+	}
+
+	const char* player_text()
+	{
+		return s_player_text;
+	}
+
 	void report_thread_fault(const void* info_ptr, void* uctx)
 	{
 		static std::atomic<unsigned> s_reports{0};
@@ -665,6 +719,11 @@ namespace ps5::log
 		for (int i = 0; i < context.count; i++)
 		{
 			line("ctx#%d 0x%llx", i, context.frames[i]);
+		}
+
+		if (first)
+		{
+			look_at_program_file(r.rip);
 		}
 
 		// What the addresses in the registers are, as the kernel and the title's heap see them: a pointer into memory that is not there any

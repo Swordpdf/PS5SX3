@@ -213,6 +213,13 @@ namespace ps5::log
 	// m79: the game's session log ends on it (ps5/platform/ps5_sessionlog.h).
 	ps5::sessionlog::note_fatal(text);
 
+	// PS5SX3: the crash report knows what helps (ps5_crash.cpp). (AI-assisted)
+	if (const char* plain = ps5::log::player_text())
+	{
+		ps5::platform::notify(plain);
+		ps5::platform::exit_title(1);
+	}
+
 	// The toast says what it was (the report's first line, as far as it fits); logs/boot.log has all of it.
 	std::string_view first = std::string_view(text).substr(std::min(std::string_view(text).find_first_not_of(" \r\n"), text.size()));
 	first = first.substr(0, first.find('\n')).substr(0, 100);

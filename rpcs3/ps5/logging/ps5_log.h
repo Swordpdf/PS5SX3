@@ -106,6 +106,11 @@ namespace ps5::log
 	// title heap's counters and the memory report, to klog and boot.log. The siginfo_t and the ucontext_t of the handler.
 	void report_thread_fault(const void* siginfo, void* ucontext);
 
+	// PS5SX3: what the notification says when the title stops, in the player's words, instead of the fault's address: set by the crash
+	// report when it knows the cause and what helps (a string literal: a signal handler sets it). nullptr: nothing better is known.
+	void set_player_text(const char* text);
+	const char* player_text();
+
 	// A thread of RPCS3's own kind reads an address nothing maps, so that RPCS3's fault handler writes the thread fault report (boot.txt's
 	// "fault-test" line, and the host harness's check of the report); the thread ends on the fatal error and this returns.
 	void thread_fault_test();
