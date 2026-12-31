@@ -175,6 +175,216 @@ PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c:
       - [ bef32, 0x003a52b4, 1000 ]
       - [ bef32, 0x002d024c, 6667 ]
 
+# God of War: Ascension before 01.12 (after PS5SX3 1.0, AI-assisted): the eviction guard of GOWA.SELF 1.12 (above: "PS5SX3: Skip repeated top-mip
+# evictions", which says what it does) for the game without an update and for the updates 01.05 to 01.09 and 01.11. In 1.0's reports, 32 of 346 at 01.00
+# (32 consoles) and 9 of 96 at 01.05 to 01.09 (9 consoles) end with "MoveLocalMemory dst offset error" or "invalid size"; at 01.12, which has
+# the guard, 1 of 988, and that one had it switched off.
+#
+# The function's address was worked out from the reports' call stacks; its code was not seen in these versions. Six return addresses in the
+# stack of the trap (01.12: 0x00367fec to 0x003a135c) and the trap itself (0x003a2bc0) lie at the same distances from each other in every
+# version, and the function (01.12: 0x0039ea58) lies between them, so that part of the program has kept its size since 01.00:
+#   01.00 BCES01741, BCES01742, BCAS25016  -0x2dc20      01.05         -0x68e0
+#   01.00 BCUS98232                        -0x2dc10      01.06, 01.07  -0x3340
+#   01.00 NPEA00445                        -0x2d890      01.08         -0xc9f0
+#   01.00 NPUA80918                        -0x2d880      01.09         -0x6e0
+#                                                        01.11         -0x90 (one report of an earlier test version)
+# The 30 instructions the reports show at the "invalid size" trap are the same at 01.00, 01.07 and 01.12 but for the addresses in them. The
+# "check" line is for the rest of the doubt: where the function's first word is not at the address, nothing is changed and RPCS3.log shows the
+# code that is there. Not a required patch: the message "update it to 01.12" stays, as 01.12 has more fixes. No report of the trap came from
+# 01.04 or 01.10 or from the Japanese disc without an update; they have no guard.
+Anchors:
+  GOWA_EvictionGuard: &GOWA_EvictionGuard # the 16 words of the 01.12 patch above
+    - [ be32, 0x00000000, 0x81640044 ]       # +0x00 lwz    r11, 0x44(r4)
+    - [ be32, 0x00000000, 0x8184001C ]       # +0x04 lwz    r12, 0x1c(r4)
+    - [ be32, 0x00000000, 0x800B000C ]       # +0x08 lwz    r0, 0x0c(r11)
+    - [ be32, 0x00000000, 0x7C006040 ]       # +0x0c cmplw  cr0, r0, r12
+    - [ be32, 0x00000000, 0x4080002C ]       # +0x10 bge    cr0, +0x2c
+    - [ be32, 0x00000000, 0x81850004 ]       # +0x14 lwz    r12, 4(r5)
+    - [ be32, 0x00000000, 0x80050000 ]       # +0x18 lwz    r0, 0(r5)
+    - [ be32, 0x00000000, 0x7D8C5850 ]       # +0x1c subf   r12, r12, r11
+    - [ be32, 0x00000000, 0x558CC9FE ]       # +0x20 srwi   r12, r12, 7
+    - [ be32, 0x00000000, 0x558C2036 ]       # +0x24 slwi   r12, r12, 4
+    - [ be32, 0x00000000, 0x7D8C0214 ]       # +0x28 add    r12, r12, r0
+    - [ be32, 0x00000000, 0xA00C0002 ]       # +0x2c lhz    r0, 2(r12)
+    - [ be32, 0x00000000, 0x70009FFF ]       # +0x30 andi.  r0, r0, 0x9fff
+    - [ be32, 0x00000000, 0xB00C0002 ]       # +0x34 sth    r0, 2(r12)
+    - [ be32, 0x00000000, 0x4E800020 ]       # +0x38 blr
+    - [ be32, 0x00000000, 0xF821FF61 ]       # +0x3c stdu   r1, -160(r1)
+
+PPU-5842e8bc5420b6d10eee4cf24243e7d8647e477d: # the EU, UK and Asian disc's EBOOT.BIN, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.00 ]
+        BCES01742: [ 01.00 ]
+        BCAS25016: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00370e38, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00370e38, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-0e5f518482b6f03d2ce266e94be3847727fb3be2: # the US disc's EBOOT.BIN, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCUS98232: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00370e48, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00370e48, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-85512d8fbcacf7d3f4a3b0554188d6b93162721c: # the EU download's GOWA.SELF, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        NPEA00445: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x003711c8, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x003711c8, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-9c59a005faaedede31ee964112e0669f9afc77b9: # the US download's GOWA.SELF, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        NPUA80918: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x003711d8, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x003711d8, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-5ce8d1e531aea7a53cfd2270087938f365cbc9cb: # GOWA.SELF 1.05
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.05 ]
+        BCES01742: [ 01.05 ]
+        BCUS98232: [ 01.05 ]
+        BCAS25016: [ 01.05 ]
+        BCJS37008: [ 01.05 ]
+        NPEA00445: [ 01.05 ]
+        NPUA80918: [ 01.05 ]
+        NPHA80258: [ 01.05 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.05; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00398178, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00398178, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-aa155c2bd3be3f639e3bf07bbe755b247a07d555: # GOWA.SELF 1.06
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.06 ]
+        BCES01742: [ 01.06 ]
+        BCUS98232: [ 01.06 ]
+        BCAS25016: [ 01.06 ]
+        BCJS37008: [ 01.06 ]
+        NPEA00445: [ 01.06 ]
+        NPUA80918: [ 01.06 ]
+        NPHA80258: [ 01.06 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.06; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039b718, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039b718, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-734f049ebb2e5b372431899e485557d00599c80f: # GOWA.SELF 1.07
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.07 ]
+        BCES01742: [ 01.07 ]
+        BCUS98232: [ 01.07 ]
+        BCAS25016: [ 01.07 ]
+        BCJS37008: [ 01.07 ]
+        NPEA00445: [ 01.07 ]
+        NPUA80918: [ 01.07 ]
+        NPHA80258: [ 01.07 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.07; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039b718, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039b718, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-21981c5b0553d87fe2d2150ca857c0a8254c25e1: # GOWA.SELF 1.08
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.08 ]
+        BCES01742: [ 01.08 ]
+        BCUS98232: [ 01.08 ]
+        BCAS25016: [ 01.08 ]
+        BCJS37008: [ 01.08 ]
+        NPEA00445: [ 01.08 ]
+        NPUA80918: [ 01.08 ]
+        NPHA80258: [ 01.08 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.08; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00392068, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00392068, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-292ee3c5a3a81be5f792b11c2f6216720cedf9f7: # GOWA.SELF 1.09
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.09 ]
+        BCES01742: [ 01.09 ]
+        BCUS98232: [ 01.09 ]
+        BCAS25016: [ 01.09 ]
+        BCJS37008: [ 01.09 ]
+        NPEA00445: [ 01.09 ]
+        NPUA80918: [ 01.09 ]
+        NPHA80258: [ 01.09 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.09; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039e378, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039e378, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-9a3bcaf1b40131e3d7af3521a6438605b537a2f9: # GOWA.SELF 1.11
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.11 ]
+        BCES01742: [ 01.11 ]
+        BCUS98232: [ 01.11 ]
+        BCAS25016: [ 01.11 ]
+        BCJS37008: [ 01.11 ]
+        NPEA00445: [ 01.11 ]
+        NPUA80918: [ 01.11 ]
+        NPHA80258: [ 01.11 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.11; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039e9c8, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039e9c8, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
 # God of War: Ascension's updates 01.05, 01.07 and 01.09 (PS5SX3 TB13): their GOWA.SELF carries the game's MLAA SPU program built on other
 # machines, so its hash is none of the three RPCS3's database patches ("Disable SPU MLAA - God of War: Ascension (01)" to "(03)"), and their
 # GOWA.SELF has no PPU Disable MLAA either: nothing stops the MLAA label wait (upstream RPCS3 #17179). TB3-TB12 reports: 49 of 61 sessions

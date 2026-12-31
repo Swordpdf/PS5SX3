@@ -724,6 +724,27 @@ bool patch_engine::add_patch_data(YAML::Node node, patch_info& info, u32 modifie
 	const auto addr_node  = node[1];
 	const auto value_node = node[2];
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): [ check, address, word ], a line only ps5sx3_patches.yml has: the patch is left out where the program has another word
+	// at that address. It is for a patch whose address was worked out from another version of the game, not read in this one.
+	if (type_node && type_node.IsScalar() && type_node.Scalar() == "check")
+	{
+		std::string error;
+		const u32 address = get_yaml_node_value<u32>(addr_node, error);
+		const u32 word = error.empty() ? get_yaml_node_value<u32>(value_node, error) : 0;
+
+		if (!error.empty())
+		{
+			append_log_message(log_messages, fmt::format("Skipping patch node %s: bad check line. (key: %s, location: %s, file: %s) %s", info.description, info.hash, get_yaml_node_location(node), path, error), &patch_log.error);
+			info.checks.emplace_back(u32{umax}, 0); // Holds nowhere: the rest of the patch is not applied without its check
+			return false;
+		}
+
+		info.checks.emplace_back(address, word);
+		return true;
+	}
+#endif
+
 	const auto type = get_patch_type(type_node);
 
 	if (type == patch_type::invalid)
@@ -959,6 +980,50 @@ void unmap_vm_area(std::shared_ptr<vm::block_t>& ptr)
 static usz apply_modification(std::vector<u32>& applied, patch_engine::patch_info& patch, std::function<u8*(u32, u32)> mem_translate, u32 filesz, u32 min_addr)
 {
 	const usz old_applied_size = applied.size();
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): the patch's "check" lines first (add_patch_data): one that does not hold, and nothing of the patch is applied. The
+	// log shows the code there in both cases, so that a report says whether the address is the right one.
+	for (const auto& [address, word] : patch.checks)
+	{
+		const auto word_at = [&, address = address](u32 index) -> const be_t<u32>*
+		{
+			const u64 at = address + index * u64{4};
+			const bool inside = filesz >= 4 && at >= min_addr && at - min_addr <= filesz - 4;
+			return inside ? reinterpret_cast<const be_t<u32>*>(mem_translate(static_cast<u32>(at - min_addr), 4)) : nullptr;
+		};
+
+		const be_t<u32>* const first = word_at(0);
+
+		if (!first)
+		{
+			// Another part of the program
+			return old_applied_size;
+		}
+
+		std::string code;
+
+		for (u32 i = 0; i < 48; i++)
+		{
+			const be_t<u32>* const ptr = word_at(i);
+
+			if (!ptr)
+			{
+				break;
+			}
+
+			fmt::append(code, " %08x", *ptr);
+		}
+
+		if (*first != word)
+		{
+			patch_log.warning("Patch not applied, 0x%08x is not at 0x%08x (hash='%s', description='%s'). The code there:%s", word, address, patch.hash, patch.description, code);
+			return old_applied_size;
+		}
+
+		patch_log.notice("Patch check passed at 0x%08x (hash='%s', description='%s'). The code there:%s", address, patch.hash, patch.description, code);
+	}
+#endif
 
 	// Update configurable values
 	for (const auto& [key, config_value] : patch.actual_config_values)

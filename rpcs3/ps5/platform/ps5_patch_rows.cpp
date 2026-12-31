@@ -329,7 +329,7 @@ namespace ps5::patchdefaults
 		if (value(latest) > value(version))
 		{
 			note.message = name + ": update it to " + latest;
-			note.sub_message = "This version has none of PS5SX3's fixes for the game (they are for " + list + ") and may hang or crash after a while. "
+			note.sub_message = "PS5SX3's main fixes for the game are for " + list + ": this version may hang or crash after a while. "
 				"Update it on the shelf: Triangle > Game version.";
 		}
 		else

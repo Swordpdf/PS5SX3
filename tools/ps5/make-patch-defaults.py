@@ -206,7 +206,7 @@ def write_set(entry):
     for kind, address, value, size in entry.get("data", []):
         if kind in ("move_file", "hide_file"):
             out.append((("vfs", address), ("vfs", address), (kind, value)))
-        elif kind in ("bpex", "alloc", "calloc"):
+        elif kind in ("bpex", "alloc", "calloc", "check"):
             continue
         elif address is not None and size:
             out.append((address, address + size, (kind, value)))
