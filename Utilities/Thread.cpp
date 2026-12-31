@@ -2376,6 +2376,12 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 			if (g_tls_access_violation_recovered != addr)
 			{
 				vm_log.notice("\n%s", dump_useful_thread_info());
+#ifdef RPCS3_PLATFORM_PS5
+				if (const std::string callers = dump_ppu_callers(); !callers.empty())
+				{
+					vm_log.notice("\n%s", callers);
+				}
+#endif
 				vm_log.always()("[%s] Access violation %s location 0x%x (%s)", cpu->get_name(), is_writing ? "writing" : "reading", addr, (is_writing && vm::check_addr(addr)) ? "read-only memory" : "unmapped memory");
 			}
 
