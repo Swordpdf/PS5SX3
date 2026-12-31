@@ -266,6 +266,26 @@ std::string ps5_sdata_check(const std::string& local_path)
 		!wrapped ? "not SDATA, read as it is" : ps5::sdata::named_npdrm(local_path) ? "SDATA, decrypted for this check (a game's plain open gets it as it is)" :
 		"SDATA, read decrypted", file.size(), total, text);
 }
+
+// PS5SX3: the file of a module or overlay of a saved state, found and read as lv2_file::open() did when the game loaded it: its name may differ
+// in case (TB15), and an SDATA file is read decrypted (m78). lv2_file::open() itself needs the mount table, which a state restores after them.
+fs::file ps5_open_saved_module(std::string_view vpath, std::string local_path)
+{
+	fs::file file(local_path);
+
+	if (!file)
+	{
+		local_path = ps5_case_fallback(vpath, local_path);
+
+		if (local_path.empty() || !file.open(local_path))
+		{
+			return {};
+		}
+	}
+
+	ps5_read_plain_sdata(vpath, local_path, file);
+	return file;
+}
 #endif
 
 lv2_fs_mount_point g_mp_sys_dev_usb{"/dev_usb", "CELL_FS_FAT", "CELL_FS_IOS:USB_MASS_STORAGE", 512, 0x100, 4096, lv2_mp_flag::no_uid_gid};

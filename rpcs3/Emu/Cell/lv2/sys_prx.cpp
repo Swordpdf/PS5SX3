@@ -328,11 +328,16 @@ static error_code prx_load_module(const std::string& vpath, u64 flags, vm::ptr<s
 
 fs::file make_file_view(fs::file&& file, u64 offset, u64 size);
 
+#ifdef RPCS3_PLATFORM_PS5
+fs::file ps5_open_saved_module(std::string_view vpath, std::string local_path); // sys_fs.cpp
+#endif
+
 std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 {
 	[[maybe_unused]] const s32 version = GET_SERIALIZATION_VERSION(lv2_prx_overlay);
 
-	const std::string path = vfs::get(ar.pop<std::string>());
+	const std::string vpath = ar.pop<std::string>();
+	const std::string path = vfs::get(vpath);
 	const s64 offset{ar};
 	const u32 state{ar};
 	const u32 hle_data{ar};
@@ -362,13 +367,26 @@ std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 
 		ar(loaded_flags, external_flags);
 
-		fs::file file{path.substr(0, path.size() - (offset ? fmt::format("_x%x", offset).size() : 0))};
+		const usz suffix = offset ? fmt::format("_x%x", offset).size() : 0;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: X-Men Origins: Wolverine's spujobs.sprx has another case on the console, Need for Speed The Run's own module is an SDATA file
+		fs::file file = ps5_open_saved_module(vpath.substr(0, vpath.size() - suffix), path.substr(0, path.size() - suffix));
+#else
+		fs::file file{path.substr(0, path.size() - suffix)};
+#endif
 
 		if (file)
 		{
 			u128 klic = g_fxo->get<loaded_npdrm_keys>().last_key();
 			file = make_file_view(std::move(file), offset, umax);
 			prx = ppu_load_prx(ppu_prx_object{decrypt_self(std::move(file), reinterpret_cast<u8*>(&klic))}, false, path, offset, &ar);
+
+			if (!prx)
+			{
+				fmt::throw_exception("lv2_prx::load(): ppu_load_prx() failed. (vpath='%s', offset=0x%x)", vpath, offset);
+			}
+
 			prx->m_loaded_flags = std::move(loaded_flags);
 			prx->m_external_loaded_flags = std::move(external_flags);
 
@@ -376,11 +394,10 @@ std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 			{
 				prx->restore_exports();
 			}
-
-			ensure(prx);
 		}
 		else
 		{
+			sys_prx.error("lv2_prx::load(): Failed to find file. (vpath='%s', offset=0x%x)", vpath, offset);
 			ensure(g_cfg.savestate.state_inspection_mode.get());
 
 			hle_load();

@@ -79,6 +79,10 @@ static error_code overlay_load_module(ppu_thread& /*for wait flag reminder*/, vm
 
 fs::file make_file_view(fs::file&& file, u64 offset, u64 size);
 
+#ifdef RPCS3_PLATFORM_PS5
+fs::file ps5_open_saved_module(std::string_view vpath, std::string local_path); // sys_fs.cpp
+#endif
+
 std::function<void(void*)> lv2_overlay::load(utils::serial& ar)
 {
 	const std::string vpath = ar.pop<std::string>();
@@ -89,7 +93,14 @@ std::function<void(void*)> lv2_overlay::load(utils::serial& ar)
 
 	shared_ptr<lv2_overlay> ovlm;
 
-	fs::file file{path.substr(0, path.size() - (offset ? fmt::format("_x%x", offset).size() : 0))};
+	const usz suffix = offset ? fmt::format("_x%x", offset).size() : 0;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: as lv2_prx::load (a name in another case, or an SDATA file)
+	fs::file file = ps5_open_saved_module(vpath.substr(0, vpath.size() - suffix), path.substr(0, path.size() - suffix));
+#else
+	fs::file file{path.substr(0, path.size() - suffix)};
+#endif
 
 	if (file)
 	{
