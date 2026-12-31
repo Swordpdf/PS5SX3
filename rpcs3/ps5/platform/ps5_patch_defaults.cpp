@@ -47,7 +47,7 @@ namespace
 		size_t from_list = 0;                // rows put into the patch configuration
 		size_t left_out = 0;                 // rows left out because the person chose a setting their pairing contradicts
 		bool list_there = false;
-		std::set<std::string> applied;       // the frame-rate patches whose pairing was set (hash and name)
+		std::set<std::string> applied;       // the frame-rate patches whose pairing is in pairing_words (hash and name)
 		std::string pairing_words;           // "Unlock FPS (Vblank Rate 60 -> 120)", for the session report
 		size_t shipped_added = 0;            // patches the shipped database added
 		size_t shipped_duplicates = 0;       // ... repeated what the person's own files hold (not logged one by one)
@@ -73,6 +73,9 @@ namespace
 	// PS5SX3 TB22: what the executable that loads on this thread gets (ps5_patch_load_from_savestate, set by PPUModule.cpp around its apply() calls;
 	// ps5_patch_rows.h, patches_at_load). A thread's own: ppu_precompile loads other executables on its worker while the game boots.
 	thread_local ps5::patchdefaults::load_patches t_load = ps5::patchdefaults::load_patches::all;
+
+	// PS5SX3 (AI-assisted): what loads on this thread is only compiled ahead (ps5_patch_load_virtual).
+	thread_local bool t_virtual = false;
 
 	// PS5SX3 TB8: the patches applied since take_applied() was last called (the session log's "[PATCHES] applied:" line).
 	std::vector<ps5::patchdefaults::applied_patch> s_applied;
@@ -320,6 +323,7 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 void ps5_patch_exec_loaded(u32 spu_images);
 bool ps5_patch_borrow(const std::string& hash, const std::string& description);
 void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches);
+bool ps5_patch_load_virtual(bool virtual_load);
 bool ps5_patch_load_skips(const std::string& hash, const std::string& description);
 
 // PS5SX3 TB22: PPUModule.cpp, around the apply() calls of an executable that loads (and of the SPU programs inside it): from a savestate without
@@ -327,6 +331,13 @@ bool ps5_patch_load_skips(const std::string& hash, const std::string& descriptio
 void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches)
 {
 	t_load = ps5::patchdefaults::patches_at_load(from_savestate, savestate_patches);
+}
+
+// PS5SX3 (AI-assisted): PPUModule.cpp, while a program, a module or an overlay loads: at a game's first start ppu_precompile loads the other ones of its
+// folders to compile them ahead, patched as they will run. None of these patches goes into the game that runs meanwhile (ps5_patch_applied).
+bool ps5_patch_load_virtual(bool virtual_load)
+{
+	return std::exchange(t_virtual, virtual_load);
 }
 
 // apply(): whether a patch that is on stays out of the executable that loads on this thread (a savestate's: not one of the required rows).
@@ -494,10 +505,20 @@ void ps5_patch_defaults_fill(patch_engine::patch_map& config_map)
 	}
 }
 
-// apply(): a patch was applied. A frame-rate patch of the list brings its settings (once per boot and patch). PS5SX3 TB8: every one is kept
-// for the session log's "[PATCHES] applied:" line (take_applied).
+// apply(): a patch was applied. A frame-rate patch of the list brings its settings, each time a program with it is loaded to run: RPCS3 reads the
+// configuration anew before every one (a program the game starts, Restart Game), so they are the game's own again by then. PS5SX3 TB8: every patch
+// is kept for the session log's "[PATCHES] applied:" line (take_applied).
+//
+// PS5SX3 (AI-assisted): up to 1.0 they were set once for a start from the shelf, and a program that was only compiled ahead used that up. Resistance:
+// Fall of Man's campaign, a program of its own, then ran its "Unlock FPS" with Vblank Rate 60, as every game with such a patch did after Restart Game:
+// at 30 fps in 66 of 67 such boots of 1.0's reports (58 consoles).
 void ps5_patch_applied(const std::string& hash, const std::string& description, const std::string& patch_version)
 {
+	if (t_virtual)
+	{
+		return; // (its patches count when it is loaded to run)
+	}
+
 	std::lock_guard lock(s_mutex);
 	const std::string serial = Emu.GetTitleID();
 	const std::string version = Emu.GetAppVersion(); // (the executable's that is loading: an update's, and again after a game starts another one)
@@ -573,7 +594,7 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 
 	const ps5::patchdefaults::row* r = ps5::patchdefaults::find_row(s_boot.pairable, hash, description, serial, version);
 
-	if (!r || !s_boot.applied.insert(hash + "\n" + description).second)
+	if (!r)
 	{
 		return;
 	}
@@ -616,7 +637,11 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		words += (words.empty() ? "" : "; ") + line;
 	}
 
-	s_boot.pairing_words += (s_boot.pairing_words.empty() ? "" : " | ") + description + " (" + words + ")";
+	if (s_boot.applied.insert(hash + "\n" + description).second)
+	{
+		s_boot.pairing_words += (s_boot.pairing_words.empty() ? "" : " | ") + description + " (" + words + ")";
+	}
+
 	ps5::log::info("PAT", "frame-rate patch \"%s\" applied (%s %s): settings %s", description.c_str(), serial.c_str(), version.c_str(), words.c_str());
 }
 

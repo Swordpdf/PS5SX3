@@ -15,7 +15,8 @@
 //                            repetition is counted instead of logged (up to 2,218 lines in RPCS3.log, which a session report embeds);
 //   apply()                  ps5_patch_applied: a patch was applied; when it is a frame-rate patch of the list its pairing (Vblank Rate, Frame limit,
 //                            Clocks scale, Vblank NTSC Fixup) is set, over the game's other defaults. So the settings are set exactly when the patch
-//                            runs (not for another version of the game, not when the person turned the patch off), and logged "old -> new".
+//                            runs (not for another version of the game, not when the person turned the patch off), and logged "old -> new". PS5SX3:
+//                            each time a program with the patch is loaded to run; not when ppu_precompile only compiles it ahead.
 //
 // Whether the list is used for a game is decided by the launcher before the game boots (set_plan): not for a game with a configuration file of its own,
 // not when the game's "Recommended settings" are off, not with config/no-game-defaults.txt, config/no-default-patches.txt (config/no-fps-defaults.txt:
