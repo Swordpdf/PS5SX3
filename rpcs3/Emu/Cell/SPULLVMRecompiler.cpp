@@ -11042,7 +11042,15 @@ public:
 			const auto stack1 = eval(stack0 + 8);
 			const auto rel_ptr = m_ir->CreateSub(m_ir->CreatePtrToInt(pfunc->chunk, get_type<u64>()), m_ir->CreatePtrToInt(get_segment_base(), get_type<u64>()));
 			const auto ptr_plus_op = m_ir->CreateOr(m_ir->CreateShl(rel_ptr, 32), m_ir->getInt64(m_next_op));
-			const auto base_plus_pc = m_ir->CreateOr(m_ir->CreateShl(m_ir->CreateZExt(m_base_pc, get_type<u64>()), 32), m_ir->getInt64(m_pos + 4));
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): the address the call returns to where the program runs now, as in $lr (and in the ASMJIT
+			// recompiler). m_pos + 4 is the address where the program was compiled: a program that the game moved in the local storage
+			// (inFamous places its code behind each job's data) never found its note, and every return took the way through the dispatcher.
+			const auto link_pc = m_ir->CreateZExt(m_ir->CreateAnd(get_pc(m_pos + 4), 0x3fffc), get_type<u64>());
+#else
+			const auto link_pc = m_ir->getInt64(m_pos + 4);
+#endif
+			const auto base_plus_pc = m_ir->CreateOr(m_ir->CreateShl(m_ir->CreateZExt(m_base_pc, get_type<u64>()), 32), link_pc);
 			m_ir->CreateStore(ptr_plus_op, _ptr(m_thread, stack0.value));
 			m_ir->CreateStore(base_plus_pc, _ptr(m_thread, stack1.value));
 		}
