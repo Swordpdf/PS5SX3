@@ -16,7 +16,8 @@
 //   <UTC date>-<time>_<title ID>.csv   one row a second (written five at a time): state, fps, frames, frame times (average, median, longest), dropped frames
 //                                      (longer than one and a half times the second's median and 4 ms more), stutters, the process's CPU
 //                                      in cores and by kind of thread (PPU, SPU, RSX, compilers, audio, other, and what the program's
-//                                      list of threads does not account for: the driver's and the console's), the busiest thread,
+//                                      list of threads does not account for: the driver's and the console's; up to 1.0 the compilers that
+//                                      work during a game counted as PPU, SPU and RSX: ps5_sessionlog_rows.h kind_of), the busiest thread,
 //                                      direct memory (the program's own allocations: guest memory, the title heap, the GPU driver's),
 //                                      flexible memory free, the largest free block of direct memory, RPCS3's GPU memory and the
 //                                      allocator's load, and what the row itself cost; TB6, at the end: the renderer's pipelines, its

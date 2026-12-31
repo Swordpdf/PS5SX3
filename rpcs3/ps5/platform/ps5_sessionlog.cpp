@@ -135,60 +135,6 @@ namespace ps5::sessionlog
 			return "?";
 		}
 
-		enum kind : u32
-		{
-			k_ppu,
-			k_spu,
-			k_rsx,
-			k_compile,
-			k_audio,
-			k_other,
-			k_count
-		};
-
-		kind kind_of(const char* name)
-		{
-			const std::string_view n(name);
-
-			// A guest thread first: games name their own threads "Workers_0" and the like (The Darkness), which are not compiles.
-			if (n.starts_with("PPU["))
-			{
-				return k_ppu;
-			}
-
-			if (n.starts_with("SPU["))
-			{
-				return k_spu;
-			}
-
-			if (n.find("Worker") != umax || n.find("ompil") != umax || n.find("LLVM") != umax || n.find("Decompiler") != umax)
-			{
-				return k_compile;
-			}
-
-			if (n.starts_with("PPU"))
-			{
-				return k_ppu;
-			}
-
-			if (n.starts_with("SPU"))
-			{
-				return k_spu;
-			}
-
-			if (n.starts_with("rsx") || n.starts_with("RSX"))
-			{
-				return k_rsx;
-			}
-
-			if (n.find("udio") != umax)
-			{
-				return k_audio;
-			}
-
-			return k_other;
-		}
-
 		struct minute_acc
 		{
 			double start_s = 0;
@@ -673,6 +619,7 @@ namespace ps5::sessionlog
 			const double cores = s.last_cpu_s >= 0 && cpu_s >= 0 ? std::max(0.0, (cpu_s - s.last_cpu_s) / span_s) : 0.0;
 			s.last_cpu_s = cpu_s;
 			std::array<double, k_count> by_kind{};
+			double workers = 0, pipeline_workers = 0; // of k_compile: is_compile_worker()'s, and those among them named "RSX..."
 			double listed = 0, busiest = 0;
 			std::string busiest_name;
 
@@ -705,6 +652,12 @@ namespace ps5::sessionlog
 					by_kind[kind_of(acc.name)] += c;
 					listed += c;
 
+					if (is_compile_worker(acc.name))
+					{
+						workers += c;
+						pipeline_workers += acc.name[0] == 'R' ? c : 0.0;
+					}
+
 					if (c > busiest)
 					{
 						busiest = c;
@@ -720,11 +673,12 @@ namespace ps5::sessionlog
 
 			// PS5SX3 TB19: the second for frame generation's Auto (ps5_launcher_framegen.h, gameplay_second): judged only when it was play. Without
 			// the threads' clocks (the first row has no deltas yet) unknown: Auto judges every second, as before.
+			// It keeps the two numbers its limits were chosen with, the compile workers among the RSX, SPU and PPU threads (kind_of).
 			if (s_settings.threads && !s.scripted && s.samples > 1)
 			{
 				const double since_first = s.first_frame ? at_s - span_s - s.first_frame_s : -1.0;
-				g_last_second.store(static_cast<u8>(ps5::launcher::gameplay_second(state == run_state::running, since_first, by_kind[k_rsx],
-					by_kind[k_compile])), std::memory_order_relaxed);
+				g_last_second.store(static_cast<u8>(ps5::launcher::gameplay_second(state == run_state::running, since_first, by_kind[k_rsx] + pipeline_workers,
+					by_kind[k_compile] - workers)), std::memory_order_relaxed);
 			}
 
 			if (s.samples > 1)

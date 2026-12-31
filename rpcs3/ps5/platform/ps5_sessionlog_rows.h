@@ -18,11 +18,76 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace ps5::sessionlog
 {
+	// The kinds of threads that the CPU columns tell apart (cpu_ppu ... cpu_other).
+	enum thread_kind : std::uint32_t
+	{
+		k_ppu,
+		k_spu,
+		k_rsx,
+		k_compile,
+		k_audio,
+		k_other,
+		k_count
+	};
+
+	// The compilers that work while a game runs. Their names are short: "RSX.W3" (pipelines, VKPipelineCompiler.cpp), "SPUW.2" (SPU code,
+	// SPUCommonRecompiler.cpp), "PPUW.1.5" (PPU code, PPUThread.cpp); ps5_thread.cpp's pin rules know the same three. Up to 1.0 they counted as
+	// RSX, SPU and PPU: cpu_compile stayed at 0.00 while a game compiled, and cpu_rsx went well over the one core that the RSX thread can use.
+	// A thread that saves the pipelines made during a game ("RSX Cache Writer") belongs to them: it has work when they have.
+	inline bool is_compile_worker(std::string_view name)
+	{
+		return name.starts_with("RSX.W") || name.starts_with("SPUW.") || name.starts_with("PPUW.") || name == "RSX Cache Writer";
+	}
+
+	inline thread_kind kind_of(std::string_view name)
+	{
+		constexpr auto none = std::string_view::npos;
+
+		// A guest thread first: games name their own threads "Workers_0" and the like (The Darkness), which are not compiles.
+		if (name.starts_with("PPU["))
+		{
+			return k_ppu;
+		}
+
+		if (name.starts_with("SPU["))
+		{
+			return k_spu;
+		}
+
+		if (is_compile_worker(name) || name.find("Worker") != none || name.find("ompil") != none || name.find("LLVM") != none || name.find("Decompiler") != none)
+		{
+			return k_compile;
+		}
+
+		if (name.starts_with("PPU"))
+		{
+			return k_ppu;
+		}
+
+		if (name.starts_with("SPU"))
+		{
+			return k_spu;
+		}
+
+		if (name.starts_with("rsx") || name.starts_with("RSX"))
+		{
+			return k_rsx;
+		}
+
+		if (name.find("udio") != none)
+		{
+			return k_audio;
+		}
+
+		return k_other;
+	}
+
 	struct thread_acc
 	{
 		char name[64]{};
