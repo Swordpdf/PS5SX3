@@ -1,12 +1,14 @@
 # Resonance of Fate (NPJB90223, End of Eternity t.A.B demo, Japan). Shipped with the title: the launcher writes these into the game's custom configuration, with the
 # options chosen for the game over them; a configuration file you made yourself is never replaced.
-# PS5SX3 TB16.5: the game freezes after its intro cutscene with the SPU recompiler (a black screen, the game still running: SPURS
-# kernels busy, rsx::thread waiting, no flip). Two PS5 runs stopped there at the same point, about 110 s after the first frame: TB3
-# NPUB31205 (PSN, FW 13.09) and TB16.3 BLES00789 (disc .dec.iso, FW 10.20). Upstream RPCS3 issue #19860 ("freezes
-# after the intro cutscene with SPU LLVM"): the game's SPU code races its own MFC transfers (PR #8514, "Resonance Of Fate: Intro ->
-# Ingame", MFC commands shuffling, then only in the SPU interpreters); SPU LLVM got it in upstream PR #19873 (2026-10-19), which this
-# build does not have. RPCS3's config database sets "SPU Decoder: Interpreter (dynamic)" for BLES00789, BLUS30484, NPEB01348 and
-# NPJB90223 (and for BLJM60187 with "MFC Commands Shuffling Limit: 1", which game_configs_wiki has); make-wiki-configs.py leaves
-# decoders out, so it never reached the PS5. Expect it to run slower than with the recompiler.
+# With the SPU recompiler alone the game freezes after its intro cutscene (a black screen, the game still running: SPURS kernels busy,
+# rsx::thread waiting, no flip): two PS5 runs, about 110 s after the first frame (TB3 NPUB31205, FW 13.09; TB16.3 BLES00789, FW 10.20). Its SPU
+# code races its own MFC transfers (upstream RPCS3 issue #19860, PR #8514). TB16.5 to 1.0 had the dynamic interpreter, as RPCS3's config
+# database (BLES00789, BLUS30484, NPEB01348, NPJB90223; BLJM60187 with the option below): the game goes on after the film, parts of it at 6
+# to 13 fps, and of the 8 sessions of 1.0 (4 consoles, 34 to 138 s) the longest stopped all the same, the SPURS kernels busy and no flip.
+# The recompiler with "MFC Commands Shuffling Limit: 1" ("Delay each odd MFC command" in RPCS3) instead: every other transfer waits a moment,
+# as on a PS3. Upstream PR #19873, which this build has, brought that to the recompiler and closed the issue ("goes ingame now without
+# immediately freezing"; "much better" speed, still uneven). Not yet run on a PS5: if a report shows the black screen again, SPU Decoder:
+# "Interpreter (dynamic)" is the way back.
 Core:
-  SPU Decoder: "Interpreter (dynamic)"
+  SPU Decoder: "Recompiler (LLVM)"
+  MFC Commands Shuffling Limit: 1
