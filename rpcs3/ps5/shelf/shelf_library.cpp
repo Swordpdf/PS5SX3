@@ -65,7 +65,8 @@ namespace shelf
 
 	bool is_ps3_product_id(const std::string& id)
 	{
-		if (id.size() != 9 || !(id.compare(0, 2, "BC") == 0 || id.compare(0, 2, "BL") == 0 || id.compare(0, 2, "NP") == 0))
+		if (id.size() != 9 || !(id.compare(0, 2, "BC") == 0 || id.compare(0, 2, "BL") == 0 || id.compare(0, 2, "NP") == 0 || id.compare(0, 4, "MRTC") == 0 ||
+			id.compare(0, 2, "HC") == 0 || id.compare(0, 2, "HL") == 0 || id.compare(0, 2, "HP") == 0))
 		{
 			return false;
 		}

@@ -63,9 +63,11 @@ namespace shelf
 	std::string region_of(const std::string& title_id);
 
 	// PS5SX3 TB16.2: a title ID of a PS3 product Sony gave out: a disc's (BCUS98232, BLES00322) or a PSN title's (NPUB30391, PS1 and PSP
-	// classics too): two letters BC, BL or NP, two more letters, five digits. Such a game needs the PS3 firmware (without it every firmware
-	// library runs as RPCS3's HLE, and TB16's games crashed at boot); a test program or homebrew (no title ID, or one of its own such as
-	// RPCS30001, NP0APOLLO, BREW00083) is started without it.
+	// classics too): two letters BC, BL or NP, two more letters, five digits; after 1.0 also MRTC and five digits, a disc sold in several
+	// regions (MRTC00003, Final Fantasy XIII, which crashed at every start without the firmware instead of being held back), and HC, HL and HP
+	// instead of BC, BL and NP, the ID a converted game gets (HLES01195, HPEA00143: all 14 such IDs in the reports of 1.0 are PS3 games). Such a game
+	// needs the PS3 firmware (without it every firmware library runs as RPCS3's HLE, and TB16's games crashed at boot); a test program or
+	// homebrew (no title ID, or one of its own such as RPCS30001, NP0APOLLO, BREW00083) is started without it.
 	bool is_ps3_product_id(const std::string& title_id);
 
 	// PS5SX3 TB18.1: a PS1 Classic installed from its package: dev_hdd0/game/<ID> with a PARAM.SFO of category 1P and USRDIR/ISO.BIN.EDAT (the
