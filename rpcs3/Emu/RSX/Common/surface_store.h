@@ -81,6 +81,17 @@ namespace rsx
 		u64 cache_tag = 1ull; // Use 1 as the start since 0 is default tag on new surfaces
 		u64 write_tag = 1ull;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the shared tag when the operation in progress began (a draw, a clear, a blit, one target of a scale change). A target
+		// touched since then is in use by it: running out of memory leaves its images alone (vk::surface_cache::handle_memory_pressure).
+		u64 ps5_operation_tag = 0;
+
+		void ps5_begin_operation()
+		{
+			ps5_operation_tag = g_rsx_shared_tag.load();
+		}
+#endif
+
 		// Amount of virtual PS3 memory tied to allocated textures
 		u64 m_active_memory_used = 0;
 
@@ -1857,6 +1868,9 @@ namespace rsx
 
 				for (auto& surface : surfaces_to_clone)
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					ps5_begin_operation();
+#endif
 					// Enqueue the memory transfer
 					surface_storage_type sink{};
 					deferred_clipped_region<surface_type> copy{};

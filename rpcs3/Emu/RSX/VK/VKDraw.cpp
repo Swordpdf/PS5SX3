@@ -1692,6 +1692,10 @@ void VKGSRender::ps5_oom_round_end(u64 vk_bytes_before)
 
 void VKGSRender::begin()
 {
+#ifdef RPCS3_PLATFORM_PS5
+	m_rtts.ps5_begin_operation();
+#endif
+
 	// Save shader state now before prefetch and loading happens
 	m_interpreter_state = (m_graphics_state.load() & rsx::pipeline_state::invalidate_pipeline_bits);
 

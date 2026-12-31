@@ -444,6 +444,37 @@ namespace vk
 
 	bool surface_cache::handle_memory_pressure(vk::command_buffer& cmd, rsx::problem_severity severity)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the resolve images below are destroyed by the hard sync that follows. An allocation can fail in the middle of a draw's
+		// texture lookup or copy, which holds pointers to the resolve images of its targets: it went on with deleted images and crashed right after
+		// "Renderer ran out of video memory but successfully recovered". What the operation in progress has touched keeps its resolve image.
+		std::vector<const vk::render_target*> ps5_in_use;
+
+		if (severity >= rsx::problem_severity::fatal)
+		{
+			const auto gather = [&](auto& list, const utils::address_range32& range)
+			{
+				for (auto it = list.begin_range(range); it != list.end(); ++it)
+				{
+					const auto& rtt = it->second;
+
+					if (rtt->resolve_surface && std::max(rtt->last_rw_access_tag, rtt->ps5_barrier_tag) >= ps5_operation_tag)
+					{
+						ps5_in_use.push_back(rtt.get());
+					}
+				}
+			};
+
+			gather(m_render_targets_storage, m_render_targets_memory_range);
+			gather(m_depth_stencil_storage, m_depth_stencil_memory_range);
+		}
+
+		const auto ps5_is_in_use = [&](const std::unique_ptr<vk::render_target>& rtt)
+		{
+			return std::find(ps5_in_use.begin(), ps5_in_use.end(), rtt.get()) != ps5_in_use.end();
+		};
+#endif
+
 		bool any_released = rsx::surface_store<surface_cache_traits>::handle_memory_pressure(cmd, severity);
 
 		if (severity >= rsx::problem_severity::fatal)
@@ -459,6 +490,12 @@ namespace vk
 				for (auto it = list.begin_range(range); it != list.end(); ++it)
 				{
 					auto& rtt = it->second;
+#ifdef RPCS3_PLATFORM_PS5
+					if (ps5_is_in_use(rtt))
+					{
+						continue;
+					}
+#endif
 					if (!rtt->spill_request_tag || rtt->spill_request_tag < rtt->last_rw_access_tag)
 					{
 						// We're not going to be spilling into system RAM. If a MSAA resolve target exists, remove it to save memory.
@@ -495,7 +532,7 @@ namespace vk
 				}
 
 #ifdef RPCS3_PLATFORM_PS5
-				if (surface->has_refs())
+				if (surface->has_refs() || ps5_is_in_use(surface))
 				{
 					// PS5SX3 TB16: no spill on the PS5 (ps5_surface_budget above): its copy would need more of the same memory. Another target
 					// still reads from this one; trim_invalidated_resources (severe and fatal) collapses that read, and trim() frees it after.
@@ -1393,6 +1430,10 @@ namespace vk
 			spill_request_tag = 0;
 			return;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_barrier_tag = rsx::g_rsx_shared_tag.load();
+#endif
 
 		const bool is_depth = is_depth_surface();
 		const bool read_buffers_config = is_depth ? !!g_cfg.video.read_depth_buffer : !!g_cfg.video.read_color_buffers;

@@ -119,6 +119,9 @@ namespace vk
 		u64 frame_tag = 0;              // frame id when invalidated, 0 if not invalid
 		u64 last_rw_access_tag = 0;     // timestamp when this object was last used
 		u64 spill_request_tag = 0;      // timestamp when spilling was requested
+#ifdef RPCS3_PLATFORM_PS5
+		u64 ps5_barrier_tag = 0;        // timestamp of the last memory barrier (surface_store::ps5_operation_tag)
+#endif
 		bool is_bound = false;          // set when the surface is bound for rendering
 
 		using drawable_surface_t::drawable_surface_t;
