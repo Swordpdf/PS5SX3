@@ -2692,7 +2692,10 @@ namespace rsx
 					// Subpixel offset so that (X + bias) * scale will round correctly.
 					// This is done to work around fdiv precision issues in some GPUs (NVIDIA)
 					// We apply the simplification where (x + bias) * z = xz + zbias here.
-					constexpr auto subpixel_bias = 0.01f;
+					// PS5SX3 (AI-assisted): a shader that blends the texels itself (floor and fraction of the same coordinate) gets the next texel in the last
+					// hundredth before each edge: a grid of thin lines, as on the water of Killzone 3 and Resistance 2 (upstream #20210). A thousandth is still
+					// enough for the rounding at every size of a 3D texture (at most 512). Only for these: they were never read right before.
+					const f32 subpixel_bias = (sampler_descriptors[i]->image_type == rsx::texture_dimension_extended::texture_dimension_3d) ? 0.001f : 0.01f;
 					current_fragment_program.texture_params[i].bias[0] += (subpixel_bias * current_fragment_program.texture_params[i].scale[0]);
 					current_fragment_program.texture_params[i].bias[1] += (subpixel_bias * current_fragment_program.texture_params[i].scale[1]);
 					current_fragment_program.texture_params[i].bias[2] += (subpixel_bias * current_fragment_program.texture_params[i].scale[2]);
