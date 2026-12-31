@@ -79,6 +79,65 @@ namespace rsx
 
 		backend_storage& m_storage;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: calls store() for the pipelines made while the game runs (store_async, AI-assisted)
+		class store_thread
+		{
+			struct entry
+			{
+				pipeline_storage_type pipeline;
+				RSXVertexProgram vp;
+				RSXFragmentProgram fp;
+			};
+
+			shaders_cache& m_cache;
+			lf_queue<entry> m_queue;
+
+		public:
+			static constexpr auto thread_name = "RSX Cache Writer"sv;
+
+			explicit store_thread(shaders_cache& cache)
+				: m_cache(cache)
+			{
+			}
+
+			void add(const pipeline_storage_type& pipeline, const RSXVertexProgram& vp, const RSXFragmentProgram& fp)
+			{
+				m_queue.push(entry{ pipeline, vp, RSXFragmentProgram::clone(fp) });
+			}
+
+			void operator()()
+			{
+				usz dropped = 0;
+
+				while (thread_ctrl::state() != thread_state::aborting)
+				{
+					for (auto&& e : m_queue.pop_all())
+					{
+						if (thread_ctrl::state() == thread_state::aborting)
+						{
+							// The renderer is gone: the stop does not wait for the rest (a pipeline that is not saved is made again next time)
+							dropped++;
+							continue;
+						}
+
+						m_cache.store(e.pipeline, e.vp, e.fp);
+					}
+
+					thread_ctrl::wait_on(m_queue);
+				}
+
+				if (dropped)
+				{
+					rsx_log.notice("shaders_cache: %u pipeline(s) not saved, the renderer is stopping", dropped);
+				}
+			}
+		};
+
+		// Last, so that it stops before anything it uses is destroyed
+		std::unique_ptr<named_thread<store_thread>> m_store_thread;
+#endif
+
 		static std::string get_message(u32 index, u32 processed, u32 entry_count)
 		{
 			return fmt::format("%s pipeline object %u of %u", index == 0 ? "Loading" : "Compiling", processed, entry_count);
@@ -225,6 +284,13 @@ namespace rsx
 					root_path = std::move(cache_path) + "shaders_cache/";
 				}
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (!root_path.empty())
+			{
+				m_store_thread = std::make_unique<named_thread<store_thread>>(*this);
+			}
+#endif
 		}
 
 		template <typename... Args>
@@ -291,6 +357,23 @@ namespace rsx
 			dlg->refresh();
 			dlg->close();
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		/**
+		* PS5SX3: store() on a thread of its own (AI-assisted).
+		*
+		* A worker of the pipeline compiler stored the pipeline it had just made before the renderer could use it, and took its next job only
+		* after that. The up to three small files take the console 22 ms (median, with nothing else waiting; 14 to 164 ms a pipeline in a burst,
+		* by console), and the driver answers most requests in 0.1 ms: the objects were missing longer for the files than for the shaders.
+		*/
+		void store_async(const pipeline_storage_type& pipeline, const RSXVertexProgram& vp, const RSXFragmentProgram& fp)
+		{
+			if (m_store_thread)
+			{
+				m_store_thread->add(pipeline, vp, fp);
+			}
+		}
+#endif
 
 		void store(const pipeline_storage_type &pipeline, const RSXVertexProgram &vp, const RSXFragmentProgram &fp)
 		{

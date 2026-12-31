@@ -639,7 +639,11 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 		[this](const vk::pipeline_props& props, const RSXVertexProgram& vp, const RSXFragmentProgram& fp)
 		{
 			// Program was linked or queued for linking
+#ifdef RPCS3_PLATFORM_PS5
+			m_shaders_cache->store_async(props, vp, fp);
+#else
 			m_shaders_cache->store(props, vp, fp);
+#endif
 		}
 	);
 
