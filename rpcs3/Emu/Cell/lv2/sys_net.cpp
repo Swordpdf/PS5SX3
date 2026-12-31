@@ -729,7 +729,8 @@ error_code sys_net_bnet_getsockopt(ppu_thread& ppu, s32 s, s32 level, s32 optnam
 	switch (level)
 	{
 	case SYS_NET_SOL_SOCKET:
-		sys_net.warning("sys_net_bnet_getsockopt(s=%d, level=SYS_NET_SOL_SOCKET, optname=%s, optval=*0x%x, optlen=%u)", s, static_cast<lv2_socket_option>(optname), optval, optlen);
+		// PS5SX3 (AI-assisted, 2026-12-31): asked for in a loop by some games (Space Marine, 93 times a second): not a line each time
+		(optname == SYS_NET_SO_ERROR ? sys_net.trace : sys_net.warning)("sys_net_bnet_getsockopt(s=%d, level=SYS_NET_SOL_SOCKET, optname=%s, optval=*0x%x, optlen=%u)", s, static_cast<lv2_socket_option>(optname), optval, optlen);
 		break;
 	case SYS_NET_IPPROTO_TCP:
 		sys_net.warning("sys_net_bnet_getsockopt(s=%d, level=SYS_NET_IPPROTO_TCP, optname=%s, optval=*0x%x, optlen=%u)", s, static_cast<lv2_tcp_option>(optname), optval, optlen);
