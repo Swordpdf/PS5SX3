@@ -10997,6 +10997,19 @@ public:
 		BR(op);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): forget the return chunk that an earlier call left in the stack mirror at the current $sp. For the
+	// calls which leave none themselves: those of the first-run stage (spu_fast), and those whose return address is not part of their
+	// program. The return from such a call could otherwise go to the earlier call's chunk (add_block_indirect), although another program
+	// has been loaded since: it compares only the return address and the first instruction there, and SPURS tasks share their start code.
+	// Killzone 2 then ran one task's start code inside another task and ended at "Unknown STOP code: 0x0", in a game's first minutes only.
+	void clear_stack_mirror()
+	{
+		const auto stack0 = eval(zext<u64>(extract(get_reg_fixed(1), 3) & 0x3fff0) + ::offset32(&spu_thread::stack_mirror));
+		m_ir->CreateStore(splat<u64[2]>(-1).eval(m_ir), _ptr(m_thread, stack0.value));
+	}
+#endif
+
 	void set_link(spu_opcode_t op, u32 call_target = umax)
 	{
 		if (m_interp_magn)
@@ -11004,6 +11017,13 @@ public:
 			value_t<u32> next;
 			next.value = m_interp_pc_next;
 			set_vr(op.rt, insert(splat<u32[4]>(0), 3, next));
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (g_cfg.core.spu_block_size >= spu_block_size_type::mega)
+			{
+				clear_stack_mirror();
+			}
+#endif
 			return;
 		}
 
@@ -11026,6 +11046,13 @@ public:
 			m_ir->CreateStore(ptr_plus_op, _ptr(m_thread, stack0.value));
 			m_ir->CreateStore(base_plus_pc, _ptr(m_thread, stack1.value));
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		else if (g_cfg.core.spu_block_size >= spu_block_size_type::mega && call_target != m_pos + 4)
+		{
+			// Not for a call to the next instruction (reading the PC)
+			clear_stack_mirror();
+		}
+#endif
 
 #ifdef RPCS3_PLATFORM_PS5
 		// m35: in Safe mode the code after a call is another program, which the return reaches through the dispatcher and that
