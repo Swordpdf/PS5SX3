@@ -1521,7 +1521,18 @@ static error_code vdecOpen(ppu_thread& ppu, T type, U res, vm::cptr<CellVdecCb> 
 	// Run thread
 	vm::var<u64> _tid;
 	vm::var<char[]> _name = vm::make_str("HLE Video Decoder");
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: when the game has no memory left for the thread's stack it gets an error, as from the PS3's own library, and is not ended by a null
+	// pointer. (AI-assisted)
+	if (const s32 err = ppu_execute<&sys_ppu_thread_create>(ppu, +_tid, 0x10000, vid, +res->ppuThreadPriority, +res->ppuThreadStackSize, SYS_PPU_THREAD_CREATE_INTERRUPT, +_name))
+	{
+		cellVdec.error("A video could not be opened: its thread could not be made (0x%x)", static_cast<u32>(err));
+		idm::remove<vdec_context>(vid);
+		return CELL_VDEC_ERROR_FATAL;
+	}
+#else
 	ppu_execute<&sys_ppu_thread_create>(ppu, +_tid, 0x10000, vid, +res->ppuThreadPriority, +res->ppuThreadStackSize, SYS_PPU_THREAD_CREATE_INTERRUPT, +_name);
+#endif
 	*handle = vid;
 
 	const auto thrd = idm::get_unlocked<named_thread<ppu_thread>>(static_cast<u32>(*_tid));
