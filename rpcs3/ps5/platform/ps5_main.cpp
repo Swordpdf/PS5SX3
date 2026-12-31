@@ -2071,6 +2071,7 @@ namespace
 		static constexpr u32 c_max_compile_toasts = 30;
 		static constexpr double c_quiet_s = 60.0; // no frame at all after this long is worth saying
 		static constexpr double c_compile_period_s = 30.0; // how often the compile progress is said while no frame has flipped
+		static constexpr double c_compile_still_s = 10.0; // later: the picture stands still for so long before it is said
 
 		std::string m_name; // for the notifications
 		clock::time_point m_start;
@@ -2084,6 +2085,9 @@ namespace
 		double m_quiet_next = c_quiet_s;
 		double m_compile_next = 15.0;
 		u32 m_compile_toasts = 0;
+		clock::time_point m_still_since; // the picture stands still since then, or as good as
+		u64 m_still_frames = 0;          // the frames before that
+		double m_still_next = c_compile_still_s;
 
 		static u64 flips()
 		{
@@ -2170,6 +2174,15 @@ namespace
 
 			m_frames = frames;
 
+			// RPCS3-PS5 (AI-assisted): a few frames between two compiles do not count as a picture that moves (Castlevania: Harmony of Despair
+			// compiles for minutes, about 8 s for each library, and shows 5 frames in between): more than one a second do, or more than 20
+			if (!m_first || frames < m_still_frames || static_cast<double>(frames - m_still_frames) > std::min(seconds_between(m_still_since, now), 20.0))
+			{
+				m_still_since = now;
+				m_still_frames = frames;
+				m_still_next = c_compile_still_s;
+			}
+
 			const double since_start = seconds_between(m_start, now);
 
 			if (!m_first)
@@ -2208,6 +2221,15 @@ namespace
 				}
 
 				return;
+			}
+
+			// RPCS3-PS5 (AI-assisted): a game that starts a new part of itself is compiled first, sometimes for minutes, and RPCS3's own note about
+			// it is gone after 20 s. In 13 of 1.0's freeze reports (11 consoles) that was the only stop, and the player left before it was over.
+			if (const double still = seconds_between(m_still_since, now); still >= m_still_next && compile_progress())
+			{
+				m_still_next = still + c_compile_period_s;
+				say(fmt::format("RPCS3 %s: %s. The picture may stand still until this is done; it is needed only once.", m_name, compile_state()),
+					m_compile_toasts++ < c_max_compile_toasts);
 			}
 
 			if (const double window = seconds_between(m_window_start, now); window >= m_period)
