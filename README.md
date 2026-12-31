@@ -252,6 +252,10 @@ The PS5 code is in [`rpcs3/ps5/`](rpcs3/ps5/), and the build scripts are in [`to
 
 PS5SX3 is made by **Phillow** ([@Phi10w](https://x.com/Phi10w)), **Bushigan** ([@Bushigan](https://x.com/Bushigan)) and **sword** ([@sword_pdf](https://x.com/sword_pdf)), with menu icons by **sl1kz**.
 
+Contributors:
+
+- **[gervasigretzner17-maker](https://github.com/gervasigretzner17-maker):** support for real Buzz! buzzers.
+
 It stands on the work of:
 
 - **The RPCS3 team and contributors:** RPCS3 itself, RPCN, the per-game settings and the patch database.
