@@ -5774,9 +5774,10 @@ std::pair<std::optional<error_code>, shared_ptr<score_transaction_ctx>> get_scor
 		{
 			if (trans_ctx->thread.joinable())
 			{
-				// The thread needs the lock to end (AI-assisted)
+				// The thread needs the lock to end. It is taken out first: only one thread of the game may wait for it (AI-assisted)
+				std::thread ended = std::move(trans_ctx->thread);
 				lock.unlock();
-				trans_ctx->thread.join();
+				ended.join();
 				lock.lock();
 			}
 
