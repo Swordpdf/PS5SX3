@@ -123,6 +123,7 @@ namespace ps5::gueststate::detail
 	inline u32 g_ppus, g_spus, g_spurses;
 	inline u32 g_left_out;
 	inline u32 g_resting_spus; // of groups that do not run
+	inline chip::place g_place; // what the graphics chip stands in
 
 	inline bool read_game(const safe_reader& reader, u64 address, void* to, u32 size)
 	{
@@ -685,7 +686,7 @@ namespace ps5::gueststate::detail
 		line(out.c_str());
 	}
 
-	inline void write_chip(void (*line)(const char*))
+	inline void write_chip(void (*line)(const char*), const safe_reader& reader)
 	{
 		for (u32 ms = 0; g_chip.answered != g_chip.asked && ms < c_chip_ms; ms++)
 		{
@@ -705,6 +706,18 @@ namespace ps5::gueststate::detail
 		}
 
 		line(out.c_str());
+
+		// The numbers the chip leaves lie in memory: no driver has to be asked for them
+		text at;
+		at.add("  guest GPU at: ");
+		add_place(at, g_place);
+
+		if (u32 now = 0; g_place.known && reader.read(const_cast<const u32*>(chip::g_recorder.sign()), &now, sizeof(now)))
+		{
+			at.add("; by now %u more", now - g_place.finished);
+		}
+
+		line(at.c_str());
 	}
 }
 
@@ -747,6 +760,7 @@ namespace ps5::gueststate
 		idm::select<named_thread<ppu_thread>>([](u32, named_thread<ppu_thread>& ppu) { copy_ppu(ppu); }, idm::unlocked);
 		idm::select<named_thread<spu_thread>>([&](u32, named_thread<spu_thread>& spu) { copy_spu(reader, spu); }, idm::unlocked);
 		const bool asked = ps5_ask_graphics_chip();
+		g_place = chip::g_recorder.look();
 
 		for (u32 i = 0; i < c_looks && g_spus; i++)
 		{
@@ -782,7 +796,7 @@ namespace ps5::gueststate
 
 		if (asked)
 		{
-			write_chip(line);
+			write_chip(line, reader);
 		}
 	}
 }

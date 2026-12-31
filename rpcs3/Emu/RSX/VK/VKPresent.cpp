@@ -3,6 +3,8 @@
 #ifdef RPCS3_PLATFORM_PS5
 void ps5_draw_caches_purge(); // VKVertexBuffers.cpp (m64, m67)
 #include "ps5/video/ps5_rsx_memory.h" // TB6
+#include "ps5/video/ps5_chip_pieces.h"
+#include "VKCommandStream.h"
 #endif
 #include "vkutils/buffer_object.h"
 #include "vkutils/memory.h"
@@ -654,6 +656,15 @@ vk::viewable_image* VKGSRender::get_present_source(/* inout */ vk::present_surfa
 void VKGSRender::flip(const rsx::display_flip_info_t& info)
 {
 #ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): from here on the graphics chip works on the finished picture's way to the screen (ps5/video/ps5_chip_pieces.h).
+	struct screen_work
+	{
+		void begin(VkCommandBuffer cmd, const char* part) { vk::ps5_chip_sign(cmd, ps5::chip::g_recorder.to_screen(cmd, part)); }
+		~screen_work() { ps5::chip::g_recorder.on_screen(); }
+	}
+	ps5_screen_work;
+	ps5_screen_work.begin(*m_current_command_buffer, "scaling");
+
 	// TB19.4: the descriptor pools of pipelines that have not drawn for a while go back (VKProgramPipeline.h).
 	vk::glsl::ps5_trim_descriptor_pools();
 #endif
@@ -1324,7 +1335,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 					fgs.generated = k;
 					fg.set_generated(k);
 				}
+				ps5_screen_work.begin(*m_current_command_buffer, "frame generation");
 				const bool made = fg.record(*m_current_command_buffer, fgs.reset_next);
+				ps5_screen_work.begin(*m_current_command_buffer, "copies and menus");
 				fgs.reset_next = false;
 
 				// m73b: the pacing. The game's frame interval in refreshes (n); the generated frame takes about half of it: once

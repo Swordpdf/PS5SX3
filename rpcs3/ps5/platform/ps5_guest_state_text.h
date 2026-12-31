@@ -17,6 +17,8 @@
 
 #include <unistd.h>
 
+#include "ps5/video/ps5_chip_pieces.h"
+
 namespace ps5::gueststate
 {
 	using u8 = std::uint8_t;
@@ -565,6 +567,92 @@ namespace ps5::gueststate
 		if (chip.drawing[0].unfinished || chip.copying[0].unfinished)
 		{
 			out.add("; 0.2 s later %u (%u) and %u (%u) not finished", chip.drawing[1].unfinished, chip.drawing[1].oldest, chip.copying[1].unfinished, chip.copying[1].oldest);
+		}
+	}
+
+	// "12/34"; "12/34 (interpreted)" when the shader interpreter drew for them, and without their numbers only that.
+	inline void add_programs(text& out, const chip::program& what)
+	{
+		if (what.vertex || what.fragment || !what.interpreted)
+		{
+			out.add("%u/%u%s", what.vertex, what.fragment, what.interpreted ? " (interpreted)" : "");
+			return;
+		}
+
+		out.add("(interpreted)");
+	}
+
+	// What the chip stands in (ps5/video/ps5_chip_pieces.h says what a piece is).
+	inline void add_place(text& out, const chip::place& place)
+	{
+		const chip::piece& at = place.at;
+
+		if (!place.known)
+		{
+			out.add("not known: the driver has no buffer markers, or the Vulkan Command Worker is on");
+			return;
+		}
+
+		if (place.finished >= place.given)
+		{
+			out.add("the chip has finished all %u pieces of drawing work recorded for it", place.given);
+			return;
+		}
+
+		out.add("the chip has finished %u of the %u pieces of drawing work recorded for it", place.finished, place.given);
+
+		if (!place.inside)
+		{
+			out.add(" (its numbers may come late: none was ever seen from inside of a command buffer)");
+		}
+
+		if (!place.kept)
+		{
+			out.add("; what the next one was is not kept any more");
+			return;
+		}
+
+		if (at.number == at.start)
+		{
+			out.add("; it has not begun with the command buffer that comes next (%u pieces)", place.last - at.start + 1);
+			return;
+		}
+
+		out.add("; it stands in piece %u of %u of a command buffer", at.number - at.start + 1, place.last - at.start + 1);
+
+		if (at.screen)
+		{
+			out.add(", on the finished picture's way to the screen (%s)", at.screen);
+		}
+
+		out.add(": %u draws, %u passes ended, %u compute jobs", at.draws, at.passes, at.jobs);
+
+		if (at.changes)
+		{
+			out.add("; drawn last to %ux%u, %u colour targets of format %u, depth format %u, %u samples; ", at.width, at.height, at.targets, at.colour, at.depth, at.samples);
+
+			if (at.first_draw && at.programs[0].interpreted)
+			{
+				out.add("the first draw ever with this pipeline of the shader interpreter, for program ");
+				add_programs(out, at.programs[0]);
+				return;
+			}
+
+			if (at.first_draw)
+			{
+				out.add("the first draw ever with this pipeline of program %u/%u (%llX.vp, %llX.fp)", at.programs[0].vertex, at.programs[0].fragment,
+					static_cast<unsigned long long>(at.files.vertex), static_cast<unsigned long long>(at.files.fragment));
+				return;
+			}
+
+			const u32 kept = std::size(at.programs);
+			out.add("its last programs of %u:", at.changes);
+
+			for (u32 i = at.changes; i > 0 && at.changes - i < kept; i--)
+			{
+				out.add(" ");
+				add_programs(out, at.programs[(i - 1) % kept]);
+			}
 		}
 	}
 }

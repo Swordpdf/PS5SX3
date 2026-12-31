@@ -2,6 +2,10 @@
 #include "shared.h"
 #include "util/logs.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_guest_state_text.h"
+#endif
+
 #ifndef _WIN32
 #include <signal.h>
 #endif
@@ -132,6 +136,14 @@ namespace vk
 		case VK_ERROR_DEVICE_LOST:
 			error_message = "Device lost (Driver crashed with unspecified error or stopped responding and recovered) (VK_ERROR_DEVICE_LOST)";
 			extra_info = retrieve_device_fault_info();
+#ifdef RPCS3_PLATFORM_PS5
+			{
+				// PS5SX3 (AI-assisted): what the graphics chip stood in, as in the report of a freeze (ps5/video/ps5_chip_pieces.h)
+				ps5::gueststate::text at;
+				ps5::gueststate::add_place(at, ps5::chip::g_recorder.look());
+				fmt::append(extra_info, "\nGPU at: %s", at.c_str());
+			}
+#endif
 			break;
 		case VK_ERROR_MEMORY_MAP_FAILED:
 			error_message = "Memory map failed (VK_ERROR_MEMORY_MAP_FAILED)";

@@ -271,6 +271,9 @@ private:
 
 	void begin_render_pass();
 	void close_render_pass();
+#ifdef RPCS3_PLATFORM_PS5
+	void ps5_chip_draw(); // VKDraw.cpp
+#endif
 	VkRenderPass get_render_pass();
 	void invalidate_render_pass();
 

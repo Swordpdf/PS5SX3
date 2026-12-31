@@ -3,6 +3,10 @@
 #include "shared.h"
 #include "sync.h"
 #include "util/logs.hpp"
+#ifdef RPCS3_PLATFORM_PS5
+#include "../VKCommandStream.h"
+#include "ps5/video/ps5_chip_pieces.h"
+#endif
 
 namespace vk
 {
@@ -113,6 +117,13 @@ namespace vk
 		is_open = true;
 
 		clear_state_cache();
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (ps5_is_drawing)
+		{
+			ps5_chip_sign(commands, ps5::chip::g_recorder.begin_buffer(commands));
+		}
+#endif
 	}
 
 	void command_buffer::end()
@@ -123,6 +134,9 @@ namespace vk
 			return;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_chip_sign(commands, ps5::chip::g_recorder.end_buffer(commands));
+#endif
 		CHECK_RESULT(vkEndCommandBuffer(commands));
 		is_open = false;
 	}

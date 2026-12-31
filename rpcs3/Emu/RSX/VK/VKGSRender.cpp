@@ -498,6 +498,10 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 		swapchain_unavailable = true;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	vk::ps5_chip_start(*m_device);
+#endif
+
 	// create command buffer...
 	m_command_buffer_pool.create((*m_device), m_device->get_graphics_queue_family());
 	m_primary_cb_list.create(m_command_buffer_pool, vk::command_buffer::access_type_hint::flush_only);
@@ -939,6 +943,9 @@ VKGSRender::~VKGSRender()
 
 	m_command_buffer_pool.destroy();
 	m_secondary_command_buffer_pool.destroy();
+#ifdef RPCS3_PLATFORM_PS5
+	vk::ps5_chip_stop();
+#endif
 
 	// Descriptors
 	vk::descriptors::flush();

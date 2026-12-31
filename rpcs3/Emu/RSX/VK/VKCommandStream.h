@@ -70,4 +70,14 @@ namespace vk
 	};
 
 	using driver_manager_thread = named_thread<driver_manager_t>;
+
+#ifdef RPCS3_PLATFORM_PS5
+	class render_device;
+
+	// PS5SX3 (AI-assisted): the graphics chip leaves numbers in memory as it goes, for the report of a freeze in which it does not come back
+	// (ps5/video/ps5_chip_pieces.h). start and stop: with the renderer, while the chip has nothing to do.
+	void ps5_chip_start(const vk::render_device& dev);
+	void ps5_chip_stop();
+	void ps5_chip_sign(VkCommandBuffer cmd, u32 number); // the chip is to write `number` when all before is done; 0: nothing
+#endif
 }

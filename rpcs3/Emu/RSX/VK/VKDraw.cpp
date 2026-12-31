@@ -4,11 +4,13 @@
 #include "../rsx_methods.h"
 
 #include "VKAsyncScheduler.h"
+#include "VKCommandStream.h"
 #include "VKGSRender.h"
 #include "vkutils/buffer_object.h"
 #include "vkutils/chip_class.h"
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_chip_pieces.h"
 #include "ps5/video/ps5_rsx_fast.h"
 
 #include <chrono>
@@ -1265,6 +1267,41 @@ bool VKGSRender::bind_interpreter_texture_env()
 	return out_of_memory;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted): what the graphics chip is given next, for the report of a freeze in which it stays (ps5/video/ps5_chip_pieces.h).
+void VKGSRender::ps5_chip_draw()
+{
+	auto& chip = ps5::chip::g_recorder;
+
+	if (!chip.draw(m_program)) [[ likely ]]
+	{
+		return;
+	}
+
+	const bool first = !m_program->ps5_drawn_with;
+	const bool interpreted = m_shader_interpreter.is_interpreter(m_program); // (with the async recompiler until the game's own pipeline is there)
+	const bool known = m_vertex_prog && m_fragment_prog;
+	ps5::chip::program_files files;
+
+	if (first && known && !interpreted)
+	{
+		files.vertex = program_hash_util::vertex_program_utils::get_vertex_program_ucode_hash(current_vertex_program);
+		files.fragment = program_hash_util::fragment_program_utils::get_fragment_program_ucode_hash(current_fragment_program);
+	}
+
+	m_program->ps5_drawn_with = true;
+	vk::ps5_chip_sign(*m_current_command_buffer, chip.split(first));
+
+	auto& piece = chip.use(m_program, known ? ps5::chip::program{m_vertex_prog->id, m_fragment_prog->id, interpreted} : ps5::chip::program{0, 0, interpreted}, first ? &files : nullptr);
+	piece.width = static_cast<u16>(m_draw_fbo->width());
+	piece.height = static_cast<u16>(m_draw_fbo->height());
+	piece.targets = static_cast<u8>(m_draw_buffers.size());
+	piece.colour = static_cast<u8>(m_framebuffer_layout.color_format);
+	piece.depth = m_rtts.m_bound_depth_stencil.second ? static_cast<u8>(m_framebuffer_layout.depth_format) : 0;
+	piece.samples = static_cast<u8>(m_pipeline_properties.state.ms.rasterizationSamples);
+}
+#endif
+
 void VKGSRender::emit_geometry(u32 sub_index)
 {
 	auto &draw_call = rsx::method_registers.current_draw_clause;
@@ -1502,6 +1539,7 @@ void VKGSRender::emit_geometry(u32 sub_index)
 	// Bind the new set of descriptors for use with this draw call
 	m_frame_stats.setup_time += m_profiler.duration();
 #ifdef RPCS3_PLATFORM_PS5
+	ps5_chip_draw();
 	ps5::frameprof::note_phase(ps5::frameprof::draw_phase::geo_bind);
 #endif
 

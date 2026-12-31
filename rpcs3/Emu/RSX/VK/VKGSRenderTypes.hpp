@@ -327,6 +327,9 @@ namespace vk
 			{
 				cb.create(pool);
 				cb.access_hint = access;
+#ifdef RPCS3_PLATFORM_PS5
+				cb.ps5_is_drawing = access == vk::command_buffer::access_type_hint::flush_only;
+#endif
 			}
 		}
 

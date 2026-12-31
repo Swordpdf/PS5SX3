@@ -16,6 +16,8 @@
 #ifdef RPCS3_PLATFORM_PS5
 #include "VKGSRender.h"
 #include "ps5/platform/ps5_guest_state_text.h"
+#include "ps5/video/ps5_chip_pieces.h"
+#include "ps5/video/ps5_vkq.h"
 #endif
 
 namespace vk
@@ -91,6 +93,41 @@ namespace vk
 		// Flush-only version used by asynchronous submit processing (MTRSX)
 		queue_submit_impl(*packet);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): the memory the graphics chip leaves its numbers in (ps5/video/ps5_chip_pieces.h)
+	static std::unique_ptr<vk::buffer> g_ps5_chip_memory;
+
+	void ps5_chip_start(const vk::render_device& dev)
+	{
+		// Not with the Vulkan Command Worker: it records the graphics thread's commands on a thread of its own, and does not know this one
+		if (_vkCmdWriteBufferMarkerAMD && !ps5::vkq::installed())
+		{
+			g_ps5_chip_memory = std::make_unique<vk::buffer>(dev, 4096, dev.get_memory_mapping().host_visible_coherent, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+				VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMM_ALLOCATION_POOL_SYSTEM);
+			ps5::chip::g_recorder.reset(static_cast<volatile u32*>(g_ps5_chip_memory->map(0, VK_WHOLE_SIZE)));
+		}
+	}
+
+	void ps5_chip_stop()
+	{
+		ps5::chip::g_recorder.reset(nullptr);
+
+		if (g_ps5_chip_memory)
+		{
+			g_ps5_chip_memory->unmap();
+			g_ps5_chip_memory.reset();
+		}
+	}
+
+	void ps5_chip_sign(VkCommandBuffer cmd, u32 number)
+	{
+		if (number)
+		{
+			_vkCmdWriteBufferMarkerAMD(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ps5_chip_memory->value, 0, number);
+		}
+	}
+#endif
 
 #ifdef RPCS3_PLATFORM_PS5
 	// PS5SX3 (AI-assisted): has the graphics chip finished what it was given? The hang watch asks when a game's picture stops

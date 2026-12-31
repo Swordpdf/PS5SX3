@@ -242,6 +242,7 @@ namespace vk
 #ifdef RPCS3_PLATFORM_PS5
 			// ps5sx3-tod-desc "dcache": bind() for the game's draws (VKDraw.cpp), its sets through descriptor_table_t::ps5_commit_reusing.
 			program& ps5_bind_draw(const vk::command_buffer& cmd);
+			bool ps5_drawn_with = false; // ps5/video/ps5_chip_pieces.h
 #endif
 
 			bool has_uniform(program_input_type type, std::string_view uniform_name);

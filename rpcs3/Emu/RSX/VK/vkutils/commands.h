@@ -129,6 +129,10 @@ namespace vk
 		};
 		u32 flags = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+		bool ps5_is_drawing = false; // the game is drawn into it (ps5/video/ps5_chip_pieces.h)
+#endif
+
 	public:
 		command_buffer() = default;
 		~command_buffer() = default;

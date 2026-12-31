@@ -37,6 +37,11 @@ VK_FUNC(vkCmdDrawMultiIndexedEXT);
 // EXT_external_memory_host
 VK_FUNC(vkGetMemoryHostPointerPropertiesEXT);
 
+#ifdef RPCS3_PLATFORM_PS5
+// AMD_buffer_marker (vk::ps5_chip_sign)
+VK_FUNC(vkCmdWriteBufferMarkerAMD);
+#endif
+
 #undef VK_FUNC
 #undef DECLARE_VK_FUNCTION_HEADER
 #undef DECLARE_VK_FUNCTION_BODY
