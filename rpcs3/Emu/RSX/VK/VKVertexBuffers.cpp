@@ -10,6 +10,7 @@
 #include "ps5/logging/ps5_log.h"
 #include "ps5/memory/vm_ps5.h" // largest_free_direct_block
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/memory/ps5_game_copy.h"
 #include "ps5/video/ps5_rsx_fast.h"
 #include "ps5/video/ps5_rsx_time.h"
 #include "Emu/RSX/Common/unordered_map.hpp"
@@ -413,10 +414,36 @@ namespace
 
 			sig.key = ps5_mix(ps5_mix(sig.key, where), block->attribute_stride);
 			sig.check = ps5_mix(ps5_mix(sig.check, where ^ 0x452821e638d01377ull), block->attribute_stride);
+
+			if (bytes && !vm::check_addr(start, vm::page_readable, bytes)) [[unlikely]]
+			{
+				// PS5SX3: it ends outside the game's memory (ps5_game_copy.h): no samples; a value of its own, so that it is always copied. (AI-assisted)
+				static u64 s_unreadable = 0;
+				sig.fingerprint = ps5_mix(sig.fingerprint, ++s_unreadable);
+				continue;
+			}
+
 			sig.fingerprint = ps5_mix(sig.fingerprint, bytes ? ps5_index_fingerprint(vm::_ptr<const std::byte>(start), bytes) : 0);
 		}
 
 		return sig;
+	}
+
+	// PS5SX3: the bytes that a draw's vertex arrays take (calculate_interleaved_memory_requirements in 64 bits: a random index array's sum can
+	// come round to a small number, and each array is copied in full). (AI-assisted)
+	u64 ps5_vertex_bytes(const rsx::vertex_input_layout& layout, u32 vertex_base, u32 vertex_count)
+	{
+		u64 bytes = 0;
+
+		if (rsx::method_registers.current_draw_clause.command != rsx::draw_command::inlined_array)
+		{
+			for (rsx::interleaved_range_info* block : layout.interleaved_blocks)
+			{
+				bytes += u64{block->calculate_required_range(vertex_base, vertex_count).second} * block->attribute_stride;
+			}
+		}
+
+		return bytes;
 	}
 
 	// vstats: what a copy that no cache saved could have been spared. `key` and `fingerprint` name the copy (for a one-block draw: its range's
@@ -947,6 +974,23 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 		vertex_base = rsx::get_index_from_base(vertex_base, rsx::method_registers.vertex_data_base_index());
 		index_base = result.min_index;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: an index array with random contents can ask for more vertices than the PS3 has memory: BlackSite, 2,748 MiB, copied into a ring of
+	// 1,024 MiB until a page fault ended the game. Such a draw is left out, as one without vertices is. (AI-assisted)
+	if (const u64 bytes = ps5_vertex_bytes(m_vertex_layout, vertex_base, vertex_count); bytes > 512ull << 20) [[unlikely]]
+	{
+		static u32 s_count = 0;
+
+		if (const u32 n = s_count++; ps5::mem::worth_a_line(n))
+		{
+			ps5::log::info("RSX", "a draw of %u vertices (from %u on) would take %llu MiB of vertex data, more than the PS3 has: it is left out (%u such draws so far)",
+				vertex_count, vertex_base, static_cast<unsigned long long>(bytes >> 20), n + 1);
+		}
+
+		return {};
+	}
+#endif
 
 	//Do actual vertex upload
 	auto required = calculate_memory_requirements(m_vertex_layout, vertex_base, vertex_count);

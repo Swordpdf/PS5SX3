@@ -10,6 +10,10 @@
 #include "util/asm.hpp"
 #include <unordered_map>
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/ps5_game_copy.h"
+#endif
+
 namespace vk
 {
 	static constexpr usz s_dma_block_length = 0x00010000;
@@ -169,7 +173,13 @@ namespace vk
 
 		auto src = vm::get_super_ptr(range.start);
 		auto dst = map_range(range);
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: a range with the holes that allocate() allows for: God of War: Ascension, a texture of 3.5 MiB whose last 528 KiB were no
+		// memory of the game, ended the game in this copy. (AI-assisted)
+		ps5::mem::copy_from_game(dst, src, range.start, range.length(), [](u32 addr, u32 size) { return vm::check_addr(addr, 0, size); });
+#else
 		std::memcpy(dst, src, range.length());
+#endif
 
 		// NOTE: Do not unmap. This can be extremely slow on some platforms.
 	}

@@ -23,12 +23,28 @@ std::atomic<u32> g_ps5_rsx_offload_min_bytes{3585};
 // 0, the default, leaves every copy to memcpy. A step may change it.
 std::atomic<u32> g_ps5_rsx_stream_copy_min_bytes{0};
 
+#include "ps5/logging/ps5_log.h"
+#include "ps5/memory/ps5_game_copy.h"
 #include "ps5/platform/ps5_stream_copy.h"
 #include "ps5/video/ps5_rsx_time.h"
 #endif
 
 namespace rsx
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: a vertex array that ends behind the game's memory: what is not there is read as zeros (ps5_game_copy.h). (AI-assisted)
+	static void ps5_copy_partial(void* dst, const void* src, u32 vm_addr, u32 length)
+	{
+		static atomic_t<u32> s_count{0};
+		const u32 missing = ps5::mem::copy_from_game(dst, src, vm_addr, length, [](u32 addr, u32 size) { return vm::check_addr(addr, vm::page_readable, size); });
+
+		if (const u32 n = s_count++; ps5::mem::worth_a_line(n))
+		{
+			ps5::log::info("RSX", "a vertex array at 0x%x of %u bytes ends outside the game's memory: %u bytes are read as zeros (%u such copies so far)", vm_addr, length, missing, n + 1);
+		}
+	}
+#endif
+
 	struct dma_manager::offload_thread
 	{
 		lf_queue<transport_packet> m_work_queue;
@@ -66,6 +82,13 @@ namespace rsx
 					{
 						const u32 vm_addr = vm::try_get_addr(job.src).first;
 						rsx::reservation_lock<true, 1> rsx_lock(vm_addr, job.length, g_cfg.video.strict_rendering_mode && vm_addr);
+#ifdef RPCS3_PLATFORM_PS5
+						if (vm_addr && !vm::check_addr(vm_addr, vm::page_readable, job.length)) [[unlikely]]
+						{
+							ps5_copy_partial(job.dst, job.src, vm_addr, job.length);
+							break;
+						}
+#endif
 						std::memcpy(job.dst, job.src, job.length);
 						break;
 					}
@@ -156,6 +179,12 @@ namespace rsx
 			const u32 vm_addr = vm::try_get_addr(src).first;
 			rsx::reservation_lock<true, 1> rsx_lock(vm_addr, length, g_cfg.video.strict_rendering_mode && vm_addr);
 #ifdef RPCS3_PLATFORM_PS5
+			if (vm_addr && !vm::check_addr(vm_addr, vm::page_readable, length)) [[unlikely]]
+			{
+				ps5_copy_partial(dst, src, vm_addr, length);
+				return;
+			}
+
 			if (const u32 stream_min = g_ps5_rsx_stream_copy_min_bytes.load(std::memory_order_relaxed); stream_min && length >= stream_min)
 			{
 				ps5::stream_copy(dst, src, length);
