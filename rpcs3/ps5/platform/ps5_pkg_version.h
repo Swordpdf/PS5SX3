@@ -41,6 +41,11 @@ namespace ps5::pkg
 		std::string target_app_ver;
 		bool patch = false;
 
+		// PS5SX3 (AI-assisted, 2026-12-31): its content type is 5 (a game's own program and data), not an update's 4. A disc made into packages
+		// has such a one, in parts of 4 GB when it is big, for the game's data with its updates in it: GD and with the patch flag like an update,
+		// and with the last update's PARAM.SFO, so it names the update before that as the version it goes onto (games_own_data below).
+		bool game_exec = false;
+
 		// dev_hdd0/game/<TITLE_ID>/PARAM.SFO, when it opened
 		bool installed = false;
 		std::string installed_title_id;
@@ -137,6 +142,9 @@ namespace ps5::pkg
 		// PS5SX3 TB19.9: a patch whose title is installed in a folder of another name (version_facts::other_folder)
 		other_folder_newer,     // install, into that folder: above that game's version, whatever its target app version names
 		other_folder_not_newer, // skip: that game is at the patch's version or above (it went in there before)
+
+		// PS5SX3 (AI-assisted, 2026-12-31): a game's own data (version_facts::game_exec), whose target app version is not the installed one
+		games_own_data,         // install: nothing above its own version is installed (the set's other parts, or the official updates, are at it)
 	};
 
 	struct version_decision
@@ -189,7 +197,9 @@ namespace ps5::pkg
 			if (f.patch && !f.from_disc && !f.other_folder.empty() && f.other_category == "HG" && version_number(f.app_ver, version) &&
 				version_number(f.other_app_ver, held))
 			{
-				return version > held ? version_decision{install, other_folder_newer, false, f.other_folder} : version_decision{skip, other_folder_not_newer};
+				// (the second part of a game's own data finds its game at the version the first one gave it)
+				return version > held || (f.game_exec && version == held) ? version_decision{install, other_folder_newer, false, f.other_folder} :
+					version_decision{skip, other_folder_not_newer};
 			}
 
 			if (f.target_app_ver.empty())
@@ -209,6 +219,11 @@ namespace ps5::pkg
 				double target = 0, disc = 0;
 				const bool same = version_number(f.target_app_ver, target) && version_number(f.disc_app_ver, disc) && target == disc;
 				return {install, same ? disc_target_is_disc : disc_made_for_disc};
+			}
+
+			if (f.game_exec)
+			{
+				return {install, games_own_data};
 			}
 
 			return {refuse, needs_installed};
@@ -273,6 +288,20 @@ namespace ps5::pkg
 			}
 
 			return version > installed ? version_decision{install, disc_newer} : version_decision{skip, disc_not_newer};
+		}
+
+		if (f.game_exec)
+		{
+			// Modern Warfare 3 (BLUS30838) in four packages: an 18 MB starter and the game itself, 10.5 GB in three parts at 01.24 "for 01.23". All
+			// three were refused, with nothing installed and with the official 01.24 there too, and the game crashed on its first missing file.
+			double version = 0;
+
+			if (!version_number(f.app_ver, version))
+			{
+				return {refuse, app_ver_not_a_number};
+			}
+
+			return version >= installed ? version_decision{install, games_own_data} : version_decision{refuse, older};
 		}
 
 		return {refuse, target_not_installed};

@@ -792,6 +792,7 @@ package_install_result package_reader::check_target_app_version() const
 	facts.app_ver = psf::get_string(m_psf, "APP_VER", "");
 	facts.target_app_ver = psf::get_string(m_psf, "TARGET_APP_VER", "");
 	facts.patch = (m_metadata.package_type & pkg_flag::PKG_FLAG_PATCH) != 0u;
+	facts.game_exec = m_metadata.content_type == PKG_CONTENT_TYPE_GAME_EXEC;
 	ps5::pkg::disc_packages::find(m_path, facts);
 
 	// The installed PARAM.SFO is read where the #else branch reads it: for an update (GD) with a title ID and an APP_VER
@@ -958,6 +959,16 @@ package_install_result package_reader::check_target_app_version() const
 		result.skip = true;
 		result.folder = facts.other_folder;
 		return result;
+	}
+	case version_rule::games_own_data:
+	{
+		// PS5SX3 (AI-assisted, 2026-12-31): Modern Warfare 3's three parts of game data, 01.24 "for 01.23"
+		const std::string line = fmt::format("Installing %s of %s with %s: it is a game's own data (content type 5), not an update, so version %s, which it "
+			"names as the one before it, is not needed", facts.app_ver, facts.title_id, facts.installed ? "version " + facts.installed_app_ver + " installed" :
+			"nothing of it installed", facts.target_app_ver);
+		pkg_log.notice("%s", line);
+		ps5::log::info("PKG", "%s", line.c_str());
+		return {package_install_result::error_type::no_error};
 	}
 	case version_rule::not_an_update:
 	case version_rule::no_title_id:
