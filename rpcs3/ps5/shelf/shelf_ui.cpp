@@ -11236,6 +11236,18 @@ namespace shelf
 			break;
 		}
 
+		// (AI-assisted) The PS3 firmware is needed for the disc too: said here at once, not when its key is there and the game is started (1084
+		// consoles with 1.0 had a disc waiting for its key and no firmware; the disc's lines spoke of the key alone).
+		if (m_firmware_missing && (m_disc.st == disc_view::state::needs_key || m_disc.st == disc_view::state::ready))
+		{
+			if (warn_from)
+			{
+				*warn_from = lines.size();
+			}
+
+			para(m_firmware_bad_file.empty() ? std::string_view(k_libs_missing) : std::string_view(m_firmware_bad_file));
+		}
+
 		return lines;
 	}
 
