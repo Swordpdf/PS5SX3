@@ -2445,6 +2445,11 @@ spu_recompiler_base::~spu_recompiler_base()
 {
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (AI-assisted): new programs whose first code another SPU thread had just written (spu_fast::compile), for the line in dispatch()
+static atomic_t<u32> s_ps5_first_code_shared = 0;
+#endif
+
 void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 {
 	// If code verification failed from a patched patchpoint, clear it with a dispatcher jump
@@ -2549,7 +2554,7 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 
 		if (us >= 10'000 || programs % 64 == 0)
 		{
-			spu_log.notice("PS5: the SPU program at 0x%05x is new and held its thread for %u us before it ran (%u new ones, %u ms so far)", spu.pc, us, programs, all_us / 1000);
+			spu_log.notice("PS5: the SPU program at 0x%05x is new and held its thread for %u us before it ran (%u new ones, %u ms so far; %u took the code another thread had just written)", spu.pc, us, programs, all_us / 1000, s_ps5_first_code_shared.load());
 		}
 	}
 #endif
@@ -9921,6 +9926,21 @@ struct spu_fast : public spu_recompiler_base
 		{
 			return nullptr;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): SPU threads with the same job meet its new programs at the same moment. Each then wrote its own copy of the code below, 32 bytes of
+		// executable memory for each instruction (over 20 MB in the first minutes of Midnight Club: Los Angeles). The first thread writes it, the others wait for that.
+		if (!add_loc->compiled && add_loc->first_run_writer.exchange(true))
+		{
+			// (a few milliseconds at the most; if nothing comes for 20 ms they write their own copy, as before)
+			for (u32 i = 0; i < 20 && !add_loc->compiled; i++)
+			{
+				add_loc->compiled.wait(nullptr, atomic_wait_timeout{1'000'000});
+			}
+
+			s_ps5_first_code_shared += add_loc->compiled ? 1 : 0;
+		}
+#endif
 
 		if (add_loc->compiled)
 		{

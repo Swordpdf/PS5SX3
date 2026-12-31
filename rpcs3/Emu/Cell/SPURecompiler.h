@@ -117,6 +117,9 @@ public:
 	// RPCS3-PS5 (m35): the program's entry chunk, which its main function jumps to once the code is verified. A return into the
 	// program can go straight here (SPULLVMRecompiler.cpp, "fast returns").
 	atomic_t<spu_function_t> entry_chunk = nullptr;
+
+	// RPCS3-PS5 (AI-assisted): an SPU thread writes, or has written, the first-run code of this program (spu_fast::compile)
+	atomic_t<u8> first_run_writer = false;
 #endif
 
 	spu_item(spu_program&& data)
