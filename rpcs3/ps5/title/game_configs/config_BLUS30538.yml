@@ -1,0 +1,9 @@
+# Batman: Arkham City (BLUS30538). Shipped with the title: the launcher writes these into the game's custom
+# configuration, with the options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
+# After 1.0 (AI-assisted): the game waits for two vertical blanks a frame, so at 60 Hz it stays at 30 fps whatever the console has left. RPCS3's
+# list has no frame-rate patch for the discs, and they need none: its note for Arkham Asylum, the same engine, says "Without the patch, adjusting
+# Vblank frequency increases the maximum framerate up to about 62 FPS". In 1.0's reports the discs ran at 30 fps at 60 Hz (49 runs with a frame
+# rate, 23 consoles, 9.5 hours). In one of them the player set 120 in the game menu: 30.0 fps before, 58.6 ten seconds later in the same place,
+# and 59 in 29 minutes of play after that. That was BLES01587, the Game of the Year Edition; not seen on this disc yet.
+Video:
+  Vblank Rate: 120
