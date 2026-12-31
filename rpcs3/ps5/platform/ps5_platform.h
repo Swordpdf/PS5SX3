@@ -48,8 +48,8 @@ namespace ps5::platform
 	// reads it through ps5_write_buffer_bytes() when a game opens a file for writing.
 	void set_write_buffer_kb(u32 kb);
 
-	// m78: ps5.yml "SDATA Plain Opens" (default true): a game's own SDATA file that the game opens as a plain file is read decrypted
-	// (Emu/Cell/lv2/sys_fs.cpp, ps5_read_plain_sdata).
+	// m78: ps5.yml "SDATA Plain Opens" (default true): a game's own SDATA file that the game opens as a plain file is read decrypted,
+	// unless it is named .sdat or .edat (Emu/Cell/lv2/sys_fs.cpp, ps5_read_plain_sdata).
 	void set_plain_sdata(bool on);
 }
 

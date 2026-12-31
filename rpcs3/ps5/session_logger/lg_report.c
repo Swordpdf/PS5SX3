@@ -656,6 +656,48 @@ static void value_after(const lg_buf* b, const char* key, const char* stops, cha
 	out[n] = 0;
 }
 
+// The console's exact firmware ("14.42"): the title's own line of this session, else the last one of the PS5SX3 Helper's log. "" when
+// neither has one. (The "system software" number is rounded: platform/ps5_console_fw.h.)
+static void exact_firmware(const lg_buf* b, char* out, size_t size)
+{
+	static const char key[] = "console firmware ";
+	value_after(b, "[RPCS3-PS5][PS5] console firmware ", " ", out, size);
+
+	if (out[0] >= '0' && out[0] <= '9')
+	{
+		return;
+	}
+
+	out[0] = 0;
+	char path[600];
+	lg_path(path, sizeof(path), "ps5sx3-helper.log");
+	lg_buf h = {0};
+
+	if (lg_read_capped(path, 1u << 20, 0, &h) == 0)
+	{
+		const char* last = NULL;
+
+		for (const char* p = h.p; p && (p = lg_find_line(p, (size_t)(h.p + h.len - p), key)); p++)
+		{
+			last = p;
+		}
+
+		if (last)
+		{
+			const size_t at = (size_t)(last - h.p);
+			const lg_buf from = {.p = h.p + at, .len = h.len - at};
+			value_after(&from, key, " ", out, size);
+
+			if (out[0] < '0' || out[0] > '9')
+			{
+				out[0] = 0;
+			}
+		}
+	}
+
+	lg_buf_free(&h);
+}
+
 // ---- the parts of the report
 
 static void section(lg_buf* out, const char* name, const char* what, const lg_buf* text)
@@ -977,10 +1019,11 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 	info->problem = rank > 0 && rank < 5 ? 1 : rank == 5;
 
 	// ---- the header
-	char started[32], ended_text[32], sw[64] = "", fw[64] = "", mhz[64] = "";
+	char started[32], ended_text[32], sw[64] = "", exact[32] = "", fw[64] = "", mhz[64] = "";
 	lg_utc(run->started, started, sizeof(started));
 	lg_utc(ended > 0 ? ended : 0, ended_text, sizeof(ended_text));
 	value_after(b, "[RPCS3-PS5][PS5] system software ", ",", sw, sizeof(sw));
+	exact_firmware(b, exact, sizeof(exact));
 	value_after(b, "[RPCS3-PS5][SYS] Firmware version: ", "", fw, sizeof(fw));
 
 	if (!fw[0] && contains(b, "PS3 firmware not installed"))
@@ -1016,8 +1059,8 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 	}
 
 	lg_buf_printf(out, "\nTester: %s  Console ID: %s\n", tester && tester[0] ? tester : "(no logger-tester-name.txt)", console_id && console_id[0] ? console_id : "-");
-	lg_buf_printf(out, "System: PS5 system software %s; CPU 0 at %s MHz (3500 a PS5, more a PS5 Pro in its high CPU mode); PS3 firmware %s\n",
-		sw[0] ? sw : "unknown", mhz[0] ? mhz : "?", fw[0] ? fw : "unknown");
+	lg_buf_printf(out, "System: PS5 system software %s (exact firmware: %s); CPU 0 at %s MHz (3500 a PS5, more a PS5 Pro in its high CPU mode); PS3 firmware %s\n",
+		sw[0] ? sw : "unknown", exact[0] ? exact : "unknown", mhz[0] ? mhz : "?", fw[0] ? fw : "unknown");
 
 	lg_buf names = {0};
 	lg_buf_printf(&names, "%s%s%s, %s, %s", boot.found ? "boot.log (this session's part)" : "no part of boot.log", rpcs3_size >= 0 ? ", " : "",

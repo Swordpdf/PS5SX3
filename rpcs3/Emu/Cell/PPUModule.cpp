@@ -42,7 +42,28 @@ extern void ps5_patch_exec_loaded(u32 spu_images);
 // RPCS3-PS5 (PS5SX3 TB22): what the patches applied next on this thread are for: a savestate's executable gets the required rows only
 // (ps5_patch_defaults.cpp; ps5/platform/ps5_patch_rows.h, patches_at_load); (false, false) after.
 extern void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches);
+// RPCS3-PS5 (PS5SX3, AI-assisted): ... or for something that is only compiled ahead (a virtual load), so not the running game's. Returns what it was.
+extern bool ps5_patch_load_virtual(bool virtual_load);
 #include "ps5/platform/ps5_cheats_runtime.h"
+
+namespace
+{
+	// RPCS3-PS5 (PS5SX3, AI-assisted): the patches of a program, a module or an overlay and of the SPU programs in it, for as long as it loads.
+	struct ps5_virtual_load
+	{
+		const bool before;
+
+		explicit ps5_virtual_load(bool virtual_load)
+			: before(ps5_patch_load_virtual(virtual_load))
+		{
+		}
+
+		~ps5_virtual_load()
+		{
+			ps5_patch_load_virtual(before);
+		}
+	};
+}
 #endif
 
 extern std::string ppu_get_function_name(const std::string& _module, u32 fnid);
@@ -1633,6 +1654,10 @@ shared_ptr<lv2_prx> ppu_load_prx(const ppu_prx_object& elf, bool virtual_load, c
 		return null_ptr;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	const ps5_virtual_load virtual_patches(virtual_load);
+#endif
+
 	// Create new PRX object
 	const auto prx = !ar && !virtual_load ? idm::make_ptr<lv2_obj, lv2_prx>() : make_shared<lv2_prx>();
 
@@ -2155,6 +2180,10 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 	{
 		return false;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	const ps5_virtual_load virtual_patches(virtual_load);
+#endif
 
 	// Check if it is a standalone executable first
 	for (const auto& prog : elf.progs)
@@ -3047,6 +3076,10 @@ std::pair<shared_ptr<lv2_overlay>, CellError> ppu_load_overlay(const ppu_exec_ob
 	{
 		return {null_ptr, CELL_ENOENT};
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	const ps5_virtual_load virtual_patches(virtual_load);
+#endif
 
 	// Access linkage information object
 	auto& link = g_fxo->get<ppu_linkage_info>();

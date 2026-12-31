@@ -11,6 +11,8 @@
 // runs got through). Read decrypted, the disc file is what a disc holds (the plain 0x289b5 bytes), the copy is plain and every size agrees.
 // A disc on a disc drive, a folder or an ISO is not on the HDD and is left as it is.
 //
+// Never in scope, wherever it is: a file named ".sdat" or ".edat" (named_npdrm).
+//
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -21,8 +23,27 @@
 
 namespace ps5::sdata
 {
-	// A file whose name marks it as NPDRM data (".sdat" or ".edat", any case): the game that names its files so opens them as SDATA itself
-	// (cellFsSdataOpen) and takes the size sys_fs_stat gives for the file's own size, as the PS3 gives it (TB18.2, PlayStation Home).
+	// A file whose name marks it as NPDRM data (".sdat" or ".edat", any case). The game that names its files so opens them as SDATA itself
+	// (cellFsSdataOpen); its plain opens and its sys_fs_stat are meant for the file as it is, and get that, as on the PS3 and in RPCS3.
+	//
+	// The size (TB18.2): PlayStation Home (NPIA00005) keeps what it downloads as USRDIR/CACHE_*/SCENES|OBJECTDEFS/<n>_DAT.sdat and stats a
+	// cached file against the size it downloaded before it uses it: given the decrypted (smaller) size it took the complete file for a
+	// cut-short download, fetched the "missing" bytes again and wrote them after the file's end (open O_CREAT|O_RDWR, +raw-decrypted
+	// bytes), which broke the cached space. A space then loaded the first time (a fresh download) and not when it was opened again (the
+	// cache): TB17.2 to TB18.1 on two consoles (both revival clients), 12 such appends in one TB18.1 session; never in TB16.x.
+	//
+	// The plain open (after 1.0): in 1.0 it still read these files decrypted while the stat gave the file's own, larger size. A game that
+	// copies a .sdat file of its disc by that size then ran out of data before the end, at the last part of the file (AI-assisted):
+	// - Driver San Francisco filled the copy's last block (up to 256 KiB) with what its buffer held. The copy had the right size but was
+	//   neither SDATA nor whole; the game's SDATA open read it as it was, and the game crashed on the missing part: of
+	//   install/character_global.fchunk.sdat when the single-player game was loaded (a read of 0x244dba91 or 0x244dc511), of
+	//   character_globalsplit.fchunk.sdat in split screen (0x2c165a18, 0x2c166f18). 86 reports of 44 consoles; in the logs that show the
+	//   copy, all 126 runs that loaded a damaged one had this crash and none of the 8 that loaded a whole one (all with the 1.01 update).
+	// - Max Payne 3 asked for the rest of common.sdat without end: its installation never finished (41 reports of 40 consoles).
+	// - Saints Row: The Third and Saints Row IV gave up on the first file at every start (8 reports of 5 consoles).
+	// With an update booted, a disc folder or an ISO is not in scope: there these games installed properly (Saints Row IV: not seen).
+	// PlayStation Home reads the first 16 bytes of each cached file through a plain open, closes it and opens it as SDATA: they are the
+	// file's own header again, as on the PS3 (1.0 gave it decrypted bytes, and it went on to the SDATA open all the same).
 	inline bool named_npdrm(std::string_view vpath)
 	{
 		const std::size_t dot = vpath.find_last_of('.');
@@ -59,12 +80,13 @@ namespace ps5::sdata
 			local_path.starts_with(hdd0_game);
 	}
 
-	// Whether a plain read-only open of `vpath` reads it decrypted when it is SDATA (the setting is on and a game runs).
+	// Whether a plain read-only open of `vpath` reads it decrypted when it is SDATA (the setting is on and a game runs), and sys_fs_stat
+	// gives its decrypted size: one answer for both, or a game that copies a file by its stat's size gets a damaged copy.
 	// `hdd0_game` is asked for only for a /dev_bdvd/PS3_GAME/ path that is not already the game's.
 	template <typename HddGame>
 	bool plain_scope(std::string_view vpath, std::string_view local_path, std::string_view game_dir, HddGame&& hdd0_game)
 	{
-		if (game_dir.empty())
+		if (game_dir.empty() || named_npdrm(vpath))
 		{
 			return false;
 		}

@@ -9,6 +9,7 @@
 #include "stdafx.h"
 #include "ps5_launcher.h"
 
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_patch_defaults.h"
 #include "ps5/platform/ps5_patch_switches.h"
@@ -80,11 +81,11 @@ namespace ps5::launcher
 
 			for (const std::string& file : files)
 			{
-				if (fs::is_file(file))
+				if (const fs::file text = ps5::titlefiles::open(file))
 				{
 					// TB8.1: a patch file that is not a map is refused by load() before any node of it is read (the PS5 build has no
 					// exceptions, so yaml-cpp's BadSubscript on such a file ended the title here at every start).
-					if (!patch_engine::load(map, file))
+					if (!patch_engine::load(map, file, text.to_string()))
 					{
 						ps5::log::info("LAUNCHER", "patches of %s: %s was not read (RPCS3.log says why)", serial.c_str(), file.c_str());
 					}

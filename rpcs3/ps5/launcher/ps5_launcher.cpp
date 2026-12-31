@@ -2500,6 +2500,11 @@ namespace ps5::launcher
 				std::vector<std::string> toasts;
 				bool stopped_by_person = false;
 				std::atomic<bool> stop{false};
+				// After 1.0 (AI-assisted): the titles whose updates were looked for in this run, those a start left for the home screen
+				// (update_game_now), and whether Sony's server could not be reached from the home screen: nobody waits for it again then
+				std::set<std::string> updates_looked;
+				std::set<std::string> updates_left;
+				bool no_update_server = false;
 			} packages;
 			std::set<std::string> told;
 			bool packages_stopped = false; // the person stopped installing: not again until "Scan for games" or the next start
@@ -2822,6 +2827,19 @@ namespace ps5::launcher
 			app.trophies.fresh = true;
 		}
 
+		// After 1.0: a look for updates on the home screen ended (packages_state). (AI-assisted)
+		void note_updates_looked(program& app, const update_pass& pass)
+		{
+			std::lock_guard lock(app.packages.mutex);
+			app.packages.no_update_server = pass.unreachable;
+
+			if (!pass.stopped)
+			{
+				app.packages.updates_looked.insert(pass.looked_ids.begin(), pass.looked_ids.end());
+				std::erase_if(app.packages.updates_left, [&](const std::string& id) { return pass.looked_ids.contains(id); });
+			}
+		}
+
 		// The library is looked at again: first the new packages are installed (unless the person stopped that in this run), then the
 		// games are found and shown, with their trophies, then (when `check_updates`, and the settings allow it) every game's updates are
 		// fetched and installed, and the library is found again with them. A session after a game starts here too, so what the game
@@ -2846,7 +2864,28 @@ namespace ps5::launcher
 			// off or chose a version for it: its options as they are now (the job's own copy, as the settings'), asked for on the job's thread.
 			const frame_rate_source frame_rate = [states = app.state](const shelf::game_entry& game) { return frame_rate_facts_for(game, states.find(game.key)); };
 
-			app.scan.start([&app, cfg, packages, updates, trophy_root, by_person, frame_rate](scanner::context& ctx)
+			// After 1.0: the disc in the drive, when it is ready to be played from there. It is no game of the library, so nobody asked for its updates,
+			// and it ran its own version for good: Battlefield 3 and Gran Turismo 5 hung or crashed in 15 of 24 such sessions in 1.0's reports. Its
+			// updates are looked for here too, once a run, whatever the scan was started for (refresh_disc starts one for it). (AI-assisted)
+			const bool more_updates = app.cfg.game_updates && app.state.setting("updates", "on") != "off" && !app.packages_stopped && game_data_ok;
+			const shelf::disc_view& drive = app.disc.view();
+			std::vector<shelf::game_entry> discs;
+			shelf::game_entry disc;
+			std::string why;
+
+			if (drive.st == shelf::disc_view::state::ready && drive.from_disc && disc_game_of(drive.launch, drive.id, drive.title, disc, why))
+			{
+				discs.push_back(disc);
+			}
+
+			if (by_person)
+			{
+				std::lock_guard lock(app.packages.mutex);
+				app.packages.updates_looked.clear();
+				app.packages.no_update_server = false;
+			}
+
+			app.scan.start([&app, cfg, packages, updates, trophy_root, by_person, frame_rate, more_updates, discs](scanner::context& ctx)
 			{
 				const auto stop = [&]() { return ctx.cancel.load() || app.packages.stop.load() || ps5::platform::exit_requested(); };
 				const auto report = [&](const package_progress& progress)
@@ -2925,6 +2964,14 @@ namespace ps5::launcher
 						}
 					}
 
+					std::vector<std::string> ids;
+
+					for (const shelf::game_entry& g : games)
+					{
+						ids.push_back(g.title_id);
+					}
+
+					keep_title_settings(ids, &ctx.cancel);
 					return games;
 				};
 
@@ -3011,6 +3058,7 @@ namespace ps5::launcher
 				};
 
 				std::set<std::string> changed;
+				keep_title_patches(); // (first: packages can take minutes)
 
 				if (packages)
 				{
@@ -3037,12 +3085,43 @@ namespace ps5::launcher
 					{
 						deliver(scan(pass.updated_ids));
 					}
+
+					note_updates_looked(app, pass);
+				}
+
+				// After 1.0: the updates of the disc in the drive, and those a start left for the home screen (AI-assisted)
+				if (more_updates && !stop())
+				{
+					std::vector<shelf::game_entry> rest;
+					bool no_server = false;
+					{
+						std::lock_guard lock(app.packages.mutex);
+						const auto left = [&](const shelf::game_entry& g) { return app.packages.updates_left.contains(g.title_id); };
+						const auto open = [&](const shelf::game_entry& g) { return left(g) || !app.packages.updates_looked.contains(g.title_id); };
+						std::copy_if(discs.begin(), discs.end(), std::back_inserter(rest), open);
+						std::copy_if(games.begin(), games.end(), std::back_inserter(rest), left);
+						no_server = app.packages.no_update_server;
+					}
+
+					if (!rest.empty() && !no_server)
+					{
+						const update_pass pass = update_games(rest, stop, report, app.told, gate, frame_rate);
+						say(pass.summary, pass.stopped);
+
+						if (pass.installed && !ctx.cancel.load())
+						{
+							deliver(scan(pass.updated_ids));
+						}
+
+						note_updates_looked(app, pass);
+					}
 				}
 
 				// PS5SX3 TB13: what stopped installs left (moved aside in one rename), deleted a file at a time until this job is told to stop.
 				if (packages && !ctx.cancel.load())
 				{
 					ps5::pkg::empty_partials([&]() { return ctx.cancel.load() || ps5::platform::exit_requested(); });
+					drop_old_downloads();
 				}
 			});
 		}
@@ -3282,7 +3361,8 @@ namespace ps5::launcher
 			};
 
 			const auto t0 = std::chrono::steady_clock::now();
-			const update_pass pass = update_games({game}, stop, report, app.told, gate, frame_rate);
+			std::set<std::string> told; // (nothing is shown here: the home screen says what does not come in)
+			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !after_disc_data);
 			ps5::log::info("UPD", "%s %s: %s (%.1f s)", after_disc_data ? "after its disc's own data, before its executable," : "before its start,",
 				game.title_id.c_str(), pass.summary.empty() ? "nothing to do" : pass.summary.c_str(),
 				std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
@@ -3290,6 +3370,21 @@ namespace ps5::launcher
 			if (pass.installed)
 			{
 				ps5::platform::notify("RPCS3: " + game.title + ": its update is in before it starts");
+			}
+
+			// After 1.0: no start of this run waits for it again, and what did not come in comes in on the home screen. A start fetched everything
+			// before: 567 MB on a black screen, and the log of that console ends in it. (AI-assisted)
+			if (pass.left_bytes)
+			{
+				ps5::platform::notify(fmt::format("RPCS3: %s starts without its update (%s): PS5SX3 gets it on its home screen", game.title, shelf::format_size(pass.left_bytes)));
+			}
+
+			std::lock_guard lock(app.packages.mutex);
+			app.packages.updates_looked.insert(pass.looked_ids.begin(), pass.looked_ids.end());
+
+			if (pass.left_bytes || pass.failed || pass.unreachable || pass.stopped)
+			{
+				app.packages.updates_left.insert(game.title_id);
 			}
 		}
 
@@ -3338,10 +3433,10 @@ namespace ps5::launcher
 
 			if (h.set_frame_generation)
 			{
-				h.set_frame_generation(d.on, d.auto_may_change);
+				h.set_frame_generation(d.on, d.auto_may_change, d.chosen);
 			}
 
-			// TB18: Auto at a display below 100 Hz starts it off and decides in the run (ps5_launcher_framegen.h, auto_judge)
+			// TB18: Auto at a display below 100 Hz starts it off and decides in the run (ps5_launcher_framegen.h, auto_judge); a person's On too
 			ps5::log::info("LAUNCHER", "frame generation for this game: %s (%s)%s", d.on ? "on" : d.auto_may_change ? "off at the start" : "off", d.reason.c_str(),
 				h.set_frame_generation ? "" : " (no renderer with it here)");
 
@@ -3625,14 +3720,22 @@ namespace ps5::launcher
 						now.error.empty() ? "" : ", ", now.error.c_str(), now.st == shelf::disc_view::state::ready ? fmt::format(", %s", now.launch).c_str() : "",
 						now.st == shelf::disc_view::state::ready ? (now.game >= 0 ? " (in the library)" : " (not in the library yet)") : "",
 						now.mode.empty() ? "" : fmt::format("; this time: %s%s", now.mode == "play" ? "from the disc" : "copy", now.copied ? ", a finished copy there" : "").c_str());
+
+					if (!now.id.empty())
+					{
+						keep_title_settings({now.id}); // (its game may not be in the library)
+					}
 				}
 
 				ui.set_disc(now);
 
 				// A copy that is ready and not in the library yet: the library is looked at again (once for it).
-				if (now.st == shelf::disc_view::state::ready && now.game < 0 && app.disc_scanned_for != now.launch && !app.scan.busy())
+				// (After 1.0: and once for each disc that is played from the drive, whose `launch` is always the same: for its updates)
+				const std::string ready_disc = now.from_disc ? now.launch + " " + now.id : now.launch;
+
+				if (now.st == shelf::disc_view::state::ready && now.game < 0 && app.disc_scanned_for != ready_disc && !app.scan.busy())
 				{
-					app.disc_scanned_for = now.launch;
+					app.disc_scanned_for = ready_disc;
 					ps5::log::info("LAUNCHER", "the disc's copy %s is ready: looking for games again", now.launch.c_str());
 					start_scan(app, false);
 					ui.set_scanning(true);
@@ -4371,6 +4474,9 @@ namespace ps5::launcher
 					{
 						// PS5SX3 TB15.3: Game version's card: the versions, then the change to the one chosen (on the scan's job, as a package).
 						const auto it = std::find_if(app.games.begin(), app.games.end(), [&](const shelf::game_entry& g) { return g.key == action.key; });
+						// After 1.0: or the disc in the drive, as it is played from there (as Clear caches', below)
+						shelf::game_entry disc_game;
+						const bool is_disc = it == app.games.end() && disc_in_drive_game(app.disc.view(), action.key, disc_game);
 						const char* why = any_game_running() ? "The game is running. Close it first." :
 							app.scan.busy() || installing() || app.uninstall.deleting() || app.gd.busy() || app.caches.busy() || app.gd.missing() ?
 							"The version cannot change while games are looked for, a package installs or a game is deleted. Try again in a moment." : nullptr;
@@ -4380,7 +4486,7 @@ namespace ps5::launcher
 							ps5::log::warning("VER", "Game version of %s refused: %s", action.key.c_str(), why);
 							ui.version_refused(why);
 						}
-						else if (it == app.games.end())
+						else if (it == app.games.end() && !is_disc)
 						{
 							ui.version_refused("This game has no title ID, so it has no updates.");
 						}
@@ -4389,8 +4495,8 @@ namespace ps5::launcher
 							ps5::log::stage("launcher: Game version card for %s", action.key.c_str());
 							app.version_facts = {};
 							// PS5SX3 TB18.1: with the game's frame-rate patches (its options as they are now, a copy: asked on the menu's thread)
-							const shelf::game_state* st = app.state.find(it->key);
-							app.versions.ask(*it, app.games, [state = st ? std::optional<shelf::game_state>(*st) : std::nullopt](const shelf::game_entry& g)
+							const shelf::game_state* st = app.state.find(action.key);
+							app.versions.ask(is_disc ? disc_game : *it, app.games, [state = st ? std::optional<shelf::game_state>(*st) : std::nullopt](const shelf::game_entry& g)
 							{
 								return frame_rate_facts_for(g, state ? &*state : nullptr);
 							});
@@ -4398,7 +4504,7 @@ namespace ps5::launcher
 						else if (app.version_facts.key != action.key)
 						{
 							ps5::log::error("VER", "Game version: no facts for %s (the card's): nothing changed", action.key.c_str());
-							ui.version_finished(false, it->title, {}, "A file could not be moved, so the version did not change (logs/boot.log says which).");
+							ui.version_finished(false, is_disc ? disc_game.title : it->title, {}, "A file could not be moved, so the version did not change (logs/boot.log says which).");
 						}
 						else
 						{
@@ -5184,7 +5290,7 @@ namespace ps5::launcher
 			// PS5SX3 TB16.2: a disc request is a PS3 disc's game: without the firmware it is not started (below), so the PS3's game screen is not
 			// shown for it.
 			const bool refused_disc = session.kind == exit_kind::launch && session.game == k_disc_request &&
-				(have_disc_game ? game_needs_firmware(disc_game) : !firmware_installed() && !firmware_check_off());
+				(have_disc_game ? game_needs_firmware(disc_game) : !firmware_usable() && !firmware_check_off());
 #else
 			const bool refused_disc = false;
 #endif
@@ -5262,6 +5368,8 @@ namespace ps5::launcher
 			}
 #endif
 
+			keep_title_settings({game.title_id}); // (the scan that was just stopped may not have come to it)
+
 			// What is known to help the game (the recommended settings) is decided first, from the files as they are before anything is written, and
 			// told to the three that use it: the game's custom configuration, the patch engine (the patches and the settings of the frame-rate
 			// patches go together: both on or both off), and the notice that the first start with a recommended firmware library takes longer.
@@ -5291,8 +5399,9 @@ namespace ps5::launcher
 			apply_button_mapping(app, h, game); // PS5SX3 TB21; TB23: the USB pads too
 			ensure_disc_empty_dir(game); // PS5SX3 TB23
 
-			// PS5SX3 TB23: its updates first when the scan's pass did not get to them in this run (update_game_now)
-			if (!app.updates_done)
+			// PS5SX3 TB23: its updates first when the scan's pass did not get to them in this run (update_game_now). After 1.0: once a run, and those of
+			// the disc in the drive, which that pass does not ask for (the scan's job is over here, so nobody else has `packages`)
+			if ((!app.updates_done || ps5::discplay::is_image_path(game.path)) && !app.packages.updates_looked.contains(game.title_id) && !app.packages.no_update_server)
 			{
 				update_game_now(app, game, false);
 			}

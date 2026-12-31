@@ -446,6 +446,14 @@ namespace ps5::pkg
 		return rest.empty() || rest.starts_with("_v");
 	}
 
+	// The disc's APP_VER in such a name: "01.00" for "BLES01402_v01.00". Empty for a name that is not a mark of the title, the bare ID, or a disc
+	// without an APP_VER. (AI-assisted)
+	inline std::string_view title_lock_version(std::string_view name, std::string_view title_id)
+	{
+		const std::size_t at = title_id.size() + 2; // (behind the ID and "_v")
+		return names_title_lock(name, title_id) && name.size() > at ? name.substr(at) : std::string_view();
+	}
+
 	// The kinds of package (ps5::pkg::info::kind) that wait: what goes into the title's folder of dev_hdd0 after its disc's own data.
 	inline bool waits_for_disc_data(std::string_view kind)
 	{

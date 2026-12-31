@@ -1672,6 +1672,12 @@ error_code sceNpMatching2CreateJoinRoom(
 		return res;
 	}
 
+	if (const u32 max_slot = reqParam->maxSlot; !max_slot || max_slot > SCE_NP_MATCHING2_ROOM_MAX_SLOT)
+	{
+		// Spec Ops: The Line asks for a room with no places. The server takes it for a malformed request and hangs up (AI-assisted)
+		return {SCE_NP_MATCHING2_ERROR_INVALID_MAX_SLOT, max_slot};
+	}
+
 	const u32 request_id = nph.create_join_room(ctxId, optParam, reqParam.get_ptr());
 
 	if (assignedReqId)

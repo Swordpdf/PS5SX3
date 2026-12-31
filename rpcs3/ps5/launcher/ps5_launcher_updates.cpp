@@ -6,7 +6,7 @@
 // installed, downloads each (checked against the list's SHA-1 and the package's own), installs it with RPCS3's package reader
 // (ps5::pkg::install, oldest first: an update may need the one before it), and removes the download once it is in. A download
 // that came down but did not install stays in <root>/cache/updates/<ID>/ and is tried again at the next start without being
-// fetched again.
+// fetched again. After 1.0: so does the part of a download that was stopped or cut, and the next try goes on behind it.
 //
 // PS5SX3 TB18.1 (the owner: "Hold at patched version"): a game is not taken past the last version its recommended frame-rate patch fits
 // while the patch fits the version it runs now (DARK SOULS BLES01402: "Unlock FPS" is for the disc's 01.00 only; TB18 put 1.06 to 1.09 in,
@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <map>
 #include <set>
 
@@ -42,6 +43,10 @@ namespace ps5::launcher
 	namespace
 	{
 		constexpr const char* k_update_note = "Updates come from Sony's update server, the way a PS3 gets them. Settings can turn this off.";
+
+		// After 1.0: what a start waits for (`at_start`): 300 MB take 40 s at the median speed of 1.0's downloads (7.9 MB/s). (AI-assisted)
+		constexpr u64 k_start_bytes = 300ull << 20;
+		constexpr std::chrono::seconds k_start_time{60};
 
 		// PS5SX3 TB18.1: the games kept at the last version their frame-rate patch fits (fixed texts: the menu shows them in its language; the log
 		// names the games, the patches and the versions)
@@ -150,12 +155,38 @@ namespace ps5::launcher
 		}
 	}
 
+	void drop_old_downloads()
+	{
+		const std::string root = ps5::paths::cache_dir() + "updates/";
+
+		for (const auto& title : fs::dir(root))
+		{
+			if (!title.is_directory || title.name.size() != 9) // (a title ID, not "..")
+			{
+				continue;
+			}
+
+			for (const auto& entry : fs::dir(root + title.name))
+			{
+				if (entry.is_directory || !entry.name.ends_with(".part") || std::time(nullptr) - entry.mtime < 14 * 24 * 3600)
+				{
+					continue;
+				}
+
+				const bool ok = fs::remove_file(root + title.name + "/" + entry.name);
+				ps5::log::info("UPD", "%s: %s of %s, cut more than two weeks ago: %s", title.name.c_str(), shelf::format_size(entry.size).c_str(), entry.name.c_str(),
+					ok ? "removed" : "could not be removed");
+			}
+		}
+	}
+
 	update_pass update_games(const std::vector<shelf::game_entry>& games, const std::function<bool()>& stop,
 		const std::function<void(const package_progress&)>& report, std::set<std::string>& told, const install_gate& may_install,
-		const frame_rate_source& frame_rate)
+		const frame_rate_source& frame_rate, bool at_start)
 	{
 		update_pass pass;
 		const auto start = std::chrono::steady_clock::now();
+		const auto late = [&]() { return at_start && std::chrono::steady_clock::now() - start > k_start_time; };
 
 		// Each title ID once, with the newest version the shelf knows for it (a disc image and an installed copy may both be there).
 		std::map<std::string, std::pair<std::string, double>> titles; // ID -> (name, version)
@@ -213,6 +244,15 @@ namespace ps5::launcher
 			{
 				ps5::log::info("UPD", "%s \"%s\": not started from its disc yet, so the disc's own install data is not in: its updates wait for the first start", id.c_str(), name.c_str());
 				continue;
+			}
+
+			pass.looked_ids.insert(id);
+
+			// After 1.0: a disc in the drive says no version (disc_game_of): the mark of its first start names it. Without it the updates would take a
+			// frame-rate patch of the disc's version away (DARK SOULS at 1.00), and older ones than the disc would go in. (AI-assisted)
+			if (current < 0.0)
+			{
+				current = ps5::updates::version_number(disc_started_version(id));
 			}
 
 			const std::string hdd = hdd_version(id);
@@ -315,6 +355,30 @@ namespace ps5::launcher
 				}
 			}
 
+			// After 1.0: right before a start (`at_start`) only what is in soon: the updates from the `k`th on are left (AI-assisted)
+			const auto bytes_from = [&](size_t k)
+			{
+				u64 bytes = 0;
+
+				for (; k < newer.size(); k++)
+				{
+					bytes += newer[k].size;
+				}
+
+				return bytes;
+			};
+			const auto leave = [&](size_t k, const char* why)
+			{
+				pass.left_bytes += bytes_from(k);
+				ps5::log::info("UPD", "%s: %zu update(s), %s, left for the home screen: %s", id.c_str(), newer.size() - k, shelf::format_size(bytes_from(k)).c_str(), why);
+			};
+
+			if (at_start && bytes_from(0) > k_start_bytes)
+			{
+				leave(0, "too much right before a start");
+				continue;
+			}
+
 			const std::string dir = ps5::paths::cache_dir() + "updates/" + id + "/";
 			fs::create_path(dir);
 			std::string reached;
@@ -324,6 +388,12 @@ namespace ps5::launcher
 				if (stop())
 				{
 					pass.stopped = true;
+					break;
+				}
+
+				if (late())
+				{
+					leave(k, "the game has waited for a minute");
 					break;
 				}
 
@@ -359,22 +429,30 @@ namespace ps5::launcher
 					report(progress);
 					ps5::log::stage("downloading %s %s (%s): %s", id.c_str(), p.version.c_str(), shelf::format_size(p.size).c_str(), p.url.c_str());
 
+					u64 earlier = umax; // what an earlier try left of it: it did not come now
 					const auto t0 = std::chrono::steady_clock::now();
 					std::string error;
 					const bool ok = ps5::updates::download(p, path, [&](u64 done, u64 total)
 					{
+						earlier = std::min(earlier, done);
 						const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 						progress.permille = total ? static_cast<int>(done * 1000 / total) : 0;
 						progress.status = fmt::format("%s of %s%s", shelf::format_size(done), shelf::format_size(total),
-							secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done) / secs))) : std::string{});
+							secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done - earlier) / secs))) : std::string{});
 						report(progress);
-					}, stop, error);
+					}, [&]() { return stop() || late(); }, error);
 
 					if (!ok)
 					{
 						if (stop())
 						{
 							pass.stopped = true;
+							break;
+						}
+
+						if (late())
+						{
+							leave(k, "the game has waited for a minute");
 							break;
 						}
 
@@ -391,7 +469,7 @@ namespace ps5::launcher
 
 					const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 					ps5::log::info("UPD", "%s %s downloaded in %.1f s (%.2f MB/s) and checked (SHA-1 %s)", id.c_str(), p.version.c_str(), secs,
-						secs > 0.0 ? static_cast<double>(p.size) / 1e6 / secs : 0.0, p.sha1.c_str());
+						secs > 0.0 ? static_cast<double>(p.size - std::min(earlier, p.size)) / 1e6 / secs : 0.0, p.sha1.c_str());
 				}
 
 				progress.kicker = newer.size() > 1 ? fmt::format("INSTALLING UPDATE %zu OF %zu", k + 1, newer.size()) : "INSTALLING AN UPDATE";
@@ -500,6 +578,11 @@ namespace ps5::launcher
 			// (fixed texts, so that the menu shows them in its language: the number is in the log)
 			add(pass.pending == 1 ? "An update waits for the PS5SX3 Helper, which did not start: choose Scan for games to install it anyway (slowly)" :
 				"Updates wait for the PS5SX3 Helper, which did not start: choose Scan for games to install them anyway (slowly)");
+		}
+
+		if (pass.left_bytes)
+		{
+			add("updates left for the home screen"); // (a start's: for the log)
 		}
 
 		// PS5SX3 TB15.3: the games kept at a chosen version, said (fixed texts: the menu shows them in its language).

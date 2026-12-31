@@ -25,6 +25,7 @@
 #include <ctime>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #ifdef __FreeBSD__
@@ -243,7 +244,8 @@ namespace
 	std::atomic<const char*> g_last_fail_what{nullptr};
 
 	// TB19.6: what the person is told when the console refuses executable memory (memory_commit; triage C-NO-EXEC-MEM's tell_testers)
-	constexpr const char* c_exec_refused_text = "The console refused executable memory: restart the PS5 and load the jailbreak payloads (kstuff) again";
+	// Starting the game again comes first: in 1,614 of 1,940 reports of 1.0 the next start in the same process was fine. (AI-assisted)
+	constexpr const char* c_exec_refused_text = "The console refused executable memory: start the game again. If it keeps happening, restart the PS5 and load the payloads (kstuff) again";
 
 	void fail(const char* what, s64 addr, u64 size, s32 code)
 	{
@@ -359,14 +361,73 @@ namespace
 		return true;
 	}
 
-	bool k_protect(u64 addr, u64 size, int prot)
+	// errno 13, EACCES, from sceKernelMprotect: the console does not let the title change this memory's protection. Not a shortage of memory.
+	constexpr bool is_refusal(s32 code)
+	{
+		return (static_cast<u32>(code) & 0xffffu) == 13u;
+	}
+
+	// A request for executable memory and a question of the memory report about the program's mappings (census()) take turns: each holds this
+	// lock for its one kernel call. 186 of 693 refusals of 1.0 that were read one by one came during the report's 700 or so questions about the
+	// GPU window, which take 0.3 % of the time at most: such a question at the same moment seems to make the console refuse. (AI-assisted)
+	std::mutex g_exec_or_question;
+
+	// What came of the requests for executable memory so far, for the log (written with g_exec_or_question and the backend's lock held). The
+	// other cause that would fit the reports is that the thread loses its core inside the call: then nearly all refused requests end on another
+	// core or take much longer than the allowed ones. (AI-assisted)
+	struct exec_requests_t
+	{
+		u64 allowed = 0;
+		u64 refused = 0;
+		u64 allowed_us = 0; // the time the allowed ones took together, the longest, and how many ended on another core
+		u64 allowed_us_max = 0;
+		u64 allowed_moved = 0;
+		u64 last_us = 0; // the last one, allowed or not: its time, and the thread's core before and after it
+		s32 last_core[2]{-1, -1};
+	};
+
+	exec_requests_t g_exec_requests;
+	std::atomic<u32> g_exec_refused_ranges{0}; // how many ranges of memory were refused at first (ask_until_allowed())
+
+	s32 k_protect_exec(u64 addr, u64 size, int prot)
+	{
+		std::lock_guard turn(g_exec_or_question);
+		exec_requests_t& x = g_exec_requests;
+		x.last_core[0] = sceKernelGetCurrentCpu();
+		const u64 start = now_us();
+		const s32 r = sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
+		x.last_us = now_us() - start;
+		x.last_core[1] = sceKernelGetCurrentCpu();
+
+		if (r != 0)
+		{
+			x.refused++;
+			return r;
+		}
+
+		x.allowed++;
+		x.allowed_us += x.last_us;
+		x.allowed_us_max = std::max(x.allowed_us_max, x.last_us);
+		x.allowed_moved += x.last_core[0] != x.last_core[1];
+		return r;
+	}
+
+	// `refused`: where the code goes when executable memory is refused. That is not logged or counted as a failure then: the caller asks again
+	// (ask_until_allowed()).
+	bool k_protect(u64 addr, u64 size, int prot, s32* refused = nullptr)
 	{
 		const u64 fp_start = ps5::frameprof::now(); // m57: the frame profiler counts and times protection changes
-		const s32 r = sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
+		const s32 r = prot & sce::prot_cpu_exec ? k_protect_exec(addr, size, prot) : sceKernelMprotect(reinterpret_cast<void*>(addr), size, prot);
 		ps5::frameprof::add_timed(ps5::frameprof::event::page_protect, fp_start);
 
 		if (r != 0)
 		{
+			if (refused && (prot & sce::prot_cpu_exec) && is_refusal(r))
+			{
+				*refused = r;
+				return false;
+			}
+
 			fail("sceKernelMprotect", addr, size, r);
 			return false;
 		}
@@ -728,7 +789,9 @@ namespace
 	// Nothing here may fail while the backend's lock is held: under -fno-exceptions, fmt::throw_exception and a
 	// failed ensure end the calling thread without unwinding, and a lock left held would stop every thread that
 	// touches memory afterwards. The public functions release the lock first, then fail.
-	bool commit_locked(state_t& s, u64 a, u64 e, utils::protection prot)
+	//
+	// `refused`: as k_protect()'s. The memory stays mapped, read-write, after a refusal: a second call only asks for the protection.
+	bool commit_locked(state_t& s, u64 a, u64 e, utils::protection prot, s32* refused = nullptr)
 	{
 		// m50 "Large Commits": which commits may be made in step with 2 MiB pages (all, those of data, or those of code).
 		const u32 mode = ps5::mem::large_commits();
@@ -740,7 +803,104 @@ namespace
 			return false;
 		}
 
-		return prot == utils::protection::rw || k_protect(a, e - a, kernel_protection(prot));
+		return prot == utils::protection::rw || k_protect(a, e - a, kernel_protection(prot), refused);
+	}
+
+	// How long to wait before each new pair of tries once the console has refused, in microseconds: 3 seconds in all.
+	constexpr u32 c_refused_waits[]{0, 100, 1'000, 2'000, 5'000, 10'000, 20'000, 40'000, 80'000, 160'000, 320'000, 640'000, 800'000, 1'000'000};
+
+	// Makes a protection change of [a, e), and makes it again while the console refuses to make the memory executable. `change(s32* refused)`
+	// runs with `lock` held; the waits are without it, so the other threads' memory calls go on meanwhile. False when the kernel refused to
+	// the end (logged).
+	//
+	// The refusal passes. 1.0 ended the game on the first one (C-NO-EXEC-MEM: 3,212 of its 7,378 reports with a problem, all from firmware
+	// 14.x), but where another compile worker needed the same memory next, it got it in 65 of 66 reports. In 49 reports the same page was
+	// refused again, up to three times: 0.3 to 41 ms after the first time where the log has times (37), and then it was allowed. So the first
+	// new try comes at once, and most of the others in the first 40 ms. All of that is SPU code, which the threads share. PPU code (72% of the
+	// refusals) lies in memory that only the refused thread asks for, so no report shows what a new try does there.
+	//
+	// Why the console refuses is not certain. Likely: the jailbreak's kernel payload looks the mapping up without the kernel's lock, and misses
+	// it when another thread's call turns the kernel's tree of mappings over at that moment. The kernel's own look-up in the refused try leaves
+	// the mapping at the top of that tree, where the next try finds it at once: so every wait ends in two tries. (AI-assisted)
+	template <typename Change>
+	bool ask_until_allowed(std::unique_lock<std::mutex>& lock, u64 a, u64 e, Change&& change)
+	{
+		s32 refused = 0;
+
+		if (change(&refused))
+		{
+			return true;
+		}
+
+		if (!refused)
+		{
+			return false; // another failure, logged
+		}
+
+		const exec_requests_t& x = g_exec_requests; // (its last one is the refused one: every request is made with `lock` held)
+		const u64 allowed_before = x.allowed;
+		const u32 times = ++g_exec_refused_ranges;
+		const s32 code = refused;
+		const u64 start = now_us();
+		u32 tries = 1;
+		char first[160];
+		std::snprintf(first, sizeof(first), "time %u of this run, after %llu requests it allowed; the first try took %llu us, core %d before it and %d after", times,
+			static_cast<unsigned long long>(allowed_before), static_cast<unsigned long long>(x.last_us), x.last_core[0], x.last_core[1]);
+
+		for (const u32 wait : c_refused_waits)
+		{
+			if (wait)
+			{
+				lock.unlock();
+				sceKernelUsleep(wait);
+				lock.lock();
+			}
+
+			for (int i = 0; i < 2; i++)
+			{
+				refused = 0;
+				tries++;
+
+				if (change(&refused))
+				{
+					if (times <= 20 || times % 100 == 0)
+					{
+						ps5::log::warning("MEM", "the console did not allow 0x%llx bytes of memory to be executable at 0x%llx at first (0x%08x), and did on try %u, "
+							"%.3f ms later (%s, core %d now; it allowed %llu other requests meanwhile)", static_cast<unsigned long long>(e - a),
+							static_cast<unsigned long long>(a), static_cast<u32>(code), tries, static_cast<double>(now_us() - start) / 1000, first, x.last_core[1],
+							static_cast<unsigned long long>(x.allowed - allowed_before - 1));
+					}
+
+					return true;
+				}
+
+				if (!refused)
+				{
+					return false;
+				}
+			}
+		}
+
+		// No report shows such a case yet: what the kernel has there, and whether other threads were allowed meanwhile, will tell what it is.
+		void* map_start = nullptr;
+		void* map_end = nullptr;
+		int map_prot = 0;
+		const s32 known = sceKernelQueryMemoryProtection(reinterpret_cast<void*>(a), &map_start, &map_end, &map_prot);
+
+		// SPU threads share their code memory: another one may have got this range meanwhile. Firmware 14.x lists such memory as executable;
+		// older firmware does not, so nothing changes there. (AI-assisted)
+		if (known == 0 && (map_prot & sce::prot_cpu_exec) && reinterpret_cast<u64>(map_start) <= a && reinterpret_cast<u64>(map_end) >= e)
+		{
+			ps5::log::warning("MEM", "the console refused 0x%llx bytes of executable memory at 0x%llx %u times (%s), but another thread has got it: going on",
+				static_cast<unsigned long long>(e - a), static_cast<unsigned long long>(a), tries, first);
+			return true;
+		}
+
+		fail("sceKernelMprotect", a, e - a, refused);
+		ps5::log::error("MEM", "the console refused all %u tries in %.1f s (%s, core %d now; it allowed %llu other requests meanwhile; the kernel has %p-%p there, "
+			"protection 0x%x, 0x%08x)", tries, static_cast<double>(now_us() - start) / 1e6, first, x.last_core[1], static_cast<unsigned long long>(x.allowed - allowed_before),
+			map_start, map_end, static_cast<unsigned>(map_prot), static_cast<u32>(known));
+		return false;
 	}
 
 	shm_t& shm_object(state_t& s, int handle)
@@ -907,8 +1067,11 @@ namespace ps5::mem
 			for (unsigned i = 0; at < to && i < 4096; i++)
 			{
 				sce_kernel_virtual_query_info q{};
+				std::unique_lock turn(g_exec_or_question); // never while another thread asks for executable memory
+				const s32 r = sceKernelVirtualQuery(reinterpret_cast<const void*>(at), 1, &q, sizeof(q));
+				turn.unlock();
 
-				if (sceKernelVirtualQuery(reinterpret_cast<const void*>(at), 1, &q, sizeof(q)) != 0)
+				if (r != 0)
 				{
 					break;
 				}
@@ -1133,6 +1296,14 @@ namespace ps5::mem
 
 		if (detail)
 		{
+			std::unique_lock turn(g_exec_or_question);
+			const exec_requests_t x = g_exec_requests;
+			turn.unlock();
+			ps5::log::info("MEM", "%s: executable memory: %llu request(s) allowed, in %.1f us on average and %llu us at most, %llu of them ended on another core; %llu refused, for %u range(s) of memory",
+				when, static_cast<unsigned long long>(x.allowed), static_cast<double>(x.allowed_us) / static_cast<double>(std::max<u64>(1, x.allowed)),
+				static_cast<unsigned long long>(x.allowed_us_max), static_cast<unsigned long long>(x.allowed_moved), static_cast<unsigned long long>(x.refused),
+				g_exec_refused_ranges.load());
+
 			log_direct_detail(when);
 		}
 	}
@@ -1699,15 +1870,15 @@ namespace utils
 		note_op(op_kind::commit, a, e, prot);
 		std::unique_lock lock(s.mtx);
 
-		if (!commit_locked(s, a, e, prot))
+		if (!ask_until_allowed(lock, a, e, [&](s32* refused) { return commit_locked(s, a, e, prot, refused); }))
 		{
 			lock.unlock();
 			const s32 code = g_last_fail_code.load();
 			const char* what = g_last_fail_what.load();
 
-			if (what && std::string_view(what) == "sceKernelMprotect" && (static_cast<u32>(code) & 0xffffu) == 13u)
+			if (what && std::string_view(what) == "sceKernelMprotect" && is_refusal(code))
 			{
-				// errno 13, EACCES: not a shortage of memory. The console does not let the title change this memory's protection.
+				// Not a shortage of memory, and it did not pass (ask_until_allowed()).
 				// PS5SX3 TB19.6: the person is told (once a run), and the reason comes first in the fatal text, the part the session's
 				// Ended line and the crash pop-up keep (C-NO-EXEC-MEM: 39 TB19.4 crashes on 2 consoles whose start-up JIT test had passed).
 				static std::atomic<bool> s_told{false};
@@ -1719,7 +1890,7 @@ namespace utils
 					ps5::platform::notify(c_exec_refused_text);
 				}
 
-				fmt::throw_exception("The console refused executable memory: restart the PS5 and load the jailbreak payloads (kstuff) again. "
+				fmt::throw_exception("The console refused executable memory: start the game again. If it keeps happening, restart the PS5 and load the payloads (kstuff) again. "
 					"(PS5: committing 0x%x bytes at 0x%x failed: sceKernelMprotect, 0x%08x, permission denied; memory is not short)", e - a, a, static_cast<u32>(code));
 			}
 
@@ -1759,7 +1930,7 @@ namespace utils
 		std::unique_lock lock(s.mtx);
 		bool ok = k_unmap_keep_reserved(a, e - a);
 		forget_range(s, a, e);
-		ok = ok && commit_locked(s, a, e, prot);
+		ok = ok && ask_until_allowed(lock, a, e, [&](s32* refused) { return commit_locked(s, a, e, prot, refused); });
 		lock.unlock();
 
 		if (!ok)
@@ -1815,7 +1986,7 @@ namespace utils
 		std::unique_lock lock(s.mtx);
 
 		// On Linux a protection change makes reserved memory usable; here that needs a commit.
-		const bool ok = map_missing(s, a, e) && k_protect(a, e - a, kernel_protection(prot));
+		const bool ok = ask_until_allowed(lock, a, e, [&](s32* refused) { return map_missing(s, a, e) && k_protect(a, e - a, kernel_protection(prot), refused); });
 		lock.unlock();
 
 		if (!ok)

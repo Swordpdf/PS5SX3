@@ -9,6 +9,7 @@
 #include "shelf_merge.h"
 
 #include "ps5/filesystem/ps5_entry.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 
 #include "Crypto/unself.h"
@@ -1965,12 +1966,7 @@ namespace shelf
 	{
 		const auto text_of = [](const std::string& path) -> std::string
 		{
-			if (path.empty() || !fs::is_file(path))
-			{
-				return {};
-			}
-
-			fs::file f(path);
+			const fs::file f = path.empty() ? fs::file() : ps5::titlefiles::open(path);
 			return f ? f.to_string() : std::string{};
 		};
 

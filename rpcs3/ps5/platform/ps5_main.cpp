@@ -55,6 +55,7 @@
 #include "ps5/platform/ps5_sce.h"
 #include "ps5/platform/ps5_sleep_probe.h"
 #include "ps5/platform/ps5_env_probe.h"
+#include "ps5/platform/ps5_console_fw.h" // the exact firmware, for the logs
 #include "ps5/platform/ps5_spu_compile.h"
 #include "ps5/platform/ps5_memtools.h"
 #include "ps5/platform/ps5_cheats_runtime.h"
@@ -384,7 +385,7 @@ namespace
 		u32 test_mode_text_seconds = 4; // m75 "Test Mode Text Seconds": the overlay shows the mode that long after each change (0: all the time)
 		bool log_upload = true; // "Log Upload": the previous runs' reports go to the testers' relay (ps5/platform/ps5_session_report.h)
 		bool test_watermark = true; // "Test Watermark": the testing build's number in the corner of every game (ps5/video/ps5_watermark.cpp)
-		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's own SDATA files that it opens as plain files are read decrypted (sys_fs.cpp)
+		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's plain opens of its own SDATA files read them decrypted, except .sdat/.edat ones (sys_fs.cpp)
 		std::string game_data_folder; // PS5SX3 TB14 "Game Data Folder": where dev_hdd0 is (ps5/filesystem/ps5_hdd0.h); empty: the shelf's choice
 		bool bench_notifications = true; // m51 "Bench Notifications": a boot.txt game's frame rate every "Progress Seconds", and each switch to
 		                                 // a test mode or a step, also as a system notification (false: the log only)
@@ -1762,7 +1763,8 @@ namespace
 	// "trophy-toast <set> <trophy>" announces a trophy of an installed set the way an unlock does, without unlocking it, to see the
 	// notification on the TV ("trophy-toast NPWR00153_00 1"; ps5/platform/ps5_trophies.h).
 	// m78: "sdata-check <file>" (a path under the emulator folder, or absolute) logs what a game's plain open of that file reads: an SDATA
-	// file decrypted (Emu/Cell/lv2/sys_fs.cpp), its size and first bytes, and whether every block decrypts.
+	// file decrypted (Emu/Cell/lv2/sys_fs.cpp; a .sdat/.edat file for this check only), its size and first bytes, and whether every block
+	// decrypts.
 	// "launcher" (anywhere in the file) runs the launcher after all the other lines have run, so that the probes of a test run come first
 	// and the person then chooses a game; without a boot.txt line at all the launcher runs on its own.
 	struct boot_target
@@ -2229,7 +2231,7 @@ namespace
 		// RPCS3 logged a fatal error (a thread died): say what it was, once.
 		void fatal(const std::string& what)
 		{
-			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 90)));
+			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 182)));
 		}
 
 		void finish(double secs, bool ended, bool died)
@@ -3328,8 +3330,10 @@ namespace
 #ifdef HAVE_VULKAN
 			const ps5::video::display_mode shown = ps5::video::last_display_mode();
 			const bool framegen_wanted = ps5::framegen::wanted();
-			// TB18: "auto" while Auto decides in the run (it starts off at a display below 100 Hz: ps5/launcher/ps5_launcher_framegen.h)
+			// TB18: "auto" while Auto decides in the run (it starts off at a display below 100 Hz: ps5/launcher/ps5_launcher_framegen.h); "chosen"
+			// while the run decides for a person's On there
 			const bool framegen_auto = !framegen_wanted && ps5::framegen::auto_may_change();
+			const bool framegen_chosen = ps5::framegen::chosen_on() && ps5::framegen::auto_may_change();
 			const std::uint32_t framegen_limit = ps5::framegen::limit();
 			const std::uint32_t framegen_multiplier = ps5::framegen::multiplier();
 			const char* const framegen_method = ps5::framegen::method_name(ps5::framegen::wanted_method());
@@ -3337,13 +3341,13 @@ namespace
 			// The host harness: no Vulkan for games, so no display and no frame generation (zeros).
 			const struct { unsigned width = 0, height = 0; double hz = 0.0; } shown;
 			const bool framegen_wanted = false;
-			const bool framegen_auto = false;
+			const bool framegen_auto = false, framegen_chosen = false;
 			const std::uint32_t framegen_limit = 0, framegen_multiplier = 0;
 			const char* const framegen_method = "none";
 #endif
 			ps5::sessionlog::event("settings: display %ux%u at %.2f Hz; frame generation %s (limit %u, x%u, %s); frame limit %s, V-Sync %s, shader mode %s, output scaling %s, "
 				"RSX FIFO %s; GPU profile %s; frozen values %zu; HUD %s; vblank rate %d; dedicated PPU core %s; multithreaded RSX %s; %s",
-				shown.width, shown.height, shown.hz, framegen_wanted ? "wanted" : framegen_auto ? "auto" : "off", framegen_limit, framegen_multiplier, framegen_method,
+				shown.width, shown.height, shown.hz, framegen_chosen ? "chosen" : framegen_wanted ? "wanted" : framegen_auto ? "auto" : "off", framegen_limit, framegen_multiplier, framegen_method,
 				fmt::format("%s", g_cfg.video.frame_limit.get()).c_str(), fmt::format("%s", g_cfg.video.vsync.get()).c_str(),
 				fmt::format("%s", g_cfg.video.shadermode.get()).c_str(), fmt::format("%s", g_cfg.video.output_scaling.get()).c_str(),
 				fmt::format("%s", g_cfg.core.rsx_fifo_accuracy.get()).c_str(), ps5::gpuprof::wanted() ? "on" : "off", ps5::memtools::count_applying(), ps5_hud_state_text(),
@@ -4278,6 +4282,7 @@ int main(int argc, char** argv)
 	ps5::log::info("PS5", "system software %s, TSC %llu Hz, main thread on CPU %d, affinity 0x%llx", sw.text,
 		static_cast<unsigned long long>(sceKernelGetTscFrequency()), sceKernelGetCurrentCpu(),
 		static_cast<unsigned long long>(ps5::thread::get_affinity()));
+	const std::string console_firmware = ps5::console_fw::log_it(); // (sw.text is rounded: 14.09 for more than one 14.x)
 
 	// TB15.3: RPCS3's thread-count heuristics (utils::get_thread_count) count the CPUs the title has, not the console's 16 (sysinfo.hpp)
 	if (const u64 affinity = ps5::thread::get_affinity(); affinity)
@@ -4383,7 +4388,7 @@ int main(int argc, char** argv)
 		sys.text = utils::get_system_info();
 
 		logs::stored_message os{sys_log.always()};
-		os.text = fmt::format("PS5 system software %s", sw.text);
+		os.text = fmt::format("PS5 system software %s, console firmware %s", sw.text, console_firmware);
 
 		logs::stored_message time{sys_log.always()};
 		time.text = fmt::format("Current Time: %s", std::chrono::system_clock::now());
@@ -5123,7 +5128,7 @@ int main(int argc, char** argv)
 			return ps5::launcher::game_run{result.booted, result.left, seconds, result.text, result.stuck, result.problem};
 		};
 #ifdef HAVE_VULKAN
-		hooks.set_frame_generation = [](bool on, bool by_auto) { ps5::framegen::set_wanted_by_auto(on, by_auto); };
+		hooks.set_frame_generation = [](bool on, bool by_auto, bool chosen) { ps5::framegen::set_wanted_by_auto(on, by_auto, chosen); };
 #endif
 		// PS5SX3 TB23: Button Mapping for the USB guitars, drums and pads (ps5_usb_pad_handler.h)
 		hooks.set_usb_button_map = [](std::vector<std::pair<std::string, std::string>> map) { ps5_usb_pad_handler::set_button_map(std::move(map)); };

@@ -53,6 +53,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <utility>
 #include <vector>
 
 // Mozilla's CA list compiled into the title (session_logger/lg_cacert.c): the self-update check's server is checked against it.
@@ -691,9 +692,10 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 
 	// One GET: the body goes to `sink` (false from it stops). Follows up to three redirects. `status` is the last answer's code.
 	// PS5SX3 TB10: `mozilla` checks the server against Mozilla's CA list instead of Sony's root, and takes https:// addresses only (the
-	// first and every redirect's). PS5SX3 friends: `extra`, another request (http_extra).
+	// first and every redirect's). PS5SX3 friends: `extra`, another request (http_extra). After 1.0: `from`, only what follows that many bytes:
+	// `status` is 206 when the sink gets it, 200 when the server sends the whole all the same, 416 when it has no such rest. (AI-assisted)
 	bool http_get(const std::string& url, const std::function<bool(const char*, usz)>& sink, const std::function<bool()>& cancelled, int& status,
-		std::string& error, bool mozilla = false, const http_extra* extra = nullptr)
+		std::string& error, bool mozilla = false, const http_extra* extra = nullptr, u64 from = 0)
 	{
 		std::string current = url;
 		status = 0;
@@ -723,6 +725,11 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 
 			std::string request = fmt::format("%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: close\r\n", extra ? extra->method : "GET",
 				u.path, u.host, k_user_agent);
+
+			if (from)
+			{
+				request += fmt::format("Range: bytes=%llu-\r\n", static_cast<unsigned long long>(from));
+			}
 
 			if (extra)
 			{
@@ -810,7 +817,12 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 				continue;
 			}
 
-			if (status != 200 && !(extra && extra->any_status))
+			if (unsigned long long begins = 0; from && status == 206 && (std::sscanf(headers["content-range"].c_str(), "bytes %llu-", &begins) != 1 || begins != from))
+			{
+				status = 416; // (another part than the one asked for)
+			}
+
+			if (status != 200 && !(from && status == 206) && !(extra && extra->any_status))
 			{
 				error = fmt::format("%s answered %d", u.host, status);
 				return false;
@@ -1071,8 +1083,10 @@ namespace ps5::updates
 	bool download(const package& p, const std::string& path, const std::function<void(u64 done, u64 total)>& progress, const std::function<bool()>& cancelled,
 		std::string& error)
 	{
+		// After 1.0: what an earlier try left of it is kept, and the server is asked for the rest only. Until 1.0 a download that was stopped, or
+		// whose connection broke, began again from nothing: people waited 7 minutes for 3.1 GB, pressed Circle, and had none of it. (AI-assisted)
 		const std::string part = path + ".part";
-		fs::file out(part, fs::rewrite);
+		fs::file out(part, fs::read + fs::write + fs::create);
 
 		if (!out)
 		{
@@ -1085,7 +1099,7 @@ namespace ps5::updates
 
 		// m78: the console holds back a title's sustained writes, and a write of each network chunk as it came (16 to 64 KB) is the
 		// worst case: Uncharted 2's 1.05 (94 MB) came down in 178 s and 1.06 (14 MB) in 78 s. A package of up to 128 MB is kept in
-		// memory and written in 8 MB pieces once it is all there; a bigger one goes through a 16 MB write buffer.
+		// memory and written in 8 MB pieces once it is all there (or cut); a bigger one goes through a 16 MB write buffer.
 		const bool in_memory = total <= (128ull << 20);
 		std::vector<u8> held;
 
@@ -1106,8 +1120,74 @@ namespace ps5::updates
 		auto last_report = clock::now() - 1s;
 		int status = 0;
 
-		const bool ok = http_get(p.url, [&](const char* data, usz n)
+		// The next bytes of the package, for its SHA-1 and its footer
+		const auto take = [&](const u8* data, usz n)
 		{
+			if (done < hashed)
+			{
+				sha1_update(&ctx, data, static_cast<usz>(std::min<u64>(n, hashed - done)));
+			}
+
+			for (u64 at = std::max(done, hashed); at < done + n; at++)
+			{
+				footer[at - hashed] = data[at - done];
+			}
+
+			done += n;
+		};
+
+		const auto start_over = [&]()
+		{
+			sha1_starts(&ctx);
+			done = 0;
+			out.trunc(0);
+			out.seek(0);
+		};
+
+		if (const u64 there = out.size(); there > total)
+		{
+			start_over(); // (not of this package)
+		}
+		else if (there)
+		{
+			std::vector<u8> buf(1 << 20);
+
+			while (done < there && !cancelled())
+			{
+				const u64 n = out.read(buf.data(), std::min<u64>(buf.size(), there - done));
+
+				if (n == 0)
+				{
+					start_over(); // (it does not read)
+					break;
+				}
+
+				take(buf.data(), static_cast<usz>(n));
+			}
+
+			if (done && !cancelled())
+			{
+				ps5::log::info("UPD", "%s: %llu of its %llu bytes are here from an earlier try: the download goes on behind them", part.c_str(),
+					static_cast<unsigned long long>(done), static_cast<unsigned long long>(total));
+
+				if (progress)
+				{
+					progress(done, total);
+				}
+			}
+		}
+
+		const u64 earlier = done;
+		bool first = true;
+
+		const bool ok = done == total || (!cancelled() && http_get(p.url, [&](const char* data, usz n)
+		{
+			if (std::exchange(first, false) && earlier && status != 206)
+			{
+				ps5::log::info("UPD", "%s: the server sends it from its beginning again", part.c_str());
+				start_over();
+			}
+
 			if (cancelled())
 			{
 				return false;
@@ -1129,22 +1209,7 @@ namespace ps5::updates
 				return false;
 			}
 
-			if (done < hashed)
-			{
-				sha1_update(&ctx, reinterpret_cast<const u8*>(data), static_cast<usz>(std::min<u64>(n, hashed - done)));
-			}
-
-			if (done + n > hashed)
-			{
-				const u64 from = std::max(done, hashed);
-
-				for (u64 at = from; at < done + n; at++)
-				{
-					footer[at - hashed] = static_cast<u8>(data[at - done]);
-				}
-			}
-
-			done += n;
+			take(reinterpret_cast<const u8*>(data), n);
 
 			if (progress && clock::now() - last_report >= 100ms)
 			{
@@ -1153,9 +1218,9 @@ namespace ps5::updates
 			}
 
 			return true;
-		}, cancelled, status, error);
+		}, cancelled, status, error, false, nullptr, done));
 
-		if (in_memory && ok && !write_failed && !cancelled())
+		if (in_memory && !write_failed && !too_long) // (what came before a stop too)
 		{
 			for (usz at = 0; at < held.size();)
 			{
@@ -1181,9 +1246,32 @@ namespace ps5::updates
 			return false;
 		};
 
+		// Not whole, and nothing wrong with what came: it stays for the next try.
+		const auto cut = [&](const std::string& why)
+		{
+			fs::stat_t left{};
+
+			if (write_failed || !fs::get_stat(part, left) || !left.size)
+			{
+				return fail(why);
+			}
+
+			ps5::log::info("UPD", "%s: %llu of its %llu bytes came down and stay for the next try", part.c_str(), static_cast<unsigned long long>(left.size),
+				static_cast<unsigned long long>(total));
+			error = why;
+			return false;
+		};
+
+		// An earlier try's bytes that lead nowhere (the server has no rest behind them, or the whole is wrong): once more, from nothing.
+		const auto again = [&](const std::string& why)
+		{
+			ps5::log::warning("UPD", "%s: %s: it starts over", part.c_str(), why.c_str());
+			return fs::remove_file(part) ? download(p, path, progress, cancelled, error) : fail(why);
+		};
+
 		if (cancelled())
 		{
-			return fail("stopped");
+			return cut("stopped");
 		}
 
 		if (write_failed)
@@ -1198,12 +1286,12 @@ namespace ps5::updates
 
 		if (!ok)
 		{
-			return fail(error);
+			return earlier && status == 416 ? again(error) : cut(error);
 		}
 
 		if (done != total)
 		{
-			return fail(fmt::format("%llu of %llu bytes came down", static_cast<unsigned long long>(done), static_cast<unsigned long long>(total)));
+			return cut(fmt::format("%llu of %llu bytes came down", static_cast<unsigned long long>(done), static_cast<unsigned long long>(total)));
 		}
 
 		u8 digest[20];
@@ -1212,7 +1300,8 @@ namespace ps5::updates
 
 		if (got != p.sha1)
 		{
-			return fail(fmt::format("its SHA-1 is %s, the list says %s", got, p.sha1));
+			const std::string why = fmt::format("its SHA-1 is %s, the list says %s", got, p.sha1);
+			return earlier ? again(why) : fail(why);
 		}
 
 		if (std::memcmp(digest, footer, sizeof(digest)) != 0)

@@ -16,6 +16,7 @@
 
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_gowa_debug.h"
+#include "ps5/platform/ps5_title_quirks.h"
 #endif
 
 LOG_CHANNEL(sys_rsx);
@@ -362,6 +363,7 @@ bool rsx::thread::send_event(u64 data1, u64 event_flags, u64 data3)
 	// intro and in levels: "RSX queue appears to be stuck", then no flip). The hardware's interrupt does not wait either: the count still
 	// moves on (0xFED updates it before sending) and the handler reads it. A VBLANK event already waiting in the queue stands for the new
 	// one, so the queue keeps room for the RSX's events; a full queue drops it.
+	// (Portal 2's long handler does not wait for a VBLANK, it counts around all 2^32 numbers: ps5_title_quirks.h, numbered_user_commands.)
 	constexpr u64 vblank_flags = SYS_RSX_EVENT_VBLANK | SYS_RSX_EVENT_SECOND_VBLANK_BASE | SYS_RSX_EVENT_SECOND_VBLANK_BASE * 2;
 	const bool vblank_only = !(event_flags & ~vblank_flags);
 
@@ -534,6 +536,56 @@ void _sys_rsx_drain_event_queue(rsx::thread* rsxthr, u64 event_flags = umax, u64
 // previous handler has finished, and gives the game data3 = 0 as before.
 static constexpr u64 ps5_user_cmd_tag = 0x5053'3555ull << 32; // "PS5U"
 
+// PS5SX3 (AI-assisted): Portal 2 (ps5_title_quirks.h, numbered_user_commands): the label that repeats the number of each user command, and what
+// the RSX thread notes of the last command before its event goes out: the number, the time and the flips it had taken by then.
+static u32 ps5_user_command_label(const rsx::thread& render)
+{
+	return vm::_ref<atomic_t<RsxSemaphore>>(render.label_addr + ps5::quirks::k_user_command_label).load();
+}
+
+static atomic_t<u32> s_ps5_user_command{0};
+static atomic_t<u64> s_ps5_user_command_us{0};
+static atomic_t<u64> s_ps5_user_command_flips{0};
+
+// The VBlank thread, before it sends an event: waits while the RSX thread is between a user command of that game and the command's label.
+static void ps5_wait_for_user_command_label(const rsx::thread& render)
+{
+	if (!ps5::quirks::numbered_user_commands(Emu.GetTitleID()) || render.is_current_thread())
+	{
+		return;
+	}
+
+	const u64 start = get_system_time();
+	const u64 flips = s_ps5_user_command_flips;
+
+	while (thread_ctrl::state() != thread_state::aborting)
+	{
+		// The label first: a command sent in between is seen
+		const u32 label = ps5_user_command_label(render);
+		const u32 number = s_ps5_user_command;
+		const u64 sent = s_ps5_user_command_us;
+		const u64 now = get_system_time();
+
+		if (!ps5::quirks::user_command_label_due(number, label, static_cast<s64>(now - sent)))
+		{
+			// Mostly the label is there within microseconds. One that was late is what froze the game: the log tells how often, and whether the
+			// RSX thread had met a flip in between.
+			if (static atomic_t<u64> s_late{0}; now - start >= 1000)
+			{
+				if (const u64 n = ++s_late; (n & (n - 1)) == 0)
+				{
+					sys_rsx.warning("PS5: a VBLANK event waited %llu us for the label of user command 0x%x (label 0x%x, %llu flips since the command; %llu such waits so far)",
+						now - start, number, label, render.int_flip_index - flips, n);
+				}
+			}
+
+			return;
+		}
+
+		thread_ctrl::wait_for(100);
+	}
+}
+
 void sys_rsx_ps5_deliver_event(u32 queue_id, u64& data1, u64 data2, u64& data3, u32 receiver_id)
 {
 	const bool user_cmd = (data3 & 0xffff'ffff'0000'0000ull) == ps5_user_cmd_tag && (data2 & SYS_RSX_EVENT_USER_CMD);
@@ -580,7 +632,25 @@ void sys_rsx_ps5_deliver_event(u32 queue_id, u64& data1, u64 data2, u64& data3, 
 
 	if (user_cmd)
 	{
-		driverInfo.userCmdParam = static_cast<u32>(data3);
+		u32 number = static_cast<u32>(data3);
+
+		if (ps5::quirks::numbered_user_commands(Emu.GetTitleID()))
+		{
+			// PS5SX3 (AI-assisted): Portal 2: a VBLANK's handler may have read this label already, so never a number behind it
+			if (const u32 newer = ps5::quirks::user_command_number(number, ps5_user_command_label(*render)); newer != number)
+			{
+				static atomic_t<u64> s_newer{0};
+
+				if (const u64 n = ++s_newer; (n & (n - 1)) == 0)
+				{
+					sys_rsx.warning("PS5: user command 0x%x reaches its handler as 0x%x, the RSX is that far already (%llu so far)", number, newer, n);
+				}
+
+				number = newer;
+			}
+		}
+
+		driverInfo.userCmdParam = number;
 		data3 = 0;
 	}
 }
@@ -1388,6 +1458,9 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 		if (render->enable_second_vhandler)
 			event_flags |= SYS_RSX_EVENT_SECOND_VBLANK_BASE << a3; // second vhandler
 
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_wait_for_user_command_label(*render);
+#endif
 		render->send_event(0, event_flags, 0);
 		break;
 	}
@@ -1404,6 +1477,10 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 		{
 			driverInfo.userCmdParam = intr_cause;
 		}
+
+		s_ps5_user_command_flips.release(render->int_flip_index);
+		s_ps5_user_command_us.release(get_system_time());
+		s_ps5_user_command.release(intr_cause);
 
 		render->send_event(0, SYS_RSX_EVENT_USER_CMD, ps5_user_cmd_tag | intr_cause);
 		break;

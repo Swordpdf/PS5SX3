@@ -6,6 +6,7 @@
 #include "ps5_launcher_framegen.h"
 
 #include <cmath>
+#include <utility>
 
 namespace ps5::launcher
 {
@@ -15,6 +16,25 @@ namespace ps5::launcher
 		{
 			return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 		}
+
+		// A person's On (`whose`: for the log). Below 100 Hz the game shows its own frame rate first (auto_judge::for_on).
+		framegen_decision chosen_on(std::string whose, double refresh_hz)
+		{
+			const long hz = refresh_hz > 0.0 ? std::lround(refresh_hz) : 60;
+			framegen_decision d;
+			d.chosen = true;
+			d.reason = std::move(whose);
+
+			if (hz < 100)
+			{
+				d.on = false;
+				d.auto_may_change = true;
+				d.reason += "; at the display's " + std::to_string(hz) + " Hz a game that runs at 50 or more by itself keeps its real frames: off until it "
+					"has run under 50 for 20 s";
+			}
+
+			return d;
+		}
 	}
 
 	framegen_decision decide_frame_generation(std::string_view setting, bool from_yml, double refresh_hz, std::string_view title_id,
@@ -22,10 +42,15 @@ namespace ps5::launcher
 	{
 		framegen_decision d;
 
-		if (setting == "on" || setting == "off")
+		if (setting == "on")
 		{
-			d.on = setting == "on";
-			d.reason = from_yml ? std::string("ps5.yml's Frame Generation: ") + (d.on ? "on" : "off") : std::string("Settings > Display: ") + (d.on ? "On" : "Off");
+			return chosen_on(from_yml ? "ps5.yml's Frame Generation: on" : "Settings > Display: On", refresh_hz);
+		}
+
+		if (setting == "off")
+		{
+			d.on = false;
+			d.reason = from_yml ? "ps5.yml's Frame Generation: off" : "Settings > Display: Off";
 			return d;
 		}
 
@@ -68,11 +93,16 @@ namespace ps5::launcher
 	framegen_decision decide_game_frame_generation(std::string_view game_choice, std::string_view setting, bool from_yml, double refresh_hz,
 		std::string_view title_id, const std::set<std::string>& auto_off, bool have_list)
 	{
-		if (game_choice == "on" || game_choice == "off")
+		if (game_choice == "on")
+		{
+			return chosen_on("the game's own choice in Game Settings: On", refresh_hz);
+		}
+
+		if (game_choice == "off")
 		{
 			framegen_decision d;
-			d.on = game_choice == "on";
-			d.reason = std::string("the game's own choice in Game Settings: ") + (d.on ? "On" : "Off");
+			d.on = false;
+			d.reason = "the game's own choice in Game Settings: Off";
 			return d;
 		}
 
@@ -136,9 +166,20 @@ namespace ps5::launcher
 		std::string_view title_id, const std::set<std::string>& auto_off, bool have_list, const std::set<std::string>& off_required,
 		const std::set<std::string>& off_below_100hz, const std::set<std::string>& auto_on)
 	{
-		const framegen_decision d = decide_game_frame_generation(game_choice, setting, from_yml, refresh_hz, title_id, auto_off, have_list, off_required,
+		framegen_decision d = decide_game_frame_generation(game_choice, setting, from_yml, refresh_hz, title_id, auto_off, have_list, off_required,
 			off_below_100hz);
 		const std::string id(title_id);
+
+		if (d.chosen && d.auto_may_change && auto_on.contains(id))
+		{
+			// a person's On for a listed game: on for the whole run, never checked (God of War: Ascension, as with Auto; two games for On alone:
+			// ps5-defaults.yml says why)
+			d.on = true;
+			d.auto_may_change = false;
+			d.reason = d.reason.substr(0, d.reason.find(';')) + "; " + id + " keeps it at any display (ps5.yml's Frame Generation Auto On)";
+			return d;
+		}
+
 		const long hz = refresh_hz > 0.0 ? std::lround(refresh_hz) : 60;
 		const bool auto_word = setting != "on" && setting != "off"; // (any other word is Auto)
 		const bool game_row = game_choice == "on" || game_choice == "off";

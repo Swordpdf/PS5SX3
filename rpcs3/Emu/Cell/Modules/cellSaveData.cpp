@@ -30,6 +30,7 @@
 #include "util/asm.hpp"
 
 #ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_entry.h"
 #include "ps5/platform/ps5_savedata_pfd.h"
 #include <set>
 #endif
@@ -718,6 +719,55 @@ static s32 savedata_check_args(u32 operation, u32 version, vm::cptr<char> dirNam
 	return CELL_OK;
 }
 
+// Removes the backup of a save. One that stays would make every later save fail, which moves the save to that name first: it gets another name then,
+// the log says why it stayed, and every start tries to remove it again (Emulator::Init) (AI-assisted)
+static void remove_backup(const std::string& path)
+{
+	if (fs::remove_all(path))
+	{
+		return;
+	}
+
+	const auto error = fs::g_tls_error;
+
+	if (!fs::is_dir(path))
+	{
+		// There was none
+		return;
+	}
+
+	std::string left;
+
+	for (const auto& entry : fs::dir(path))
+	{
+		if (entry.name != "." && entry.name != "..")
+		{
+			fmt::append(left, " \"%s\"", entry.name);
+		}
+	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// Whose folder it is: another user's (one that came by FTP, say) can be renamed, as it was to get this name, but not emptied
+	if (struct ::stat st{}; ps5::entry::stat_of(path, st))
+	{
+		fmt::append(left, " (folder of user %u with mode %o, this is user %u)", static_cast<u32>(st.st_uid), static_cast<u32>(st.st_mode & 07777), static_cast<u32>(::getuid()));
+	}
+#endif
+
+	const std::string name = path.substr(0, path.find_last_not_of('/') + 1);
+
+	for (u32 i = 2; i < 10; i++)
+	{
+		if (const std::string aside = fmt::format("%s~%u", name, i); fs::rename(name, aside, false))
+		{
+			cellSaveData.error("The old backup %s could not be removed (%s) and is now %s. Still in it:%s", name, error, aside, left);
+			return;
+		}
+	}
+
+	cellSaveData.error("The old backup %s could not be removed (%s) nor moved aside (%s). Still in it:%s", name, error, fs::g_tls_error, left);
+}
+
 static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 version, vm::cptr<char> dirName,
 	u32 errDialog, PSetList setList, PSetBuf setBuf, PFuncList funcList, PFuncFixed funcFixed, PFuncStat funcStat,
 	PFuncFile funcFile, u32 container, u32 unk_op_flags /*TODO*/, vm::ptr<void> userdata, u32 userId, PFuncDone funcDone)
@@ -1220,7 +1270,7 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 			if (_dir)
 			{
 				// Remove old backup
-				fs::remove_all(old_path);
+				remove_backup(old_path);
 
 				// Remove savedata by renaming
 				if (!vfs::host::rename(del_path, old_path, &g_mp_sys_dev_hdd0, false))
@@ -1229,7 +1279,7 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 				}
 
 				// Cleanup
-				fs::remove_all(old_path);
+				remove_backup(old_path);
 			}
 			else
 			{
@@ -2256,24 +2306,37 @@ static NEVER_INLINE error_code savedata_op(ppu_thread& ppu, u32 operation, u32 v
 		}
 
 		// Remove old backup
-		fs::remove_all(old_path);
+		remove_backup(old_path);
 		fs::sync();
 
 		// Backup old savedata
 		if (!vfs::host::rename(dir_path, old_path, &g_mp_sys_dev_hdd0, false))
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: the save from before stays, and the game is told that this one failed: it can say so and try again. The exception ended the
+			// game's save thread: Uncharted: Drake's Fortune was played on for over 80 minutes without a save (1.0) (AI-assisted)
+			return {CELL_SAVEDATA_ERROR_ACCESS_ERROR, "Failed to move directory %s (%s)", dir_path, fs::g_tls_error};
+#else
 			fmt::throw_exception("Failed to move directory %s (%s)", dir_path, fs::g_tls_error);
+#endif
 		}
 
 		// Commit new savedata
 		if (!vfs::host::rename(new_path, dir_path, &g_mp_sys_dev_hdd0, false))
 		{
 			// TODO: handle the case when only commit failed at the next save load
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: as above, with the save from before back in its place (when that fails too, the next start puts the new one there) (AI-assisted)
+			const auto error = fs::g_tls_error;
+			fs::rename(old_path, dir_path, false);
+			return {CELL_SAVEDATA_ERROR_ACCESS_ERROR, "Failed to move directory %s (%s)", new_path, error};
+#else
 			fmt::throw_exception("Failed to move directory %s (%s)", new_path, fs::g_tls_error);
+#endif
 		}
 
 		// Remove backup again (TODO: may be changed to persistent backup implementation)
-		fs::remove_all(old_path);
+		remove_backup(old_path);
 	}
 
 	if (show_auto_indicator)

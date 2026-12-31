@@ -43,8 +43,11 @@ namespace ps5::framegen
 	// (`may_change`: Auto decides in the run at a display below 100 Hz; TB18: it starts off there); set_wanted (a step, ps5.yml, a boot.txt run)
 	// is a choice and ends it. auto_switch turns it on or off when Auto may (false otherwise: nothing changed); auto_off_for_run turns it off and
 	// ends Auto's part for the run (a frame-rate patch; TB18: a game at ~60 by itself), true when Auto's part was still on.
-	void set_wanted_by_auto(bool on, bool may_change);
+	// `chosen`: a person's On (at a display below 100 Hz the run decides for it too, with its own numbers: auto_judge::for_on); a frame-rate
+	// patch does not end it.
+	void set_wanted_by_auto(bool on, bool may_change, bool chosen = false);
 	bool auto_may_change();
+	bool chosen_on(); // the wanted state is a person's On
 	// PS5SX3 TB23: true while the wanted state is Auto's (also at 100 Hz and more, where Auto does not change it in the run), false after
 	// a choice (set_wanted): VKPresent.cpp leaves frame generation off for a game whose frame limit asks for the display's real frames
 	bool set_by_auto();

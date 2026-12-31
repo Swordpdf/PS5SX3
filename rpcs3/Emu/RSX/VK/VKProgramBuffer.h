@@ -3,6 +3,9 @@
 #include "VKFragmentProgram.h"
 #include "VKPipelineCompiler.h"
 #include "../Program/ProgramStateCache.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_time.h"
+#endif
 
 namespace vk
 {
@@ -17,6 +20,9 @@ namespace vk
 		static
 			void recompile_fragment_program(const RSXFragmentProgram& RSXFP, fragment_program_type& fragmentProgramData, usz ID)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::shaders);
+#endif
 			fragmentProgramData.Decompile(RSXFP);
 			fragmentProgramData.id = static_cast<u32>(ID);
 			fragmentProgramData.Compile();
@@ -25,6 +31,9 @@ namespace vk
 		static
 			void recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& vertexProgramData, usz ID)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::shaders);
+#endif
 			vertexProgramData.Decompile(RSXVP);
 			vertexProgramData.id = static_cast<u32>(ID);
 			vertexProgramData.Compile();
@@ -48,6 +57,9 @@ namespace vk
 				bool compile_async,
 				std::function<pipeline_type*(pipeline_storage_type&)> callback)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::shaders);
+#endif
 			vk::pipe_compiler::op_flags compiler_flags = compile_async ? vk::pipe_compiler::COMPILE_DEFERRED : vk::pipe_compiler::COMPILE_INLINE;
 			compiler_flags |= vk::pipe_compiler::SEPARATE_SHADER_OBJECTS;
 

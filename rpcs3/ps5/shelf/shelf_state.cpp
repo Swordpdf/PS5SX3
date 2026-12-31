@@ -307,9 +307,10 @@ namespace shelf
 			// PS5SX3 TB17.4 (the owner: "can we have a per game option for framegen?"): frame generation for this game. No YAML of its own (RPCS3
 			// has no such setting): the launcher reads it before the game (ps5/launcher/ps5_launcher_framegen.h, decide_game_frame_generation).
 			// Game default is what Settings > Display gives every game (Auto with its rules, or On or Off); On or Off here wins over it, over
-			// ps5.yml and over Auto's list, and the run does not change it. (PS5SX3 clean-licence build (2026-12-03, AI-assisted): the method row that was here
-			// is gone with MihawkGen and Lossless Scaling: FSR 3 is the only method.)
-			{"frame_gen", "Frame generation", "Shows an extra frame between two of the game's frames, so 30 frames a second look like 60. Game default follows Settings > Display Settings. On or Off here is this game's own choice and wins over it.",
+			// ps5.yml and over Auto's list. (After 1.0: below 100 Hz the run turns On off for a game that runs at 50 or more by itself.)
+			// (PS5SX3 clean-licence build (2026-12-03, AI-assisted): the method row that was here is gone with MihawkGen and Lossless Scaling: FSR 3 is
+			// the only method.)
+			{"frame_gen", "Frame generation", "Shows an extra frame between two of the game's frames, so 30 frames a second look like 60. At 60 Hz it leaves 30 real frames, so it stays off in a game that reaches 50 by itself, with On too. Game default follows Settings > Display Settings. On or Off here is this game's own choice and wins over it.",
 				"", "", false, {{"Game default", ""}, {"Off", "off"}, {"On", "on"}}},
 			// PS5SX3 TB19: the game's main PPU thread on a CPU of its own (ps5/launcher/ps5_launcher_switches.h). No YAML of its own: the launcher
 			// reads it before the game. Game default follows Settings > Display Settings (and ps5.yml); a game with Title Steps keeps those.

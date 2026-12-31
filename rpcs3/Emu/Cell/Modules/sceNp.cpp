@@ -1458,6 +1458,13 @@ error_code sceNpBasicSendMessageGui(ppu_thread& ppu, vm::cptr<SceNpBasicMessageD
 		return np_basic_send_friend_request(ppu, nph, msg->npids[0]);
 	}
 
+	// PS5SX3: the same for sending (a PSN status that is only simulated counts as online above)
+	if (g_cfg.net.psn_status != np_psn_status::psn_rpcn)
+	{
+		sceNp.warning("sceNpBasicSendMessageGui: no RPCN (PSN status not RPCN): nobody to send a message to");
+		return not_an_error(SCE_NP_BASIC_ERROR_NOT_CONNECTED);
+	}
+
 	// Prepare message data
 	message_data msg_data = {
 		.commId = nph.get_basic_handler_context(),
@@ -1682,6 +1689,14 @@ error_code sceNpBasicRecvMessageCustom(ppu_thread& ppu, u16 mainType, u32 recvOp
 error_code recv_message_gui(ppu_thread& ppu, u16 mainType, u32 recvOptions)
 {
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
+
+	// PS5SX3: the messages come from RPCN. Without it there are none, and opening the list ended the game (rpcn_client::get_instance
+	// throws "RPCN is required to use PSN online features."): the game is told that the player closed the list.
+	if (g_cfg.net.psn_status != np_psn_status::psn_rpcn)
+	{
+		sceNp.warning("recv_message_gui: no RPCN (PSN status not RPCN): no messages to show");
+		return not_an_error(SCE_NP_BASIC_ERROR_CANCEL);
+	}
 
 	error_code result = CELL_CANCEL;
 
@@ -3301,6 +3316,24 @@ error_code sceNpFriendlistAbortGui()
 	return CELL_OK;
 }
 
+static error_code complete_lookup_async(s32 transId, error_code result)
+{
+	if (result + 0u == SCE_NP_COMMUNITY_ERROR_INVALID_ID)
+	{
+		return result;
+	}
+
+	if (const auto trans = idm::get_unlocked<lookup_transaction_ctx>(transId))
+	{
+		std::lock_guard lock(trans->mutex);
+		trans->set_result_and_wake(result);
+		trans->completion_cond.notify_one();
+		return CELL_OK;
+	}
+
+	return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
+}
+
 error_code sceNpLookupInit()
 {
 	sceNp.warning("sceNpLookupInit()");
@@ -3538,10 +3571,8 @@ error_code sceNpLookupPollAsync(s32 transId, vm::ptr<s32> result)
 	return CELL_OK;
 }
 
-error_code sceNpLookupNpId(s32 transId, vm::cptr<SceNpOnlineId> onlineId, vm::ptr<SceNpId> npId, vm::ptr<void> option)
+static error_code lookup_npid(s32 transId, vm::cptr<SceNpOnlineId> onlineId, vm::ptr<SceNpId> npId)
 {
-	sceNp.todo("sceNpLookupNpId(transId=%d, onlineId=*0x%x, npId=*0x%x, option=*0x%x)", transId, onlineId, npId, option);
-
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
 	if (!nph.is_NP_Lookup_init)
@@ -3549,14 +3580,15 @@ error_code sceNpLookupNpId(s32 transId, vm::cptr<SceNpOnlineId> onlineId, vm::pt
 		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
 	}
 
-	if (!onlineId || !npId)
+	if (!onlineId)
 	{
 		return SCE_NP_COMMUNITY_ERROR_INSUFFICIENT_ARGUMENT;
 	}
 
-	if (option) // option check at least until fw 4.71
+	const auto trans = idm::get_unlocked<lookup_transaction_ctx>(transId);
+	if (!trans) // catches 0 value too
 	{
-		return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
 	}
 
 	if (nph.get_psn_status() != SCE_NP_MANAGER_STATUS_ONLINE)
@@ -3565,41 +3597,83 @@ error_code sceNpLookupNpId(s32 transId, vm::cptr<SceNpOnlineId> onlineId, vm::pt
 	}
 
 	// Hack - better than nothing for now
-	memset(npId.get_ptr(), 0, sizeof(SceNpId));
-	memcpy(npId->handle.data, onlineId->data, sizeof(npId->handle.data) - 1);
+	if (npId)
+	{
+		memset(npId.get_ptr(), 0, sizeof(SceNpId));
+		memcpy(npId->handle.data, onlineId->data, sizeof(npId->handle.data) - 1);
+	}
 
 	return CELL_OK;
+}
+
+error_code sceNpLookupNpId(s32 transId, vm::cptr<SceNpOnlineId> onlineId, vm::ptr<SceNpId> npId, vm::ptr<void> option)
+{
+	sceNp.todo("sceNpLookupNpId(transId=%d, onlineId=*0x%x, npId=*0x%x, option=*0x%x)", transId, onlineId, npId, option);
+	return lookup_npid(transId, onlineId, npId);
 }
 
 error_code sceNpLookupNpIdAsync(s32 transId, vm::cptr<SceNpOnlineId> onlineId, vm::ptr<SceNpId> npId, s32 prio, vm::ptr<void> option)
 {
 	sceNp.todo("sceNpLookupNpIdAsync(transId=%d, onlineId=*0x%x, npId=*0x%x, prio=%d, option=*0x%x)", transId, onlineId, npId, prio, option);
 
+	if (const error_code res = lookup_npid(transId, onlineId, npId); res != CELL_OK)
+		return res;
+
+	return complete_lookup_async(transId, CELL_OK);
+}
+
+// PS5SX3: without the pictures, which RPCS3 makes of the user's avatar files (np_avatar.cpp): a game that asks for one is told that it did not come
+static error_code lookup_user_profile(s32 transId, vm::cptr<SceNpId> npId, vm::ptr<SceNpUserInfo> userInfo, vm::ptr<SceNpAboutMe> aboutMe,
+	vm::ptr<SceNpMyLanguages> languages, vm::ptr<SceNpCountryCode> countryCode, bool wants_picture)
+{
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
 
-	if (!nph.is_NP_Lookup_init)
+	if (!idm::check_unlocked<lookup_transaction_ctx>(transId))
 	{
-		return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
+		return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
 	}
 
-	if (!onlineId || !npId)
+	if (userInfo)
 	{
-		return SCE_NP_COMMUNITY_ERROR_INSUFFICIENT_ARGUMENT;
+		std::memset(userInfo.get_ptr(), 0, sizeof(SceNpUserInfo));
+		userInfo->userId = *npId;
+
+		if (np::is_same_npid(*npId, nph.get_npid()))
+		{
+			userInfo->name = nph.get_online_name();
+			userInfo->icon = nph.get_avatar_url();
+		}
+		else
+		{
+			np::string_to_online_name(std::string_view(npId->handle.data, ::strnlen(npId->handle.data, sizeof(npId->handle.data))), userInfo->name);
+			np::string_to_avatar_url("https://rpcs3.net/cdn/netplay/DefaultAvatar.png", userInfo->icon);
+		}
 	}
 
-	if (option) // option check at least until fw 4.71
+	if (aboutMe)
 	{
-		return SCE_NP_COMMUNITY_ERROR_INVALID_ARGUMENT;
+		std::memset(aboutMe.get_ptr(), 0, sizeof(SceNpAboutMe));
 	}
 
-	if (nph.get_psn_status() != SCE_NP_MANAGER_STATUS_ONLINE)
+	if (languages)
 	{
-		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
+		std::memset(languages.get_ptr(), 0, sizeof(SceNpMyLanguages));
+		languages->language1 = g_cfg.sys.language;
+		languages->language2 = g_cfg.sys.language != CELL_SYSUTIL_LANG_ENGLISH_US ? CELL_SYSUTIL_LANG_ENGLISH_US : -1;
+		languages->language3 = -1;
 	}
 
-	// Hack - better than nothing for now
-	memset(npId.get_ptr(), 0, sizeof(SceNpId));
-	memcpy(npId->handle.data, onlineId->data, sizeof(npId->handle.data) - 1);
+	if (countryCode)
+	{
+		const std::string ccode = g_cfg.net.country.to_string();
+		std::memset(countryCode.get_ptr(), 0, sizeof(SceNpCountryCode));
+		std::memcpy(countryCode->data, ccode.data(), std::min(ccode.size(), sizeof(SceNpCountryCode::data)));
+	}
+
+	if (wants_picture)
+	{
+		return SCE_NP_COMMUNITY_ERROR_BAD_RESPONSE;
+	}
 
 	return CELL_OK;
 }
@@ -3607,7 +3681,7 @@ error_code sceNpLookupNpIdAsync(s32 transId, vm::cptr<SceNpOnlineId> onlineId, v
 error_code sceNpLookupUserProfile(s32 transId, vm::cptr<SceNpId> npId, vm::ptr<SceNpUserInfo> userInfo, vm::ptr<SceNpAboutMe> aboutMe, vm::ptr<SceNpMyLanguages> languages,
     vm::ptr<SceNpCountryCode> countryCode, vm::ptr<SceNpAvatarImage> avatarImage, vm::ptr<void> option)
 {
-	sceNp.todo("sceNpLookupUserProfile(transId=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImage=*0x%x, option=*0x%x)", transId, npId, userInfo, aboutMe,
+	sceNp.warning("sceNpLookupUserProfile(transId=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImage=*0x%x, option=*0x%x)", transId, npId, userInfo, aboutMe,
 	    languages, countryCode, avatarImage, option);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
@@ -3632,13 +3706,13 @@ error_code sceNpLookupUserProfile(s32 transId, vm::cptr<SceNpId> npId, vm::ptr<S
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return CELL_OK;
+	return lookup_user_profile(transId, npId, userInfo, aboutMe, languages, countryCode, !!avatarImage);
 }
 
 error_code sceNpLookupUserProfileAsync(s32 transId, vm::cptr<SceNpId> npId, vm::ptr<SceNpUserInfo> userInfo, vm::ptr<SceNpAboutMe> aboutMe, vm::ptr<SceNpMyLanguages> languages,
     vm::ptr<SceNpCountryCode> countryCode, vm::ptr<SceNpAvatarImage> avatarImage, s32 prio, vm::ptr<void> option)
 {
-	sceNp.todo("sceNpLookupUserProfileAsync(transId=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImage=*0x%x, prio=%d, option=*0x%x)", transId, npId, userInfo,
+	sceNp.warning("sceNpLookupUserProfileAsync(transId=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImage=*0x%x, prio=%d, option=*0x%x)", transId, npId, userInfo,
 	    aboutMe, languages, countryCode, avatarImage, prio, option);
 
 	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
@@ -3663,13 +3737,13 @@ error_code sceNpLookupUserProfileAsync(s32 transId, vm::cptr<SceNpId> npId, vm::
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return CELL_OK;
+	return complete_lookup_async(transId, lookup_user_profile(transId, npId, userInfo, aboutMe, languages, countryCode, !!avatarImage));
 }
 
 error_code sceNpLookupUserProfileWithAvatarSize(s32 transId, s32 avatarSizeType, vm::cptr<SceNpId> npId, vm::ptr<SceNpUserInfo> userInfo, vm::ptr<SceNpAboutMe> aboutMe,
     vm::ptr<SceNpMyLanguages> languages, vm::ptr<SceNpCountryCode> countryCode, vm::ptr<void> avatarImageData, u32 avatarImageDataMaxSize, vm::ptr<u32> avatarImageDataSize, vm::ptr<void> option)
 {
-	sceNp.todo("sceNpLookupUserProfileWithAvatarSize(transId=%d, avatarSizeType=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImageData=*0x%x, "
+	sceNp.warning("sceNpLookupUserProfileWithAvatarSize(transId=%d, avatarSizeType=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImageData=*0x%x, "
 	           "avatarImageDataMaxSize=%d, avatarImageDataSize=*0x%x, option=*0x%x)",
 	    transId, avatarSizeType, npId, userInfo, aboutMe, languages, countryCode, avatarImageData, avatarImageDataMaxSize, avatarImageDataSize, option);
 
@@ -3695,14 +3769,14 @@ error_code sceNpLookupUserProfileWithAvatarSize(s32 transId, s32 avatarSizeType,
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return CELL_OK;
+	return lookup_user_profile(transId, npId, userInfo, aboutMe, languages, countryCode, !!avatarImageData);
 }
 
 error_code sceNpLookupUserProfileWithAvatarSizeAsync(s32 transId, s32 avatarSizeType, vm::cptr<SceNpId> npId, vm::ptr<SceNpUserInfo> userInfo, vm::ptr<SceNpAboutMe> aboutMe,
     vm::ptr<SceNpMyLanguages> languages, vm::ptr<SceNpCountryCode> countryCode, vm::ptr<void> avatarImageData, u32 avatarImageDataMaxSize, vm::ptr<u32> avatarImageDataSize, s32 prio,
     vm::ptr<void> option)
 {
-	sceNp.todo("sceNpLookupUserProfileWithAvatarSizeAsync(transId=%d, avatarSizeType=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImageData=*0x%x, "
+	sceNp.warning("sceNpLookupUserProfileWithAvatarSizeAsync(transId=%d, avatarSizeType=%d, npId=*0x%x, userInfo=*0x%x, aboutMe=*0x%x, languages=*0x%x, countryCode=*0x%x, avatarImageData=*0x%x, "
 	           "avatarImageDataMaxSize=%d, avatarImageDataSize=*0x%x, prio=%d, option=*0x%x)",
 	    transId, avatarSizeType, npId, userInfo, aboutMe, languages, countryCode, avatarImageData, avatarImageDataMaxSize, avatarImageDataSize, prio, option);
 
@@ -3728,7 +3802,7 @@ error_code sceNpLookupUserProfileWithAvatarSizeAsync(s32 transId, s32 avatarSize
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return CELL_OK;
+	return complete_lookup_async(transId, lookup_user_profile(transId, npId, userInfo, aboutMe, languages, countryCode, !!avatarImageData));
 }
 
 error_code sceNpLookupAvatarImage(s32 transId, vm::ptr<SceNpAvatarUrl> avatarUrl, vm::ptr<SceNpAvatarImage> avatarImage, vm::ptr<void> option)
@@ -3757,7 +3831,7 @@ error_code sceNpLookupAvatarImage(s32 transId, vm::ptr<SceNpAvatarUrl> avatarUrl
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return CELL_OK;
+	return SCE_NP_COMMUNITY_ERROR_BAD_RESPONSE; // (as in lookup_user_profile)
 }
 
 error_code sceNpLookupAvatarImageAsync(s32 transId, vm::ptr<SceNpAvatarUrl> avatarUrl, vm::ptr<SceNpAvatarImage> avatarImage, s32 prio, vm::ptr<void> option)
@@ -3786,7 +3860,7 @@ error_code sceNpLookupAvatarImageAsync(s32 transId, vm::ptr<SceNpAvatarUrl> avat
 		return SCE_NP_COMMUNITY_ERROR_INVALID_ONLINE_ID;
 	}
 
-	return CELL_OK;
+	return complete_lookup_async(transId, SCE_NP_COMMUNITY_ERROR_BAD_RESPONSE);
 }
 
 error_code sceNpLookupTitleStorage()
@@ -5695,12 +5769,18 @@ std::pair<std::optional<error_code>, shared_ptr<score_transaction_ctx>> get_scor
 		// Check for games reusing score transaction context
 		// Unsure about the actual behaviour, only one game does this afaik(Marvel vs Capcom Origins)
 		// For now we just clean the context and pretend it's a new one
-		std::lock_guard lock(trans_ctx->mutex);
+		std::unique_lock lock(trans_ctx->mutex);
 		if (trans_ctx->result)
 		{
 			if (trans_ctx->thread.joinable())
-				trans_ctx->thread.join();
-			
+			{
+				// The thread needs the lock to end. It is taken out first: only one thread of the game may wait for it (AI-assisted)
+				std::thread ended = std::move(trans_ctx->thread);
+				lock.unlock();
+				ended.join();
+				lock.lock();
+			}
+
 			trans_ctx->result = {};
 			trans_ctx->tdata = {};
 		}

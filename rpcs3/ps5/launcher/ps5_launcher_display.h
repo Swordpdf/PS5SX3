@@ -37,7 +37,9 @@ namespace ps5::launcher
 		// A line for the About page: "3840 x 2160 at 119.88 Hz".
 		virtual std::string describe() const = 0;
 
-		// TB8: the refresh rate the display was last opened at (the games get the same mode: ps5/video/ps5_display.h), 0 before it was opened.
+		// TB8: the refresh rate the display opens at next, which is the one a game started now gets (ps5/video/ps5_display.h), 0 before it was opened.
+		// Not the rate it is open at: the player may have changed the setting in this menu since. (1.0 decided frame generation by the menu's rate then:
+		// a game at 60 Hz was held at 30 frames as if the display ran at 120, and one at 120 Hz never got it.)
 		virtual double refresh_hz() const = 0;
 
 		// The refresh rate the display's mode is chosen for the next time it is opened: 0 the fastest, 60 the mode nearest to 60 Hz,

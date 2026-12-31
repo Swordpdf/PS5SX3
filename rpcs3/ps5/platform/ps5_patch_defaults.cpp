@@ -12,6 +12,7 @@
 #include "ps5/platform/ps5_rpcs3_db_fetch.h"
 
 #include "ps5/filesystem/ps5_paths.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/launcher/ps5_launcher_framegen.h"
 #ifdef HAVE_VULKAN
@@ -25,11 +26,15 @@
 #include "util/yaml.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <set>
 #include <utility>
+#include <sys/stat.h>
 
 namespace
 {
@@ -43,11 +48,11 @@ namespace
 		std::string logged;                  // what was last logged for it (a line is not repeated for the four files one boot loads)
 		ps5::patchdefaults::list loaded;     // the list's rows for that game and for every game (PS5SX3's own merged in, with its required marks)
 		std::vector<ps5::patchdefaults::row> usable; // ... the ones the plan lets be on (TB9: with the recommended patches off, the required ones)
-		std::vector<ps5::patchdefaults::row> pairable; // ... the frame-rate ones, whose pairing is set when the patch is applied
+		std::vector<ps5::patchdefaults::row> pairable; // the frame-rate ones of `loaded`, whose pairing is set when the patch is applied
 		size_t from_list = 0;                // rows put into the patch configuration
 		size_t left_out = 0;                 // rows left out because the person chose a setting their pairing contradicts
 		bool list_there = false;
-		std::set<std::string> applied;       // the frame-rate patches whose pairing was set (hash and name)
+		std::set<std::string> applied;       // the frame-rate patches whose pairing is in pairing_words (hash and name)
 		std::string pairing_words;           // "Unlock FPS (Vblank Rate 60 -> 120)", for the session report
 		size_t shipped_added = 0;            // patches the shipped database added
 		size_t shipped_duplicates = 0;       // ... repeated what the person's own files hold (not logged one by one)
@@ -74,8 +79,54 @@ namespace
 	// ps5_patch_rows.h, patches_at_load). A thread's own: ppu_precompile loads other executables on its worker while the game boots.
 	thread_local ps5::patchdefaults::load_patches t_load = ps5::patchdefaults::load_patches::all;
 
+	// PS5SX3 (AI-assisted): what loads on this thread is only compiled ahead (ps5_patch_load_virtual).
+	thread_local bool t_virtual = false;
+
 	// PS5SX3 TB8: the patches applied since take_applied() was last called (the session log's "[PATCHES] applied:" line).
 	std::vector<ps5::patchdefaults::applied_patch> s_applied;
+
+	// PS5SX3: why the title's own patches could not be read at the last boot, "" when they were (the session report; apart from s_boot, which starts anew
+	// when the list is read).
+	std::string s_unreadable;
+
+	// PS5SX3 (AI-assisted): the title's patch database cannot be read, so the game starts without any patch of the title's (60 fps ones, and the ones a game
+	// needs). 1.0 told nobody: 54 reports from 30 consoles. Two consoles' copies of PS5SX3 lack files. The other 28 have PS5SX3 on a USB drive or in another
+	// folder than /data/homebrew, and the settings per game were gone too, mostly for that run only. What takes the files away is not known: the log says at
+	// each start what is still there and the error of what is not. `kept`: the game gets what the launcher kept of it (ps5_title_files.h); else the person is
+	// told, once a run.
+	std::string say_unreadable(const std::string& path, bool kept)
+	{
+		const auto error_of = [](const std::string& p)
+		{
+			struct stat st = {};
+			return ::stat(p.c_str(), &st) == 0 ? 0 : errno;
+		};
+		const auto words = [](int error) -> std::string
+		{
+			return error ? fmt::format("%s (errno %d)", std::strerror(error), error) : "there";
+		};
+
+		const std::string dir = ps5::paths::executable_dir();
+		const int patches = error_of(path), program = error_of(dir + "eboot.bin");
+		const std::string why = words(patches);
+		ps5::log::warning("PAT", "the title's own patches cannot be read, the game starts %s: %s: %s; %sgame_configs: %s; %seboot.bin: %s; %s: %s",
+			kept ? "with the ones kept in memory" : "without them", path.c_str(), why.c_str(), dir.c_str(), words(error_of(dir + "game_configs")).c_str(), dir.c_str(),
+			words(program).c_str(), dir.c_str(), words(error_of(dir)).c_str());
+
+		static std::atomic<bool> s_told = false;
+
+		if (!kept && !s_told.exchange(true))
+		{
+			const bool incomplete = patches == ENOENT && !program; // PS5SX3's program is there and the file is not: not all of its folder was copied
+			ps5::toast::rich_toast t;
+			t.message = incomplete ? "PS5SX3's game patches are missing" : "PS5SX3 cannot read its own files";
+			t.sub_message = incomplete ? "Games may freeze or stay at 30 fps. Copy PS5SX3's whole folder to the console again." :
+				"Games may freeze or stay at 30 fps. Close PS5SX3 and start it again.";
+			ps5::toast::post(std::move(t));
+		}
+
+		return why + (kept ? ", the ones kept in memory are used" : "");
+	}
 
 	size_t count_patches(const patch_engine::patch_map& map)
 	{
@@ -114,7 +165,7 @@ namespace
 	// and the rows for every game, as parse() keeps them. They go after the database list's rows.
 	std::vector<ps5::patchdefaults::row> own_rows_for(const std::string& serial)
 	{
-		fs::file file(ps5::patchdefaults::own_list_file());
+		const fs::file file = ps5::titlefiles::open(ps5::patchdefaults::own_list_file());
 
 		if (!file || file.size() > (1u << 20))
 		{
@@ -127,7 +178,7 @@ namespace
 	ps5::patchdefaults::game_patches read_list_for(const std::string& serial)
 	{
 		ps5::patchdefaults::game_patches out;
-		fs::file file(ps5::patchdefaults::list_file());
+		const fs::file file = ps5::titlefiles::open(ps5::patchdefaults::list_file());
 
 		if (!file || file.size() > (16u << 20))
 		{
@@ -183,6 +234,7 @@ namespace ps5::patchdefaults
 		std::lock_guard lock(s_mutex);
 		s_plan = p;
 		s_boot = boot_state{}; // a new game: nothing is known about it yet
+		s_unreadable.clear();
 	}
 
 	plan current_plan()
@@ -250,12 +302,14 @@ namespace ps5::patchdefaults
 	std::string session_text()
 	{
 		std::lock_guard lock(s_mutex);
+		const std::string unreadable = s_unreadable.empty() ? "" : "; the title's own patches cannot be read: " + s_unreadable;
 
 		if (!s_plan.on)
 		{
 			// TB9: and, for a game with required rows of its own, the required rows that stay on (the "[PATCHES] applied:" lines say which ran).
 			return "recommended patches off (" + s_plan.words + ")" + (s_boot.required_kept ? "; required patches on: " + std::to_string(s_boot.required_kept) +
-				" row(s) for " + s_boot.serial + ", " + std::to_string(s_boot.usable.size() - s_boot.required_kept) + " for every game" : std::string());
+				" row(s) for " + s_boot.serial + ", " + std::to_string(s_boot.usable.size() - s_boot.required_kept) + " for every game" : std::string()) +
+				(s_boot.pairing_words.empty() ? "" : "; frame-rate pairing: " + s_boot.pairing_words) + unreadable;
 		}
 
 		std::string text = "recommended patches on: " + std::to_string(s_boot.from_list) + " row(s) for " + (s_boot.serial.empty() ? "no game yet" : s_boot.serial);
@@ -280,7 +334,7 @@ namespace ps5::patchdefaults
 			text += "; shipped database: " + std::to_string(s_boot.shipped_added) + " patch(es) added in " + std::to_string(s_boot.shipped_ms) + " ms";
 		}
 
-		return text;
+		return text + unreadable;
 	}
 
 	std::vector<applied_patch> take_applied()
@@ -320,6 +374,7 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 void ps5_patch_exec_loaded(u32 spu_images);
 bool ps5_patch_borrow(const std::string& hash, const std::string& description);
 void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches);
+bool ps5_patch_load_virtual(bool virtual_load);
 bool ps5_patch_load_skips(const std::string& hash, const std::string& description);
 
 // PS5SX3 TB22: PPUModule.cpp, around the apply() calls of an executable that loads (and of the SPU programs inside it): from a savestate without
@@ -327,6 +382,13 @@ bool ps5_patch_load_skips(const std::string& hash, const std::string& descriptio
 void ps5_patch_load_from_savestate(bool from_savestate, bool savestate_patches)
 {
 	t_load = ps5::patchdefaults::patches_at_load(from_savestate, savestate_patches);
+}
+
+// PS5SX3 (AI-assisted): PPUModule.cpp, while a program, a module or an overlay loads: at a game's first start ppu_precompile loads the other ones of its
+// folders to compile them ahead, patched as they will run. None of these patches goes into the game that runs meanwhile (ps5_patch_applied).
+bool ps5_patch_load_virtual(bool virtual_load)
+{
+	return std::exchange(t_virtual, virtual_load);
 }
 
 // apply(): whether a patch that is on stays out of the executable that loads on this thread (a savestate's: not one of the required rows).
@@ -366,7 +428,7 @@ void ps5_patch_defaults_fill(patch_engine::patch_map& config_map)
 		s_boot = boot_state{};
 		s_boot.serial = serial;
 		const std::string path = ps5::patchdefaults::list_file();
-		fs::file file(path);
+		const fs::file file = ps5::titlefiles::open(path);
 
 		if (file && file.size() <= (16u << 20))
 		{
@@ -379,9 +441,10 @@ void ps5_patch_defaults_fill(patch_engine::patch_map& config_map)
 			s_boot.own_rows = own.size();
 			ps5::patchdefaults::merge_own(s_boot.loaded.rows, own);
 			// config/no-fps-defaults.txt: the frame-rate patches and their settings are one thing, both are left out. TB9: with the recommended
-			// patches off only the required rows go in (never a frame-rate row, so never a pairing).
+			// patches off only the required rows go in (never a frame-rate row). PS5SX3: one that the person's own switch turns on still brings its
+			// settings (ps5_patch_applied), so the rows with a pairing are the list's, whatever the plan says.
 			s_boot.usable = ps5::patchdefaults::plan_rows(s_boot.loaded.rows, s_plan.on, s_plan.frame_rate, s_plan.required);
-			s_boot.pairable = ps5::patchdefaults::pairable_rows(s_boot.usable);
+			s_boot.pairable = ps5::patchdefaults::pairable_rows(s_boot.loaded.rows);
 
 			// TB19.4: every game's frame-rate rows, for a disc of the same executable the database does not list (ps5_patch_borrow).
 			if (s_plan.on && s_plan.frame_rate)
@@ -494,10 +557,20 @@ void ps5_patch_defaults_fill(patch_engine::patch_map& config_map)
 	}
 }
 
-// apply(): a patch was applied. A frame-rate patch of the list brings its settings (once per boot and patch). PS5SX3 TB8: every one is kept
-// for the session log's "[PATCHES] applied:" line (take_applied).
+// apply(): a patch was applied. A frame-rate patch of the list brings its settings, each time a program with it is loaded to run: RPCS3 reads the
+// configuration anew before every one (a program the game starts, Restart Game), so they are the game's own again by then. PS5SX3 TB8: every patch
+// is kept for the session log's "[PATCHES] applied:" line (take_applied).
+//
+// PS5SX3 (AI-assisted): up to 1.0 they were set once for a start from the shelf, and a program that was only compiled ahead used that up. Resistance:
+// Fall of Man's campaign, a program of its own, then ran its "Unlock FPS" with Vblank Rate 60, as every game with such a patch did after Restart Game:
+// at 30 fps in 66 of 67 such boots of 1.0's reports (58 consoles).
 void ps5_patch_applied(const std::string& hash, const std::string& description, const std::string& patch_version)
 {
+	if (t_virtual)
+	{
+		return; // (its patches count when it is loaded to run)
+	}
+
 	std::lock_guard lock(s_mutex);
 	const std::string serial = Emu.GetTitleID();
 	const std::string version = Emu.GetAppVersion(); // (the executable's that is loading: an update's, and again after a game starts another one)
@@ -566,18 +639,22 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		}
 	}
 
-	if (!s_plan.on || !s_plan.frame_rate || !s_boot.list_there || s_boot.pairable.empty())
+	if (!s_boot.list_there || s_boot.pairable.empty())
 	{
 		return;
 	}
 
 	const ps5::patchdefaults::row* r = ps5::patchdefaults::find_row(s_boot.pairable, hash, description, serial, version);
 
-	if (!r || !s_boot.applied.insert(hash + "\n" + description).second)
+	if (!r)
 	{
 		return;
 	}
 
+	// PS5SX3 (AI-assisted): with the recommended settings (or the frame-rate patches) off, only the person's own switch put the patch in. Without its
+	// settings it does nothing: 1.0's reports have 36 such sessions on 11 consoles with Vblank Rate 60, most of them at 30 fps. The settings are the
+	// person's own too, then: a value that is not RPCS3's default stays.
+	const bool own_choice = !s_plan.on || !s_plan.frame_rate;
 	std::string words;
 
 	for (const ps5::patchdefaults::setting& s : r->pairing)
@@ -602,6 +679,10 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		{
 			line += s.value + " (as before)";
 		}
+		else if (own_choice && before != node->def_to_string())
+		{
+			line += before + " (kept: the game's own, the recommended settings are off)";
+		}
 		else if (!node->from_string(s.value) || node->to_string() != s.value)
 		{
 			node->from_string(before);
@@ -616,7 +697,11 @@ void ps5_patch_applied(const std::string& hash, const std::string& description, 
 		words += (words.empty() ? "" : "; ") + line;
 	}
 
-	s_boot.pairing_words += (s_boot.pairing_words.empty() ? "" : " | ") + description + " (" + words + ")";
+	if (s_boot.applied.insert(hash + "\n" + description).second)
+	{
+		s_boot.pairing_words += (s_boot.pairing_words.empty() ? "" : " | ") + description + " (" + words + ")";
+	}
+
 	ps5::log::info("PAT", "frame-rate patch \"%s\" applied (%s %s): settings %s", description.c_str(), serial.c_str(), version.c_str(), words.c_str());
 }
 
@@ -728,14 +813,18 @@ bool ps5_patch_borrow(const std::string& hash, const std::string& description)
 void ps5_append_shipped_patches(patch_engine::patch_map& map)
 {
 	const std::string path = ps5::patchdefaults::patch_file();
-
-	if (!fs::is_file(path))
-	{
-		return; // taken out of the title: nothing to load
-	}
+	const fs::file database = ps5::titlefiles::open(path);
+	const std::string unreadable = database && fs::is_file(path) ? std::string() : say_unreadable(path, !!database);
 
 	{
 		std::lock_guard lock(s_mutex);
+		s_unreadable = unreadable;
+
+		if (!database)
+		{
+			return;
+		}
+
 		s_boot.shipped_duplicates = 0;
 		s_boot.shipped_replaced = 0;
 		s_boot.downloaded_duplicates = 0;
@@ -757,15 +846,15 @@ void ps5_append_shipped_patches(patch_engine::patch_map& map)
 
 	const size_t before = count_patches(map);
 	const auto start = std::chrono::steady_clock::now();
-	const bool ok = patch_engine::load(map, path);
+	const bool ok = patch_engine::load(map, path, database.to_string());
 	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 	const size_t after = count_patches(map);
 
 	// PS5SX3's own patches (the ones RPCS3's database does not have, game_patches/ps5sx3_patches.yml), after the database. A few: logged as
 	// RPCS3 logs any patch file.
 	const std::string own = ps5::patchdefaults::own_patch_file();
-	const bool own_there = fs::is_file(own);
-	const bool own_ok = !own_there || patch_engine::load(map, own);
+	const fs::file own_file = ps5::titlefiles::open(own);
+	const bool own_ok = !own_file || patch_engine::load(map, own, own_file.to_string());
 	const size_t own_added = count_patches(map) - after;
 
 	std::lock_guard lock(s_mutex);
@@ -775,7 +864,7 @@ void ps5_append_shipped_patches(patch_engine::patch_map& map)
 	ps5::log::info("PAT", "shipped patch database %s: %zu patch(es) added, %zu already in your own patch files (yours are kept), %zu newer than yours (used instead), %lld ms%s",
 		path.c_str(), s_boot.shipped_added, s_boot.shipped_duplicates, s_boot.shipped_replaced, ms, ok ? "" : "; the file has errors (see RPCS3.log)");
 
-	if (own_there)
+	if (own_file)
 	{
 		ps5::log::info("PAT", "PS5SX3's own patches %s: %zu patch(es) added%s", own.c_str(), own_added, own_ok ? "" : "; the file has errors (see RPCS3.log)");
 	}

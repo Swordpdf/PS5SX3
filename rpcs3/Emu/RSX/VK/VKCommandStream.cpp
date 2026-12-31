@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_rsx_time.h"
 #endif
 #include "VKCommandStream.h"
 #include "VKResourceManager.h"
@@ -31,6 +32,9 @@ namespace vk
 	static void queue_submit_impl(const queue_submit_t& submit_info)
 	{
 		ensure(submit_info.pfence);
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::gpu_wait ps5_time(ps5::rsxtime::part::none); // the RSX thread's own work; `others` on the offload thread
+#endif
 		acquire_global_submit_lock();
 		VkSubmitInfo info
 		{

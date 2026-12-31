@@ -671,6 +671,12 @@ namespace ps5::launcher
 				}
 			}
 
+			// After 1.0: the disc in the drive says no version: the mark of its first start names it (AI-assisted)
+			if (f.base_version.empty())
+			{
+				f.base_version = disc_started_version(id);
+			}
+
 			if (sfo.there && sfo.category == "GD" && (f.base_version.empty() || shelf::version_value(sfo.app_ver) > shelf::version_value(f.base_version) + 1e-9))
 			{
 				f.installed = sfo.app_ver;
@@ -1177,14 +1183,16 @@ namespace ps5::launcher
 				p.size = o.bytes;
 				p.sha1 = o.sha1;
 				p.url = o.url;
+				u64 earlier = umax; // what an earlier try left of it: it did not come now
 				const auto t0 = std::chrono::steady_clock::now();
 				std::string why;
 				const bool ok = ps5::updates::download(p, path, [&](u64 done, u64 total)
 				{
+					earlier = std::min(earlier, done);
 					const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 					progress.permille = total ? static_cast<int>(done * 1000 / total) : 0;
 					progress.status = fmt::format("%s of %s%s", shelf::format_size(done), shelf::format_size(total),
-						secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done) / secs))) : std::string{});
+						secs > 1.0 ? fmt::format(" \xC2\xB7 %s/s", shelf::format_size(static_cast<u64>(static_cast<double>(done - earlier) / secs))) : std::string{});
 					report(progress);
 				}, stop, why);
 

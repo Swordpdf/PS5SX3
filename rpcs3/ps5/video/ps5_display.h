@@ -37,4 +37,8 @@ namespace ps5::video
 	};
 
 	display_mode last_display_mode();
+
+	// The refresh rate the next surface gets: the mode create_display_surface would choose now among those the display listed for the last
+	// one (they stay the same while the title runs; only the preferred rate changes). 0 before the first surface.
+	double next_refresh_hz();
 }

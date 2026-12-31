@@ -5,7 +5,7 @@
 <h3 align="center">RPCS3, the PS3 emulator, on a jailbroken PS5.</h3>
 
 <p align="center">
-  <img alt="Newest version: 1.0" src="https://img.shields.io/badge/newest%20version-1.0-ff6870">
+  <img alt="Newest version: 1.10" src="https://img.shields.io/badge/newest%20version-1.10-ff6870">
   <img alt="Platform: jailbroken PS5" src="https://img.shields.io/badge/platform-jailbroken%20PS5-d63a4a">
   <img alt="Renderer: Vulkan" src="https://img.shields.io/badge/renderer-Vulkan-ad2438">
   <img alt="Based on RPCS3" src="https://img.shields.io/badge/based%20on-RPCS3-86182a">
@@ -37,12 +37,12 @@ It's a passion project, made in spare time out of love for the PS3's library. No
 
 | Build | For | Where to get it | PS5 firmware |
 |---|---|---|---|
-| **1.0** (newest) | Testers | The zip from the [newest release](https://github.com/Swordpdf/PS5SX3/releases/latest), copied over by FTP | Up to 14.42 (on 14.x, tried on 14.09 only) |
+| **1.10** (newest) | Testers | The zip from the [newest release](https://github.com/Swordpdf/PS5SX3/releases/latest), copied over by FTP | Up to 14.42 |
 | **TB24.1** | Everyone else | The PS5SX3 Installer, or the in-app updater | Up to 13.60 |
 
 Each one also comes as a **fast** build: the same thing, compiled for more speed.
 
-TB25 was pulled because it didn't show games kept on the console. If you still have it, move to 1.0.
+TB25 was pulled because it didn't show games kept on the console. If you still have it, move to 1.10.
 
 ## Highlights
 
@@ -94,7 +94,7 @@ No Sony firmware, games or keys come with PS5SX3.
 ## Getting started
 
 1. **Install PS5SX3**, one of two ways:
-   - **1.0:** copy the contents of the zip's `PPSA99303` folder to `/data/homebrew/PPSA99303` by FTP.
+   - **1.10:** copy the contents of the zip's `PPSA99303` folder to `/data/homebrew/PPSA99303` by FTP.
    - **TB24.1:** send `PS5SX3-Installer.elf` to your ELF loader (port 9021). It downloads the build, checks it and installs it.
 2. **Add the PS3 firmware.** Put `PS3UPDAT.PUP` at the top of a USB drive. PS5SX3 installs it at its next start.
 3. **Add your games** to `/data/homebrew/PPSA99303/rpcs3/games/`, or to a `PS3ISO`, `GAMES` or `PS3` folder in `/data` or at the top of a USB drive.
@@ -129,7 +129,7 @@ You don't need to send `PS5SX3Helper.elf` yourself. PS5SX3 starts it when it nee
 Your games, saves and settings stay either way.
 
 > [!WARNING]
-> Did you move your data to a drive while on TB25? It may have copied nothing. 1.0 keeps the old folder, with `-kept` at the end of its name. Take your games and saves out of it before you go back to TB24.1, which can delete it.
+> Did you move your data to a drive while on TB25? It may have copied nothing. Since 1.0, PS5SX3 keeps the old folder, with `-kept` at the end of its name. Take your games and saves out of it before you go back to TB24.1, which can delete it.
 
 ### Where files go
 
@@ -153,7 +153,7 @@ Every `rpcs3/` path is inside `/data/homebrew/PPSA99303/`, unless you moved the 
 
 ### Frame generation and upscaling
 
-- **Frame generation** adds an extra frame between two real ones. Set it in **Settings > Display Settings**, or for one game in its Game Settings. **Auto** leaves it off for games that already run at full speed. Moving edges can smear and controls react a little later, so turn it off for fighting and rhythm games.
+- **Frame generation** adds an extra frame between two real ones. Set it in **Settings > Display Settings**, or for one game in its Game Settings. On a 60 Hz display it leaves a game 30 real frames a second, so it stays off in games that reach 50 by themselves, with **On** too. (To have it there all the same, choose **On** and set the game's **Frame rate limit** to 30 fps.) **Auto** adds it there only to games at about 30. Moving edges can smear and controls react a little later, so turn it off for fighting and rhythm games.
 - **Upscaling** (Bilinear, FSR 1, NIS or SGSR) is in each game's Game Settings. It matters when the game is drawn smaller than your screen. At 300%, a 720p game is already 4K.
 
 ### Playing online

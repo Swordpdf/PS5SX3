@@ -18,6 +18,23 @@
 // meant. A lwarx/ldarx on another line drops the cache, so a time from one line is never used on another. Not tested on MGS4 (BLUS30109
 // and the other releases; #6514 was its freeze): watch its reports.
 //
+// Not for ever, though: Star Wars: The Force Unleashed II has a loop that needs a store to fail. Its thread that tells PSN what the player
+// does swaps two message buffers with "lwarx; xori 1; stwcx." and goes round again after a store that succeeded, while it holds the lock
+// main_thread needs for the next message. With the time kept as above every store succeeds, so it goes round until another thread's store
+// happens to move the line's time, or for good. Of 75 starts in the reports of 1.0 that lasted long enough to tell, 47 froze, in 27 the
+// loading film never ended and one went on (27 consoles); 32 of the 33 freeze reports name this thread as the owner of the lock. How often
+// it goes round is chance: the first message came from buffer 0 in 20 starts and from buffer 1 in 18, the second one from the same buffer
+// again in 17 of 33. (The branch after the stwcx. is not in these reports. But samples right after a successful store are, and in all 43
+// stall lines the thread's last state check was at the start of this one block, so nothing else takes part in the loop. The log line of
+// ppu_lose_reservation in PPUThread.cpp shows the branch.)
+//
+// So a reservation counts as lost after own_stores_max successful stores in a row to one word by one thread, with no other reservation in
+// between: it keeps the time from before the last store, as upstream does every time, and the next conditional store fails, once. The
+// architecture lets a conditional store fail at any time, so a program has to cope with it. What ends the loop on a PS3 is not known: in
+// upstream's closed PR #20070 a console lost none of 100000 pairs of ldarx/stdcx. on one doubleword, 1 of 100000 on two doublewords of a
+// line, and 9 with two more instructions in between. The number is odd, so that the loop above leaves its buffers swapped, and small
+// enough for nobody to notice (about half a millisecond on a PC). (AI-assisted)
+//
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -37,5 +54,27 @@ namespace ps5::ppu_reservation
 	constexpr bool keeps_own_store_time(std::uint32_t addr, std::uint32_t cached_addr)
 	{
 		return cached_addr != 0 && (addr & ~127u) == (cached_addr & ~127u);
+	}
+
+	// So many of a thread's conditional stores in a row may succeed on one word before its next reservation there counts as lost.
+	constexpr std::uint32_t own_stores_max = 10'001;
+
+	// The thread's successful conditional stores in a row to the word at addr, with the one that just succeeded (cached_addr as above: the
+	// address of the one before it; before: the number up to that one).
+	constexpr std::uint32_t own_stores_in_a_row(std::uint32_t addr, std::uint32_t cached_addr, std::uint32_t before)
+	{
+		return addr == cached_addr ? before + 1 : 1;
+	}
+
+	// A lwarx/ldarx that keeps the time of the PPU's own store: does its reservation count as lost instead?
+	constexpr bool counts_as_lost(std::uint32_t own_stores)
+	{
+		return own_stores >= own_stores_max;
+	}
+
+	// The time it keeps then: the one from before that store. The line's time is past it for good, so the next conditional store fails.
+	constexpr std::uint64_t time_when_lost(std::uint64_t rtime)
+	{
+		return rtime - 128;
 	}
 }

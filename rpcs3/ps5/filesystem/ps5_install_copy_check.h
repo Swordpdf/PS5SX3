@@ -19,6 +19,7 @@
 // The walk is given its file system as three calls, so the host test runs it on real folders (tools/ps5/tests/test-install-copy-ps5.sh).
 //
 // PS5SX3 TB18.1: Juiced 2: Hot Import Nights's cache of its disc's files, checked the same way (check_cache below).
+// PS5SX3 after 1.0: Driver: San Francisco's install, whose SDATA files 1.0 copied damaged (check_sdata below, AI-assisted).
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
@@ -330,6 +331,105 @@ namespace ps5::installcopy
 		};
 
 		walk(walk, copy_usrdir, disc_usrdir, std::string(), true, 0);
+		return r;
+	}
+
+	// PS5SX3 after 1.0 (AI-assisted): Driver: San Francisco's install, checked before it boots.
+	//
+	// The game copies the 15 files of its disc's PS3_GAME/USRDIR/install (1.3 GB) to /dev_hdd0/game/<folder>/USRDIR/install and reads the
+	// copies from then on. At every start it compares the sys_fs_stat of each file with its copy's and copies the ones again that are not
+	// there or differ in size (or, it seems, in time: a finished copy gets the disc file's). Eight of them are SDATA (.sdat). 1.0 gave it
+	// those decrypted, which is shorter than the size the stat gave (ps5_plain_sdata.h, named_npdrm): the copy gets the disc file's size
+	// and time, so the game keeps it for good, but it holds the decrypted data without the last part, and rubbish there. The game's SDATA
+	// open finds no SDATA in it and reads it as it is, and the game crashes on the missing part whenever a game is loaded: 86 reports of 44
+	// consoles. The 1.01 update keeps such an install: 42 runs on 21 consoles crashed with 1.01 booted from a disc folder or an ISO, where
+	// the files it copies itself were whole.
+	//
+	// So before the game boots, a .sdat copy that has its disc file's size but does not begin as an SDATA file, while the disc's file does, is
+	// removed, for the game to copy it again at this start. The logs show both halves of that: a first install copies each file that is not
+	// there, and with 1.0 the game copied just these eight again on a console whose install had them in another size (about 690 MB in 47
+	// seconds). Everything else stays: a whole copy begins as an SDATA file, and one of another size is the game's to replace.
+
+	// A disc title of Driver: San Francisco and the folder of its install (the European and the Russian discs share one), as the reports have
+	// them. A disc title that is not here keeps a damaged install.
+	struct sdata_title
+	{
+		std::string_view title_id;
+		std::string_view folder;
+	};
+
+	inline constexpr std::array<sdata_title, 4> c_sdata_titles{{
+		{"BLES00891", "BLES00891-INSTALL"},
+		{"BLES00892", "BLES00891-INSTALL"},
+		{"BLES00951", "BLES00891-INSTALL"},
+		{"BLUS30536", "BLUS30536-INSTALL"},
+	}};
+
+	// The install's folder in /dev_hdd0/game, empty for any other game.
+	inline std::string_view sdata_install(std::string_view title_id)
+	{
+		const auto found = std::find_if(c_sdata_titles.begin(), c_sdata_titles.end(), [&](const sdata_title& t) { return t.title_id == title_id; });
+		return found != c_sdata_titles.end() ? found->folder : std::string_view();
+	}
+
+	// The folder under the disc's PS3_GAME and under the install's folder.
+	inline constexpr std::string_view c_sdata_folder = "USRDIR/install";
+
+	// An SDATA file's first four bytes.
+	inline constexpr std::string_view c_sdata_magic{"NPD\0", 4};
+
+	// What the check found and did.
+	struct sdata_result
+	{
+		std::uint64_t files = 0;   // .sdat copies at their disc file's size
+		std::uint64_t damaged = 0; // of those, no SDATA although the disc's file is
+		std::uint64_t removed = 0; // of those, removed
+		std::string names;         // the damaged ones: "challenges.sp.sdat, skies.sp.sdat"
+	};
+
+	// Checks the files of `copy_dir` against the disc's files of the same names in `disc_dir`.
+	//   list(dir) -> std::vector<entry>          the folder's entries without "." and ".." (empty when it cannot be read)
+	//   disc_size(path) -> std::optional<u64>    a regular file's size, nothing when there is no such regular file
+	//   head(path) -> std::string                the file's first four bytes, fewer when they cannot be read
+	//   remove(path) -> bool                     removes a file (and logs it when it cannot)
+	// The disc's file is opened only for a copy that looks damaged, so a whole install costs no read of the disc.
+	template <typename List, typename DiscSize, typename Head, typename Remove>
+	sdata_result check_sdata(const std::string& copy_dir, const std::string& disc_dir, List&& list, DiscSize&& disc_size, Head&& head, Remove&& remove)
+	{
+		sdata_result r;
+
+		std::vector<entry> entries = list(copy_dir);
+		std::sort(entries.begin(), entries.end(), [](const entry& a, const entry& b) { return a.name < b.name; });
+
+		for (const entry& e : entries)
+		{
+			if (e.is_dir || !e.name.ends_with(".sdat"))
+			{
+				continue;
+			}
+
+			const std::string copy_path = join(copy_dir, e.name);
+			const std::string disc_path = join(disc_dir, e.name);
+
+			if (const std::optional<std::uint64_t> want = disc_size(disc_path); !want || e.size != *want)
+			{
+				continue;
+			}
+
+			r.files++;
+
+			// A copy that cannot be read stays
+			if (const std::string first = head(copy_path); first.size() != c_sdata_magic.size() || first == c_sdata_magic || head(disc_path) != c_sdata_magic)
+			{
+				continue;
+			}
+
+			r.damaged++;
+			r.names += r.names.empty() ? "" : ", ";
+			r.names += e.name;
+			r.removed += remove(copy_path) ? 1 : 0;
+		}
+
 		return r;
 	}
 }

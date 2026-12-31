@@ -22,6 +22,74 @@ LOG_CHANNEL(rpcn_log, "rpcn");
 
 namespace np
 {
+	// The transaction an answer of the server belongs to. A game may end one (sceNpScoreDestroyTransactionCtx and so on) while the answer is
+	// still on its way: nobody waits for it then, and the memory it was meant for can be in use for something else by now (AI-assisted)
+	template <typename T>
+	static shared_ptr<T> find_transaction(const std::unordered_map<u32, shared_ptr<generic_async_transaction_context>>& transactions, u32 req_id)
+	{
+		const auto found = transactions.find(req_id);
+
+		if (found == transactions.end())
+		{
+			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
+			return null_ptr;
+		}
+
+		auto trans = idm::get_unlocked<T>(found->second->idm_id);
+
+		if (trans.get() != found->second.get())
+		{
+			rpcn_log.notice("The game ended transaction(%d) before its answer came", req_id);
+			found->second->abort_transaction(); // Ends the thread that waits for the answer
+			return null_ptr;
+		}
+
+		return trans;
+	}
+
+	// Gives the game the error a PS3 has for a request the server refused. False: not for this kind of request (AI-assisted)
+	bool np_handler::refuse_request(rpcn::CommandType command, u32 req_id)
+	{
+		if (command == rpcn::CommandType::RequestTicket)
+		{
+			if (manager_cb)
+			{
+				sysutil_register_cb([manager_cb = this->manager_cb, manager_cb_arg = this->manager_cb_arg](ppu_thread& cb_ppu) -> s32
+					{
+						manager_cb(cb_ppu, SCE_NP_MANAGER_EVENT_GOT_TICKET, SCE_NP_AUTH_ERROR_INVALID_SERVICE_ID, manager_cb_arg);
+						return 0;
+					});
+			}
+
+			return true;
+		}
+
+		if (command == rpcn::CommandType::RequestSignalingInfos)
+		{
+			// As for a player who is not online (reply_req_sign_infos)
+			std::lock_guard lock(mutex_pending_sign_infos_requests);
+			pending_sign_infos_requests.erase(req_id);
+			return true;
+		}
+
+		if (const auto cb_info = take_pending_request(req_id))
+		{
+			cb_info->queue_callback(req_id, 0, SCE_NP_MATCHING2_SERVER_ERROR_BAD_REQUEST, 0);
+			return true;
+		}
+
+		std::lock_guard lock_trans(mutex_async_transactions);
+
+		if (const auto found = async_transactions.find(req_id); found != async_transactions.end())
+		{
+			std::lock_guard lock(found->second->mutex);
+			found->second->set_result_and_wake(SCE_NP_COMMUNITY_SERVER_ERROR_BAD_REQUEST);
+			return true;
+		}
+
+		return false;
+	}
+
 	std::vector<SceNpMatching2ServerId> np_handler::get_match2_server_list(SceNpMatching2ContextId ctx_id)
 	{
 		std::vector<SceNpMatching2ServerId> server_list{};
@@ -896,6 +964,14 @@ namespace np
 
 		std::string service_id_str(service_id);
 
+		if (service_id_str.empty())
+		{
+			// MotorStorm: Pacific Rift asks like this. The server takes it for a malformed request and hangs up (AI-assisted)
+			rpcn_log.error("The game asks for a ticket without the name of a service");
+			refuse_request(rpcn::CommandType::RequestTicket, req_id);
+			return;
+		}
+
 		std::vector<u8> cookie_vec;
 		if (cookie && cookie_size)
 		{
@@ -954,23 +1030,26 @@ namespace np
 		{
 			thread_base::set_name("NP Trans Worker");
 
-			bool has_value = trans_ctx->wake_cond.wait_for(lock, std::chrono::microseconds(trans_ctx->timeout), [&]
+			trans_ctx->wake_cond.wait_for(lock, std::chrono::microseconds(trans_ctx->timeout), [&]
 				{
 					return trans_ctx->result.has_value();
 				});
+
+			// Not with the transaction's lock held: the thread that takes the answers locks the list first and the transaction second, and an answer
+			// that came just when the time was up would stop both for good (AI-assisted)
+			lock.unlock();
 			{
 				std::lock_guard lock_threads(this->mutex_async_transactions);
 				this->async_transactions.erase(req_id);
 			}
+			lock.lock();
 
-			if (!has_value)
+			// No answer can come any more
+			if (!trans_ctx->result)
 			{
 				trans_ctx->result = SCE_NP_COMMUNITY_ERROR_TIMEOUT;
-				return;
 			}
 
-			// Only 2 cases should be timeout or caller setting result
-			ensure(trans_ctx->result, "transaction_async_handler: trans_ctx->result is not set");
 			trans_ctx->completion_cond.notify_one();
 		};
 
@@ -1005,14 +1084,11 @@ namespace np
 	void np_handler::reply_get_board_infos(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto score_trans = find_transaction<score_transaction_ctx>(async_transactions, req_id);
+		if (!score_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
-
-		auto score_trans = idm::get_unlocked<score_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(score_trans);
 
 		s32 error_code = CELL_OK;
 
@@ -1074,14 +1150,11 @@ namespace np
 	void np_handler::reply_record_score(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto score_trans = find_transaction<score_transaction_ctx>(async_transactions, req_id);
+		if (!score_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
-
-		auto score_trans = idm::get_unlocked<score_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(score_trans);
 
 		std::lock_guard lock(score_trans->mutex);
 
@@ -1196,14 +1269,12 @@ namespace np
 	void np_handler::reply_get_score_data(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto score_trans = find_transaction<score_transaction_ctx>(async_transactions, req_id);
+		if (!score_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
 
-		auto score_trans = idm::get_unlocked<score_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(score_trans);
 		std::lock_guard lock(score_trans->mutex);
 
 		switch (error)
@@ -1277,14 +1348,12 @@ namespace np
 	void np_handler::handle_GetScoreResponse(u32 req_id, rpcn::ErrorType error, vec_stream& reply, bool simple_result)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto score_trans = find_transaction<score_transaction_ctx>(async_transactions, req_id);
+		if (!score_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
 
-		auto score_trans = idm::get_unlocked<score_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(score_trans);
 		std::lock_guard lock(score_trans->mutex);
 
 		switch (error)
@@ -1486,14 +1555,12 @@ namespace np
 	void np_handler::handle_TusVarResponse(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto tus_trans = find_transaction<tus_transaction_ctx>(async_transactions, req_id);
+		if (!tus_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
 
-		auto tus_trans = idm::get_unlocked<tus_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(tus_trans);
 		std::lock_guard lock(tus_trans->mutex);
 
 		switch (error)
@@ -1542,14 +1609,12 @@ namespace np
 	void np_handler::handle_TusVariable(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto tus_trans = find_transaction<tus_transaction_ctx>(async_transactions, req_id);
+		if (!tus_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
 
-		auto tus_trans = idm::get_unlocked<tus_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(tus_trans);
 		std::lock_guard lock(tus_trans->mutex);
 
 		switch (error)
@@ -1590,14 +1655,12 @@ namespace np
 	void np_handler::handle_TusDataStatusResponse(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto tus_trans = find_transaction<tus_transaction_ctx>(async_transactions, req_id);
+		if (!tus_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
 
-		auto tus_trans = idm::get_unlocked<tus_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(tus_trans);
 		std::lock_guard lock(tus_trans->mutex);
 
 		switch (error)
@@ -1831,14 +1894,12 @@ namespace np
 	void np_handler::reply_tus_get_data(u32 req_id, rpcn::ErrorType error, vec_stream& reply)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto tus_trans = find_transaction<tus_transaction_ctx>(async_transactions, req_id);
+		if (!tus_trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
 
-		auto tus_trans = idm::get_unlocked<tus_transaction_ctx>(::at32(async_transactions, req_id)->idm_id);
-		ensure(tus_trans);
 		std::lock_guard lock(tus_trans->mutex);
 
 		switch (error)
@@ -2037,14 +2098,11 @@ namespace np
 	void np_handler::handle_reply_get_tss(u32 req_id, const std::vector<u8>& data, u64 timestamp, bool cond_fail)
 	{
 		std::lock_guard lock_trans(mutex_async_transactions);
-		if (!async_transactions.count(req_id))
+		const auto trans = find_transaction<T>(async_transactions, req_id);
+		if (!trans)
 		{
-			rpcn_log.error("Couldn't find transaction(%d) in trans_id!", req_id);
 			return;
 		}
-
-		auto trans = idm::get_unlocked<T>(::at32(async_transactions, req_id)->idm_id);
-		ensure(trans);
 
 		std::lock_guard lock(trans->mutex);
 		const tdata_tss* tdata = std::get_if<tdata_tss>(&trans->tdata);

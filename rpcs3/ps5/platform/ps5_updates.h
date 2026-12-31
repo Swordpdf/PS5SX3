@@ -37,7 +37,8 @@ namespace ps5::updates
 
 	// Downloads a package into `path` (written as path + ".part", renamed when it is whole) and checks its size and SHA-1 against the
 	// list and against the package's own footer, the way PS3GameUpdateDownloader does. progress(bytes so far, total). False with
-	// `error` when it did not come down whole and right, or `cancelled` said stop; nothing is left behind then.
+	// `error` when it did not come down whole and right, or `cancelled` said stop. After 1.0: what came before a stop or a broken connection stays
+	// as path + ".part", and the next try goes on behind it (progress() first says how much that is); anything wrong is removed. (AI-assisted)
 	bool download(const package& p, const std::string& path, const std::function<void(u64 done, u64 total)>& progress,
 		const std::function<bool()>& cancelled, std::string& error);
 

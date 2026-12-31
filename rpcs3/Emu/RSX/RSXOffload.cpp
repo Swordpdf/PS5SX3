@@ -24,6 +24,7 @@ std::atomic<u32> g_ps5_rsx_offload_min_bytes{3585};
 std::atomic<u32> g_ps5_rsx_stream_copy_min_bytes{0};
 
 #include "ps5/platform/ps5_stream_copy.h"
+#include "ps5/video/ps5_rsx_time.h"
 #endif
 
 namespace rsx
@@ -228,6 +229,9 @@ namespace rsx
 			return true;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		const ps5::rsxtime::scope ps5_time(ps5::rsxtime::part::offload);
+#endif
 		if (auto rsxthr = get_current_renderer(); rsxthr->is_current_thread())
 		{
 			if (m_mem_fault_flag)

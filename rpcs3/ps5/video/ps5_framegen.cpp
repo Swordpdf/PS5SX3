@@ -28,6 +28,7 @@ namespace ps5::framegen
 		std::atomic<bool> g_wanted{false};
 		std::atomic<bool> g_auto{false}; // TB13.2: Auto may turn it off (and on again) while the game runs
 		std::atomic<bool> g_by_auto{false}; // TB23: the wanted state is Auto's (set_wanted_by_auto), not a choice (set_wanted)
+		std::atomic<bool> g_chosen{false};  // a person's On (set_wanted_by_auto)
 		std::atomic<std::uint32_t> g_limit{0};
 		std::atomic<bool> g_debug{false};
 		std::atomic<bool> g_off_on_low_memory{true}; // TB19.6
@@ -134,14 +135,21 @@ namespace ps5::framegen
 	{
 		g_auto.store(false, std::memory_order_relaxed);
 		g_by_auto.store(false, std::memory_order_relaxed);
+		g_chosen.store(false, std::memory_order_relaxed);
 		g_wanted.store(on, std::memory_order_relaxed);
 	}
 
-	void set_wanted_by_auto(bool on, bool may_change)
+	void set_wanted_by_auto(bool on, bool may_change, bool chosen)
 	{
 		g_wanted.store(on, std::memory_order_relaxed);
 		g_auto.store(may_change, std::memory_order_relaxed);
 		g_by_auto.store(true, std::memory_order_relaxed);
+		g_chosen.store(chosen, std::memory_order_relaxed);
+	}
+
+	bool chosen_on()
+	{
+		return g_chosen.load(std::memory_order_relaxed);
 	}
 
 	bool set_by_auto()
@@ -167,7 +175,8 @@ namespace ps5::framegen
 
 	bool auto_off_for_run()
 	{
-		if (!g_auto.exchange(false, std::memory_order_relaxed))
+		// (a person's On stays: the run measures the game with its patch)
+		if (g_chosen.load(std::memory_order_relaxed) || !g_auto.exchange(false, std::memory_order_relaxed))
 		{
 			return false;
 		}

@@ -89,6 +89,32 @@ namespace ps5::stop
 {
 	std::atomic<bool> g_join_ended{false};
 }
+
+// The storage as the checks of a game's own copies of its disc's files see it (ps5/filesystem/ps5_install_copy_check.h): a folder's entries,
+// and a regular file's size (nothing when there is no such file).
+static std::vector<ps5::installcopy::entry> ps5_folder_entries(const std::string& dir)
+{
+	std::vector<ps5::installcopy::entry> out;
+
+	for (const fs::dir_entry& e : fs::dir(dir))
+	{
+		out.push_back({e.name, e.is_directory, e.size});
+	}
+
+	return out;
+}
+
+static std::optional<u64> ps5_regular_file_size(const std::string& path)
+{
+	fs::stat_t info{};
+
+	if (!fs::get_stat(path, info) || info.is_directory)
+	{
+		return std::nullopt;
+	}
+
+	return info.size;
+}
 #endif
 
 LOG_CHANNEL(sys_log, "SYS");
@@ -215,14 +241,14 @@ void fmt_class_string<cfg_mode>::format(std::string& out, u64 arg)
 	});
 }
 
-void Emulator::CallFromMainThread(std::function<void()>&& func, atomic_t<u32>* wake_up, bool track_emu_state, u64 stop_ctr, std::source_location src_loc) const
+void Emulator::CallFromMainThread(std::function<void()>&& func, atomic_t<u32>* wake_up, bool track_emu_state, stop_counter_t stop_ctr, std::source_location src_loc) const
 {
 	ensure(func);
 
 	std::function<void()> final_func = [this, before = IsStopped(true), track_emu_state, thread_name = thread_ctrl::get_name(), src = src_loc
-		, count = (stop_ctr == umax ? +m_stop_ctr : stop_ctr), func = std::move(func)]
+		, count = (stop_ctr == stop_counter_t{u64{umax}} ? GetEmulationIdentifier() : stop_ctr), func = std::move(func)]
 	{
-		const bool call_it = (!track_emu_state || (count == m_stop_ctr && before == IsStopped(true)));
+		const bool call_it = (!track_emu_state || (count == GetEmulationIdentifier() && before == IsStopped(true)));
 
 		sys_log.trace("Callback from thread '%s' at [%s] is %s", thread_name, src, call_it ? "called" : "skipped");
 
@@ -241,7 +267,7 @@ void Emulator::BlockingCallFromMainThread(std::function<void()>&& func, bool tra
 
 	sys_log.trace("Blocking Callback from thread '%s' at [%s] is queued", thread_ctrl::get_name(), src_loc);
 
-	CallFromMainThread(std::move(func), &wake_up, track_emu_state, umax, src_loc);
+	CallFromMainThread(std::move(func), &wake_up, track_emu_state, stop_counter_t{u64{umax}}, src_loc);
 
 	bool logged = false;
 
@@ -804,12 +830,27 @@ void Emulator::Init()
 			const std::string desired = entry.name.substr(8);
 			const std::string pending = save_path + ".working_" + desired;
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: all three are there: a backup that could not be removed had made a later save fail. The save under its own name is the last complete
+			// one: it stays, the game writes the unfinished one anew when it saves again, and the backup, the oldest, goes. This was a fatal error, and
+			// PS5SX3 stops a game that starts with one: from then on no game at all could be played (1.0: two consoles). An empty folder of that name is
+			// no save: it is made before the files of a new one are written (remove_dir() takes only an empty one). (AI-assisted)
+			if (fs::is_dir(pending) && !fs::remove_dir(save_path + desired) && fs::is_dir(save_path + desired))
+			{
+				sys_log.error("An earlier save failed and was left in %s: the save before it is used", pending);
+			}
+			else
+#endif
 			if (fs::is_dir(pending))
 			{
 				// Finalize interrupted saving
 				if (!fs::rename(pending, save_path + desired, false))
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					sys_log.error("Failed to fix save data: %s (%s)", pending, fs::g_tls_error); // (not fatal, as above)
+#else
 					sys_log.fatal("Failed to fix save data: %s (%s)", pending, fs::g_tls_error);
+#endif
 					continue;
 				}
 
@@ -819,7 +860,11 @@ void Emulator::Init()
 			// Remove pending backup data
 			if (!fs::remove_all(save_path + entry.name))
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				sys_log.error("Failed to remove save data backup: %s%s (%s)", save_path, entry.name, fs::g_tls_error); // (not fatal, as above)
+#else
 				sys_log.fatal("Failed to remove save data backup: %s%s (%s)", save_path, entry.name, fs::g_tls_error);
+#endif
 			}
 			else
 			{
@@ -2264,29 +2309,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 				if (!copy_dir.empty() && !disc_dir.empty() && fs::is_dir(copy_dir))
 				{
-					const ps5::installcopy::result r = ps5::installcopy::check(copy_dir, disc_dir,
-						[](const std::string& dir)
-						{
-							std::vector<ps5::installcopy::entry> out;
-
-							for (const fs::dir_entry& e : fs::dir(dir))
-							{
-								out.push_back({e.name, e.is_directory, e.size});
-							}
-
-							return out;
-						},
-						[](const std::string& path) -> std::optional<u64>
-						{
-							fs::stat_t info{};
-
-							if (!fs::get_stat(path, info) || info.is_directory)
-							{
-								return std::nullopt;
-							}
-
-							return info.size;
-						},
+					const ps5::installcopy::result r = ps5::installcopy::check(copy_dir, disc_dir, ps5_folder_entries, ps5_regular_file_size,
 						[](const std::string& path) { return fs::remove_file(path); });
 
 					if (r.short_)
@@ -2338,29 +2361,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				{
 					const std::string& title_id = m_title_id;
 
-					const ps5::installcopy::cache_result r = ps5::installcopy::check_cache(copy_dir, disc_dir,
-						[](const std::string& dir)
-						{
-							std::vector<ps5::installcopy::entry> out;
-
-							for (const fs::dir_entry& e : fs::dir(dir))
-							{
-								out.push_back({e.name, e.is_directory, e.size});
-							}
-
-							return out;
-						},
-						[](const std::string& path) -> std::optional<u64>
-						{
-							fs::stat_t info{};
-
-							if (!fs::get_stat(path, info) || info.is_directory)
-							{
-								return std::nullopt;
-							}
-
-							return info.size;
-						},
+					const ps5::installcopy::cache_result r = ps5::installcopy::check_cache(copy_dir, disc_dir, ps5_folder_entries, ps5_regular_file_size,
 						[&title_id](const std::string& path, const ps5::installcopy::cache_removal& what)
 						{
 							if (!fs::remove_file(path))
@@ -2520,6 +2521,64 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			vfs::mount("/dev_bdvd/PS3_GAME", bdvd_dir + m_game_dir);
 			sys_log.notice("Disk: %s, Dir: %s", vfs::get("/dev_bdvd"), m_game_dir);
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 after 1.0 (AI-assisted): the SDATA files of Driver: San Francisco's install that 1.0 copied damaged are removed, so that the
+		// game copies them again at this start instead of crashing on them whenever a game is loaded (ps5/filesystem/ps5_install_copy_check.h).
+		// Here, once the disc is mounted in whatever way: a disc folder, an ISO, a "[GO]" copy, with and without an update. Not at a
+		// savestate's start: the state's descriptors open the game's files again by their paths.
+		if (const std::string install(ps5::installcopy::sdata_install(m_title_id)); !install.empty())
+		{
+			const std::string copy_dir = vfs::get("/dev_hdd0/game/" + install + "/" + std::string(ps5::installcopy::c_sdata_folder));
+			const std::string disc_dir = vfs::get("/dev_bdvd/PS3_GAME/" + std::string(ps5::installcopy::c_sdata_folder));
+
+			if (m_ar)
+			{
+				sys_log.notice("PS5: %s's install is not checked at a savestate's start", m_title_id);
+				ps5::log::info("FS", "%s: its install is not checked at a savestate's start", m_title_id.c_str());
+			}
+			else if (!copy_dir.empty() && !disc_dir.empty() && fs::is_dir(copy_dir))
+			{
+				const std::string& title_id = m_title_id;
+
+				const ps5::installcopy::sdata_result r = ps5::installcopy::check_sdata(copy_dir, disc_dir, ps5_folder_entries, ps5_regular_file_size,
+					[](const std::string& path)
+					{
+						std::string first(ps5::installcopy::c_sdata_magic.size(), '\0');
+						const fs::file file(path);
+						first.resize(file ? file.read_at(0, first.data(), first.size()) : 0);
+						return first;
+					},
+					[&title_id](const std::string& path)
+					{
+						if (fs::remove_file(path))
+						{
+							return true;
+						}
+
+						const std::string error = fmt::format("%s", fs::g_tls_error);
+						sys_log.error("PS5: %s's install: the damaged %s could not be removed (%s)", title_id, path, error);
+						ps5::log::error("FS", "%s: the damaged install file %s could not be removed (%s): delete it by hand", title_id.c_str(), path.c_str(), error.c_str());
+						return false;
+					});
+
+				if (r.damaged)
+				{
+					const char* const then = r.removed ? " (the game copies them from the disc again at this start)" : "";
+					sys_log.warning("PS5: %s's install: %u of its %u SDATA files are damaged (an earlier build copied them decrypted): %s; %u removed%s", m_title_id,
+						r.damaged, r.files, r.names, r.removed, then);
+					ps5::log::warning("FS", "%s: %llu of the %llu SDATA files of its install are damaged (an earlier build copied them decrypted): %s; %llu removed%s",
+						m_title_id.c_str(), static_cast<unsigned long long>(r.damaged), static_cast<unsigned long long>(r.files), r.names.c_str(),
+						static_cast<unsigned long long>(r.removed), then);
+				}
+				else if (r.files)
+				{
+					sys_log.notice("PS5: %s's install: %u SDATA files, none damaged", m_title_id, r.files);
+					ps5::log::info("FS", "%s: its install: %llu SDATA files, none damaged", m_title_id.c_str(), static_cast<unsigned long long>(r.files));
+				}
+			}
+		}
+#endif
 
 		// Initialize progress dialog
 		g_fxo->init<named_thread<progress_dialog_server>>();
@@ -3594,7 +3653,7 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
 			CallFromMainThread([this]()
 			{
 				Resume();
-			}, nullptr, true, read_counter);
+			}, info);
 
 			std::shared_lock rlock(id_manager::g_mutex, std::defer_lock); 
 

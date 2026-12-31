@@ -386,6 +386,7 @@ namespace np
 		void reply_searchjoin_gui(u32 req_id, rpcn::ErrorType error, vec_stream& reply);
 
 		// Helper functions
+		bool refuse_request(rpcn::CommandType command, u32 req_id);
 		std::pair<bool, bool> get_match2_context_options(u32 ctx_id);
 		void handle_GetScoreResponse(u32 req_id, rpcn::ErrorType error, vec_stream& reply, bool simple_result = false);
 		void handle_tus_no_data(u32 req_id, rpcn::ErrorType error);

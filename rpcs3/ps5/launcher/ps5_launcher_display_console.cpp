@@ -218,7 +218,7 @@ namespace ps5::launcher
 
 			double refresh_hz() const override
 			{
-				return ps5::video::last_display_mode().hz;
+				return ps5::video::next_refresh_hz();
 			}
 
 			std::string describe() const override

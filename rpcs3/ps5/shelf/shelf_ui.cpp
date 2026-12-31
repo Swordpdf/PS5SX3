@@ -328,7 +328,8 @@ namespace shelf
 				// TB6 (2026-10-17, AI-assisted): frame generation for every game (ps5/video/ps5_framegen.h; the launcher sets it before each game,
 				// ps5.yml's "Frame Generation" while the row is not set). TB8: Auto, the default when ps5.yml does not set it (the launcher decides by
 				// the display's rate and the games the testers' logs show at full speed without it: ps5/launcher/ps5_launcher_framegen.h).
-				{"frame_gen", "Frame generation", "Shows an extra frame between two of the game's frames (AMD FSR 3), so 30 frames a second look like 60. Moving edges can smear and controls react a little later: turn it off if a game looks or feels wrong. Auto keeps it on, except on a 60 Hz display for the games the testers' logs show at full speed without it.", false,
+				// PS5SX3 (after 1.0): below 100 Hz On waits for the game's own frame rate too, and the text says so.
+				{"frame_gen", "Frame generation", "Shows an extra frame between two of the game's frames (AMD FSR 3), so 30 frames a second look like 60. Moving edges can smear and controls react a little later: turn it off if a game looks or feels wrong. At 60 Hz it leaves a game 30 real frames, so it stays off in games that reach 50 by themselves. There, On adds it to all slower games, Auto only to those at about 30.", false,
 					{{"Auto", "auto"}, {"On", "on"}, {"Off", "off"}}},
 				// PS5SX3 TB19 (AI-assisted): the game's main PPU thread on a CPU of its own, for every game (ps5/launcher/ps5_launcher_switches.h; the
 				// launcher reads it before each game; ps5.yml's "Dedicated PPU Core" wins over it, a game's own row over both). Off by default.
@@ -6165,14 +6166,15 @@ namespace shelf
 				add(side_row::kind::action, localize("Button Mapping"), "pad_map_game"); // TB21: this game's, over every game's
 			}
 
+			// TB15.3: the disc's version, each update, the one it is kept at (PS5SX3 TB18.1: not for a PS1 Classic, which has no PS3 updates). After
+			// 1.0: for the disc in the drive too: its updates come in by themselves, and a game's own line about old versions sends people here
+			if (!is_ps1_classic(g))
+			{
+				add(side_row::kind::action, localize("Game version"), "versions");
+			}
+
 			if (in_library)
 			{
-				// TB15.3: the disc's version, each update, the one it is kept at (PS5SX3 TB18.1: not for a PS1 Classic, which has no PS3 updates)
-				if (!is_ps1_classic(g))
-				{
-					add(side_row::kind::action, localize("Game version"), "versions");
-				}
-
 				add(side_row::kind::action, localize("Trophies"), "trophies");
 			}
 

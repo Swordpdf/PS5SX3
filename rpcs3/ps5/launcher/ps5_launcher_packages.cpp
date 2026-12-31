@@ -18,6 +18,7 @@
 #include "ps5_launcher_versions.h"
 
 #include "ps5/filesystem/ps5_paths.h"
+#include "ps5/filesystem/ps5_title_files.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_firmware.h"
 #include "ps5/platform/ps5_pkg.h"
@@ -778,6 +779,11 @@ namespace ps5::launcher
 		return ps5::pkg::disc_marked(rpcs3::utils::get_hdd0_game_dir(), title_id);
 	}
 
+	std::string disc_started_version(const std::string& title_id)
+	{
+		return ps5::pkg::disc_marked_version(rpcs3::utils::get_hdd0_game_dir(), title_id);
+	}
+
 	void note_disc_data_start(const std::string& title_id, bool booted)
 	{
 		ps5::pkg::hold_record record;
@@ -841,9 +847,15 @@ namespace ps5::launcher
 
 	// PS5SX3 TB16.2: the firmware RPCS3 runs a game with: its liblv2.sprx there and no installation cut short (ps5_emu_fixups.cpp forces every library
 	// to HLE without it). A version file alone (an installation that stopped half way) is not enough: such a firmware is installed again from a PUP.
-	bool firmware_installed()
+	bool firmware_usable()
 	{
 		return ps5::firmware::libraries_status() == ps5::firmware::libraries_state::ready;
+	}
+
+	// (AI-assisted) ... and nothing in it to mend: one with an empty file is installed again from a PUP as well, but games start with it until then.
+	bool firmware_installed()
+	{
+		return firmware_usable() && !ps5::firmware::wants_repair();
 	}
 
 	bool firmware_check_off()
@@ -863,7 +875,7 @@ namespace ps5::launcher
 
 	bool game_needs_firmware(const shelf::game_entry& game)
 	{
-		return shelf::is_ps3_product_id(game.title_id) && !firmware_installed() && !firmware_check_off();
+		return shelf::is_ps3_product_id(game.title_id) && !firmware_usable() && !firmware_check_off();
 	}
 
 	bool ps1_emulator_missing(const shelf::game_entry& game)
@@ -879,7 +891,7 @@ namespace ps5::launcher
 		// then in `entries`. RPCS3 takes a key without a list (a null) as no key, and so does this.
 		bool read_library_list(const std::string& path, std::vector<std::string>& entries)
 		{
-			fs::file file(path);
+			const fs::file file = ps5::titlefiles::open(path);
 
 			if (!file || file.size() > (4u << 20))
 			{
@@ -1600,6 +1612,12 @@ namespace ps5::launcher
 		{
 			summary = summary.empty() ? part : summary + "; " + part;
 		};
+
+		// (AI-assisted) A damaged firmware and no PUP that mended it: said once a run, in the shelf's words for one that is not complete (k_libs_incomplete)
+		if (firmware_usable() && !ps5::firmware::damaged_file().empty() && told.insert("firmware-damaged").second)
+		{
+			add("The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.");
+		}
 
 		if (pass.installed == 1)
 		{

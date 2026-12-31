@@ -18,6 +18,9 @@
 #include "VKFramebuffer.h"
 #include "VKShaderInterpreter.h"
 #include "VKQueryPool.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_rsx_time.h"
+#endif
 
 #include "Emu/RSX/GSRender.h"
 #include "Emu/RSX/Host/RSXDMAWriter.h"
@@ -174,6 +177,9 @@ private:
 	u32 m_current_queue_index = 0;
 	vk::frame_context_t* m_current_frame = nullptr;
 	std::deque<vk::frame_context_t*> m_queued_frames;
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::rsxtime::picture_queue<vk::command_buffer_chunk> m_ps5_pictures; // the pictures presented last, frame generation's too
+#endif
 
 	VkViewport m_viewport {};
 	VkRect2D m_scissor {};

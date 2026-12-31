@@ -10,17 +10,20 @@
 //                            person's own patch_config.yml is read over them, so that its entries (Enabled: true or false) always win;
 //   append_title_patches()   ps5_append_shipped_patches: loads the shipped database last, and after it PS5SX3's own patches (game_patches/
 //                            ps5sx3_patches.yml: ones the database does not have, such as ARMSX3's GTA IV collision fix; their rows that are on
-//                            by default are in ps5sx3_patch_defaults.tsv, read with the list);
+//                            by default are in ps5sx3_patch_defaults.tsv, read with the list). When the database cannot be read the logs and the
+//                            session report say why, and the person is told once a run;
 //   load()                   ps5_shipped_patch_quiet: the shipped database repeats most of what a person's own copy of RPCS3's file holds; each
 //                            repetition is counted instead of logged (up to 2,218 lines in RPCS3.log, which a session report embeds);
 //   apply()                  ps5_patch_applied: a patch was applied; when it is a frame-rate patch of the list its pairing (Vblank Rate, Frame limit,
 //                            Clocks scale, Vblank NTSC Fixup) is set, over the game's other defaults. So the settings are set exactly when the patch
-//                            runs (not for another version of the game, not when the person turned the patch off), and logged "old -> new".
+//                            runs (not for another version of the game, not when the person turned the patch off), and logged "old -> new". PS5SX3:
+//                            each time a program with the patch is loaded to run; not when ppu_precompile only compiles it ahead.
 //
 // Whether the list is used for a game is decided by the launcher before the game boots (set_plan): not for a game with a configuration file of its own,
 // not when the game's "Recommended settings" are off, not with config/no-game-defaults.txt, config/no-default-patches.txt (config/no-fps-defaults.txt:
-// the frame-rate patches only). The patches and their pairing are one thing: both are off or both are on. A boot.txt run has no launcher: ps5.yml's
-// PS5/Recommended Patches (default false) decides.
+// the frame-rate patches only). The patches and their pairing are one thing: both are off or both are on. So a frame-rate patch that only the person's
+// own switch turned on (the list is off) brings its pairing too, but not over a setting that is not RPCS3's default. A boot.txt run has no launcher:
+// ps5.yml's PS5/Recommended Patches (default false) decides.
 //
 // PS5SX3 TB9: the rows a game needs to run (marked "required" in ps5sx3_patch_defaults.tsv: God of War: Ascension's Disable MLAA, PPU and SPU) are
 // put in whatever of the above holds, for a launch of a game with a title ID and for a boot.txt run (plan::required); only the person's own switch

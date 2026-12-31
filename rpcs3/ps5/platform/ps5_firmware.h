@@ -55,6 +55,15 @@ namespace ps5::firmware
 
 	libraries_state libraries_status();
 
+	// (AI-assisted) A file of the installed firmware that is there with nothing in it ("sys/external/libsre.sprx"), or empty. With 1.0 five consoles
+	// had such a firmware: it counted as installed, was never installed again, and the games that need the file ended at their start. It is installed
+	// again from a PUP of its version or a newer one; the games start with it until then, for many run. Empty, too, once two installations by this
+	// version of PS5SX3 have left one so.
+	std::string damaged_file();
+
+	// (AI-assisted) Whether a PUP that is found is to be installed over such a firmware: not a second time in a run.
+	bool wants_repair();
+
 	// A library of dev_flash/sys/external that RPCS3 can be told to load either way (its table g_prx_list names it).
 	struct external_library
 	{
