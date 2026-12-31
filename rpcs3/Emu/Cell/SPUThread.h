@@ -838,6 +838,9 @@ public:
 
 	bool in_cpu_work = false;
 	bool allow_interrupts_in_cpu_work = false;
+#ifdef RPCS3_PLATFORM_PS5
+	bool is_outside_interpreter = false; // PS5SX3 (AI-assisted, 2026-12-31): cpu_task() itself is in check_state(), see cpu_work()
+#endif
 	u8 cpu_work_iteration_count = 0;
 
 	std::array<v128, 0x4000> stack_mirror; // Return address information

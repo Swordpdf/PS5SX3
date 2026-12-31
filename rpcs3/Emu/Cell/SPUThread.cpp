@@ -1706,7 +1706,15 @@ void spu_thread::cpu_task()
 		{
 			if (state) [[unlikely]]
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				is_outside_interpreter = true;
+				const bool stopped = check_state();
+				is_outside_interpreter = false;
+
+				if (stopped)
+#else
 				if (check_state())
+#endif
 					break;
 			}
 
@@ -1817,6 +1825,17 @@ void spu_thread::cpu_work()
 
 	if (gen_interrupt)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): with work pending the dynamic interpreter goes back to cpu_task() after every instruction but a branch,
+		// so most interrupts are found there, where no interpreter runs that could be left: g_escape returned through its dead stack frame, and
+		// the SPU program began again at its entry point with the registers it had (Street Homecourt: an access violation at 0x3dbd8 after a
+		// minute and a half). The loop in cpu_task() goes on at the new PC by itself.
+		if (is_outside_interpreter)
+		{
+			return;
+		}
+
+#endif
 		// Interrupt! escape everything and restart execution
 		spu_runtime::g_escape(this);
 	}
