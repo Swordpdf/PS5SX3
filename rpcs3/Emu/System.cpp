@@ -830,12 +830,27 @@ void Emulator::Init()
 			const std::string desired = entry.name.substr(8);
 			const std::string pending = save_path + ".working_" + desired;
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: all three are there: a backup that could not be removed had made a later save fail. The save under its own name is the last complete
+			// one: it stays, the game writes the unfinished one anew when it saves again, and the backup, the oldest, goes. This was a fatal error, and
+			// PS5SX3 stops a game that starts with one: from then on no game at all could be played (1.0: two consoles). An empty folder of that name is
+			// no save: it is made before the files of a new one are written (remove_dir() takes only an empty one). (AI-assisted)
+			if (fs::is_dir(pending) && !fs::remove_dir(save_path + desired) && fs::is_dir(save_path + desired))
+			{
+				sys_log.error("An earlier save failed and was left in %s: the save before it is used", pending);
+			}
+			else
+#endif
 			if (fs::is_dir(pending))
 			{
 				// Finalize interrupted saving
 				if (!fs::rename(pending, save_path + desired, false))
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					sys_log.error("Failed to fix save data: %s (%s)", pending, fs::g_tls_error); // (not fatal, as above)
+#else
 					sys_log.fatal("Failed to fix save data: %s (%s)", pending, fs::g_tls_error);
+#endif
 					continue;
 				}
 
@@ -845,7 +860,11 @@ void Emulator::Init()
 			// Remove pending backup data
 			if (!fs::remove_all(save_path + entry.name))
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				sys_log.error("Failed to remove save data backup: %s%s (%s)", save_path, entry.name, fs::g_tls_error); // (not fatal, as above)
+#else
 				sys_log.fatal("Failed to remove save data backup: %s%s (%s)", save_path, entry.name, fs::g_tls_error);
+#endif
 			}
 			else
 			{
