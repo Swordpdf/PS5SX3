@@ -314,6 +314,69 @@ void lv2_socket_p2ps::save(utils::serial& ar)
 	ar(status, max_backlog, backlog, op_port, op_vport, op_addr, data_beg_seq, received_data, cur_seq);
 }
 
+// PS5SX3: the socket of an accepted connection is registered under this class's own type (import_existing in handle_listening takes it from its
+// argument), so a savestate has it as save() above writes it, without the socket type that lv2_socket::save puts in front. It was read with the
+// inherited lv2_socket::load, which wants that type: everything came 4 bytes too late, and a failed check in lv2_socket_native closed the title
+// (1.0: LittleBigPlanet 01.01 and 01.18, whose level runs on a host inside the game that the game itself connects to).
+std::function<void(void*)> lv2_socket_p2ps::load(utils::serial& ar)
+{
+	auto sock_p2ps = make_shared<lv2_socket_p2ps>(ar, SYS_NET_SOCK_STREAM_P2P);
+
+	// Its vport is the listening socket's
+	sock_p2ps->restore_port(false);
+
+	const shared_ptr<lv2_socket> sock_lv2 = std::move(sock_p2ps);
+
+	return [ptr = sock_lv2](void* storage) { *static_cast<atomic_ptr<lv2_socket>*>(storage) = ptr; };
+}
+
+// PS5SX3: puts a socket out of a savestate back on its port and into the port's tables, where bind, connect and handle_listening had put it:
+// without that it has nothing to send with, and no packet finds it. Both ends of a connection inside the game come out of the same state, so it
+// goes on where it was; with another console it goes on or ends (RST) as that side decides. No thread runs yet (g_fxo starts them last).
+void lv2_socket_p2ps::restore_port(bool reserve_vport)
+{
+	if (!vport)
+	{
+		// Never bound or connected
+		return;
+	}
+
+	if (status == p2ps_stream_status::stream_handshaking)
+	{
+		// The packet that opens the connection is not in the state and would never be sent again: as after too many retries
+		status = p2ps_stream_status::stream_disconnected;
+	}
+
+	auto& nc = g_fxo->get<p2p_context>();
+	std::lock_guard list_lock(nc.list_p2p_ports_mutex);
+
+	nc.create_p2p_port(port);
+	auto& pport = ::at32(nc.list_p2p_ports, port);
+
+	std::lock_guard vport_lock(pport.bound_p2p_vports_mutex);
+	std::lock_guard lock(mutex);
+
+	native_socket = pport.p2p_socket;
+
+	if (reserve_vport)
+	{
+		pport.bound_p2ps_vports[vport].insert(lv2_id);
+	}
+
+	if (status == p2ps_stream_status::stream_connected)
+	{
+		pport.bound_p2p_streams[op_addr | (static_cast<u64>(vport) << 32) | (static_cast<u64>(op_vport) << 48)] = lv2_id;
+	}
+
+	// How much of it can be read is not in the state (counted as send_ack in handle_connected does)
+	for (auto it = received_data.find(data_beg_seq); it != received_data.end() && !it->second.empty(); it = received_data.find(data_beg_seq + data_available))
+	{
+		data_available += it->second.size();
+	}
+
+	sys_net.notice("[P2PS] Restored socket %d: status=%d, port=%d, vport=%d, op_vport=%d, next to send=%d, next expected=%d, to be read=%d", lv2_id, static_cast<u8>(status), port, vport, op_vport, cur_seq, data_beg_seq + data_available, data_available);
+}
+
 void lv2_socket_p2ps::signal_pending_events()
 {
 	const bs_t<lv2_socket::poll_t> pending = get_pending_events();

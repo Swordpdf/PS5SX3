@@ -33,7 +33,7 @@ lv2_socket_p2p::lv2_socket_p2p(utils::serial& ar, lv2_socket_type type)
 	// game's first sendto after "save and continue" ended it at ensure(native_socket) (C-P2P-SENDTO-UNBOUND, LittleBigPlanet and others,
 	// TB15.2-TB24). bind() now records the address; for a savestate made before that, rebuild it from what was saved (a bound socket
 	// always has a vport: bind() gives vport 0 one from 30000 up). p2p_context exists by then (its init position 0, sockets 7).
-	// Datagram sockets only: lv2_socket_p2ps (built through this constructor) swaps port and vport in its bind, and is left as it was.
+	// Datagram sockets only: lv2_socket_p2ps (built through this constructor) swaps port and vport in its bind, and has restore_port for this.
 	if (type == SYS_NET_SOCK_DGRAM_P2P && vport && std::memcmp(&last_bound_addr, std::array<u8, sizeof(sys_net_sockaddr)>{}.data(), sizeof(sys_net_sockaddr)) == 0)
 	{
 		sys_net_sockaddr_in_p2p addr{};
