@@ -205,6 +205,12 @@ int helper_root_from_pointer(const char *title_dir, const char *mnt, char *out, 
     return HP_MISSING;
 }
 
+int helper_root_follows_pointer(const char *title_dir, const char *mnt, const char *root) {
+    char own[700];
+    snprintf(own, sizeof(own), "%s/rpcs3", title_dir);
+    return !strcmp(root, own) || valid_data_root(root, mnt);
+}
+
 int helper_copy_dir_allowed(const char *path, const char *root, const char *data_dir, const char *mnt_dir) {
     const char *data = data_dir ? data_dir : "/data";
     const char *mnt = mnt_dir ? mnt_dir : "/mnt";

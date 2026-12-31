@@ -380,7 +380,8 @@ int main(void) {
             last_pointer = now;
             const int rc = helper_root_from_pointer(HELPER_TITLE_DIR, "/mnt", pointed, sizeof(pointed), why, sizeof(why));
             const int busy = g_disc.st.state == DS_COPYING || g_disc.st.state == DS_DECRYPTING;
-            if ((rc == HP_DRIVE || rc == HP_CONSOLE) && strcmp(pointed, g_paths.root) != 0 && !busy) {
+            if ((rc == HP_DRIVE || rc == HP_CONSOLE) && strcmp(pointed, g_paths.root) != 0 && !busy &&
+                helper_root_follows_pointer(HELPER_TITLE_DIR, "/mnt", g_paths.root)) {
                 hlog("PS5SX3's data is at %s now (%s), not at %s: leaving (PS5SX3 starts a helper there)", pointed, why, g_paths.root);
                 break;
             }

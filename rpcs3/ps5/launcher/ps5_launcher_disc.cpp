@@ -652,7 +652,7 @@ namespace ps5::launcher
 		if (s_install_writes != (enabled ? 1 : 0))
 		{
 			s_install_writes = enabled ? 1 : 0;
-			ps5::install::use_helper(enabled ? ps5::paths::root() : std::string());
+			ps5::install::use_helper(enabled ? ps5::paths::root() : std::string(), {.root = helper_root()});
 		}
 
 		if (!enabled)

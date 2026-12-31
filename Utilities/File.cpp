@@ -2253,7 +2253,12 @@ bool fs::rename(const std::string& from, const std::string& to, bool overwrite)
 
 		if ((overwrite || (!ps5::entry::stat_of(to, st) && errno == ENOENT)) && remote->rename(from, to))
 		{
-			return true;
+			// PS5SX3: not done while the title still sees `from` (as with the folders above): a helper that worked on another folder had renamed
+			// a file of its own there (ps5/filesystem/ps5_install_writer.cpp, right_root()). The title's own rename() then does it. (AI-assisted)
+			if (!ps5::entry::stat_of(from, st))
+			{
+				return true;
+			}
 		}
 	}
 #endif

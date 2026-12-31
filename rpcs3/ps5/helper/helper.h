@@ -193,6 +193,10 @@ int helper_title_part(const char *name, int is_dir, long long size);
 /* 1 when `path` may be a disc copy folder: absolute, no empty, "." or ".." part, no '/' at its end, and under `root`, a folder of
  * <data_dir>/ (not /data itself), or a drive (<mnt>/usb0-7, ext0-9) or a folder of one. Null dirs: "/data" and "/mnt". */
 int helper_copy_dir_allowed(const char *path, const char *root, const char *data_dir, const char *mnt_dir);
+/* Version 31: 1 when `root` is one the pointer in `title_dir` decides about: <title_dir>/rpcs3, or a drive's PS5SX3 folder. A title that runs
+ * from elsewhere has its root at /data/rpcs3 and reads no pointer: the helper it starts there does not leave for one (it left after 5 s, each
+ * time, when the installed title's data is on a drive). (AI-assisted) */
+int helper_root_follows_pointer(const char *title_dir, const char *mnt, const char *root);
 /* The folder config/disc-copy-folder.txt names (no '/' at its end), 1; 0 when none is set. */
 int helper_copy_folder(const char *config_file, char *out, size_t max);
 /* logs/disc-copies.txt: the folder of a disc's copy, done or in progress (1); setting it, or (folder null or "") removing it (0, -1 on

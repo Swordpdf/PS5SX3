@@ -420,10 +420,32 @@ namespace ps5::install
 			u32 max_data = 0;
 			u32 answer_ms = 3000;
 			std::string title_root;
+			std::string wanted_root; // PS5SX3: helper_terms::root; empty: a helper of any root will do
 			std::string helper_root;
 			std::vector<std::string> extra_roots; // PS5SX3 TB14: sent once the version is known (op_roots)
 			bool extras_ok = false;               // ... and taken
 		};
+
+		// PS5SX3: whether the helper that answered on `port` works on the root the title wants (helper_terms::root); `why` says it when not. The
+		// title used whichever helper answered first, and the paths go there without the root: with one of another folder the title's files were
+		// made, renamed and written in that folder. In 1.0 the compiled modules a game had just written were then "not there" (DuckTales:
+		// Remastered and Midnight Club: Los Angeles stood still, FIFA World Cup Brazil and DiRT 2 ended), and the other folder's files of the
+		// same names were emptied. (AI-assisted)
+		bool right_root(const std::string& wanted, const std::string& root, u16 port, std::string& why)
+		{
+			struct stat a{};
+			struct stat b{};
+
+			// (one that names no root is as before; the same folder by another name, a link's too, is the same)
+			if (wanted.empty() || root.empty() || root == wanted ||
+				(::stat(wanted.c_str(), &a) == 0 && ::stat(root.c_str(), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino))
+			{
+				return true;
+			}
+
+			why = fmt::format("the helper on 127.0.0.1:%u works on %s, not on %s", port, root, wanted);
+			return false;
+		}
 
 		// Connects and asks its version: true when it is one with the write service.
 		bool reach_helper(u16 port, u32 timeout_ms, hw::link& l, helper_target& t, std::string& why)
@@ -441,6 +463,12 @@ namespace ps5::install
 			if (t.version < hw::min_version || t.max_data == 0)
 			{
 				why = fmt::format("127.0.0.1:%u answers as version %u, without the write service", port, t.version);
+				l.drop();
+				return false;
+			}
+
+			if (!right_root(t.wanted_root, t.helper_root, port, why))
+			{
 				l.drop();
 				return false;
 			}
@@ -584,6 +612,7 @@ namespace ps5::install
 						auto link = std::make_unique<hw::link>();
 						helper_target t;
 						t.extra_roots = m_target.extra_roots;
+						t.wanted_root = m_target.wanted_root;
 
 						if (reach_helper(m_target.port, m_target.answer_ms, *link, t, why) && t.extras_ok == m_target.extras_ok)
 						{
@@ -1319,7 +1348,14 @@ namespace ps5::install
 			std::lock_guard lock(h.mutex);
 			h.on = on = !title_root.empty();
 			h.title_root = std::move(title_root);
-			h.terms = terms;
+			h.terms = std::move(terms);
+
+			if (h.terms.root.empty())
+			{
+				h.terms.root = h.title_root;
+			}
+
+			h.terms.root = ps5::entry::trimmed(h.terms.root);
 			h.retry_at = {};
 		}
 
@@ -1578,6 +1614,7 @@ namespace ps5::install
 			}
 
 			target.extra_roots = h.extra_roots;
+			target.wanted_root = h.terms.root;
 
 			for (const u16 port : {h.terms.port, h.terms.spare_port})
 			{
@@ -1651,6 +1688,7 @@ namespace ps5::install
 
 				hw::link l;
 				helper_target target;
+				target.wanted_root = terms.root;
 				std::string why_here;
 
 				// (a helper that runs answers within milliseconds; one that is still starting refuses the connection at once)
@@ -2200,6 +2238,7 @@ namespace ps5::install
 			}
 
 			target.extra_roots = h.extra_roots;
+			target.wanted_root = h.terms.root;
 			bool found = false;
 
 			for (const u16 port : {h.terms.port, h.terms.spare_port})
@@ -3095,7 +3134,7 @@ namespace ps5::install
 						{
 							why_here = fmt::format("127.0.0.1:%u answers as version %u, without the write service", port, version);
 						}
-						else
+						else if (right_root(terms.root, root, port, why_here))
 						{
 							set_timeout(fd, title_call_ms);
 
@@ -3135,7 +3174,8 @@ namespace ps5::install
 						if (!m_told_on)
 						{
 							m_told_on = true;
-							ps5::log::info("FS", "the title's files under its folder are written by the PS5SX3 Helper (version %u, 127.0.0.1:%u)", version, port);
+							ps5::log::info("FS", "the title's files under its folder are written by the PS5SX3 Helper (version %u, 127.0.0.1:%u, root %s%s%s)", version, port,
+								root.c_str(), why.empty() ? "" : "; ", why.c_str());
 						}
 
 						made = c;

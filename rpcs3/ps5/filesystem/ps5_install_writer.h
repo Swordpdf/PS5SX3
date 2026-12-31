@@ -122,6 +122,12 @@ namespace ps5::install
 		u32 retry_ms = 10000;        // a helper that did not answer is not asked again before this (the title writes meanwhile)
 		usz max_piece = 8u << 20;    // the most data a write message carries (the helper may ask for less)
 		u64 window = 64ull << 20;    // the bytes the title may have sent and not seen written (one piece a lane: 4 x 8 MiB)
+
+		// PS5SX3: the title's root by the name the helper has for it (the title's /app0 is a folder of /data there); empty: `title_root` below.
+		// Only a helper of this root is used: two of them run when one was started for another folder (sent by an autoloader, it works on the
+		// folder of the installed title, while PS5SX3 runs from /data/rpcs3), the first holds `port`, the other `spare_port`, and the paths
+		// are sent without the root. (AI-assisted)
+		std::string root;
 	};
 
 	// The helper's writer is used for the installs from now on (the launcher calls this when ps5.yml lets the PS5SX3 Helper run):
