@@ -268,6 +268,7 @@
   "Detailed": "Detallado",
   "Simple": "Simple",
   "Preparing game…": "Preparando el juego…",
+  "Loading save state…": "Cargando el savestate…",
   "Refresh rate, frame generation": "Actualización, generación de fotogramas",
   "In-game overlay": "Superposición en el juego",
   "The frame counter (FPS and resolution) in the corner of every game. Off leaves the counter to RPCS3's Performance Overlay setting.": "El contador de fotogramas (FPS y resolución) en una esquina de cada juego. Desactivado deja el contador al ajuste Performance Overlay de RPCS3.",

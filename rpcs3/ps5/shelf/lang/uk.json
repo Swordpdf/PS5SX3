@@ -268,6 +268,7 @@
   "Detailed": "Докладний",
   "Simple": "Простий",
   "Preparing game…": "Підготовка гри…",
+  "Loading save state…": "Завантаження збереженого стану…",
   "Refresh rate, frame generation": "Частота оновлення, генерація кадрів",
   "In-game overlay": "Оверлей у грі",
   "The frame counter (FPS and resolution) in the corner of every game. Off leaves the counter to RPCS3's Performance Overlay setting.": "Лічильник кадрів (FPS і роздільність) у куті кожної гри. «Вимк.» залишає лічильник налаштуванню Performance Overlay у RPCS3.",

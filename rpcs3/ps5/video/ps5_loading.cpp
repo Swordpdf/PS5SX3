@@ -48,7 +48,8 @@ namespace ps5::loading
 		const u32 total = g_progr_ptotal.load();
 		const u32 done = g_progr_pdone.load();
 		const bool known = source == msg_dialog_source::sys_progress && scanned && total && done <= total && total == g_progr_ptotal.load();
-		const std::string_view status = source == msg_dialog_source::sys_progress ? "Preparing game…" : "Starting…";
+		const std::string_view status = renderer->serialized ? "Loading save state…" :
+			(source == msg_dialog_source::sys_progress ? "Preparing game…" : "Starting…");
 		const std::string_view translated = shelf::translate(language, status);
 
 		using namespace rsx::overlays::xmb;
