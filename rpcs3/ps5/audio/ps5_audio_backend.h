@@ -8,8 +8,8 @@
 // as Cubeb's backend does.
 //
 // The port is the MAIN port of the system user (the same open the launcher's sounds make: it closes its port before a game starts and
-// opens it again afterwards), float or 16-bit stereo at 48 kHz. The console's own mixer does what the output needs from there (the TV's
-// or the receiver's format), and RPCS3 downmixes a game's 5.1 or 7.1 to the stereo the backend asks for.
+// opens it again afterwards), at 48 kHz in mono, stereo, or 8-channel surround (float or 16-bit). Layouts of 3-6 channels are packed
+// into an 8-channel port grain with the unused slots silent; 7.1 streams directly via 8CH_STD (with fallback to remapped 8CH or stereo).
 //
 // The setting that selects it is RPCS3's "Audio / Renderer: Cubeb" (the default), which in every RPCS3 build means the platform's own
 // audio; "Null" stays silent.
@@ -20,6 +20,7 @@
 #pragma once
 
 #include "Emu/Audio/AudioBackend.h"
+#include "ps5/audio/ps5_audio_layout.h"
 
 #include <pthread.h>
 
@@ -92,12 +93,15 @@ private:
 	bool m_thread_running = false;
 
 	u32 m_grain_frames = 512;
-	u32 m_frame_bytes = 8;      // the channels' samples of one frame: 8 for float stereo
+	u32 m_frame_bytes = 8;
 	u32 m_grain_bytes = 0;
-	std::vector<u8> m_storage;  // two grains, each at a 256-byte boundary
+	u32 m_port_grain_bytes = 0;
+	bool m_std_order = false;
+	std::vector<u8> m_storage; // two port grains, each at a 256-byte boundary
+	std::vector<u8> m_scratch; // logical grain buffer when packing/remapping into 8ch; empty on direct paths
 	u8* m_buffers[2]{};
 
-	std::array<u8, 16> m_last_sample{}; // under m_cb_mutex
+	std::array<u8, ps5::audio::c_max_frame_bytes> m_last_sample{}; // under m_cb_mutex
 
 	std::mutex m_stats_mutex;
 	stats m_stats{};
@@ -111,14 +115,14 @@ namespace ps5::audio
 	bool set_grain_frames(unsigned frames);
 	unsigned grain_frames();
 
+	void reset_force_stereo();
+
 	struct probe_result
 	{
 		bool ok = false;
 		std::string text;
 	};
 
-	// boot.txt's "audio-test [seconds]": plays a tone through the backend the way cellAudio would (a write callback, Play, Pause, Close): 0.5
-	// s on the left channel only, 0.5 s on the right only, 0.5 s on both, again and again, and reports what the thread did. On the console
-	// it is something to listen to; in the host harness the fake port writes what it got to a file that the test reads.
-	probe_result probe(unsigned seconds);
+	// boot.txt's "audio-test [5.1|7.1] [seconds]": plays a stereo tone (0.5 s L/R/Both) or a 1 s/speaker surround sweep.
+	probe_result probe(unsigned seconds, AudioChannelCnt channels = AudioChannelCnt::STEREO);
 }

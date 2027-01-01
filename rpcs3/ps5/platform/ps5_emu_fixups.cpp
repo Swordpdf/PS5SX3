@@ -19,6 +19,7 @@
 #include "stdafx.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_game_audio.h"
 #include "ps5/platform/ps5_game_language.h"
 #include "ps5/platform/ps5_game_options.h"
 #include "ps5/platform/ps5_title_folder_writes.h"
@@ -96,6 +97,10 @@ namespace
 	int s_boot_language = -1;
 	const char* s_boot_language_from = "";
 	bool s_boot_language_told = true;
+
+	// Game audio output format (ps5_game_audio.h): -1 when not started from the launcher.
+	std::atomic<int> s_game_audio{-1};
+	bool s_boot_audio_told = true;
 
 	// PS5SX3 TB9: the options chosen on the shelf for the game the launcher started, which has a configuration file of its own
 	// (ps5_game_options.h). Set on the launcher's thread before the game boots and read at each boot, which may be on another thread.
@@ -302,6 +307,36 @@ namespace
 		const char* from = now != s_boot_language ? "the game's own configuration file" : s_boot_language_from;
 		ps5::log::info("CFG", "game language for this boot: %s (%s)", name.c_str(), from);
 		sys_log.notice("PS5 game language: %s (%s)", name, from);
+	}
+
+	// The launcher's Game audio output, applied before ps5.yml so ps5.yml and the game's own config override it naturally.
+	void apply_game_audio()
+	{
+		const int fmt = s_game_audio.load();
+
+		if (fmt < 0)
+		{
+			return;
+		}
+
+		g_cfg.audio.format.set(static_cast<audio_format>(fmt));
+		s_boot_audio_told = false;
+	}
+
+	void tell_game_audio()
+	{
+		const int wanted = s_game_audio.load();
+
+		if (wanted < 0 || std::exchange(s_boot_audio_told, true))
+		{
+			return;
+		}
+
+		const audio_format now = g_cfg.audio.format.get();
+		const std::string name = fmt::format("%s", now);
+		const char* from = static_cast<int>(now) != wanted ? "configuration override" : "Settings > Sound Settings";
+		ps5::log::info("CFG", "game audio format for this boot: %s (%s)", name.c_str(), from);
+		sys_log.notice("PS5 game audio format: %s (%s)", name, from);
 	}
 
 	// PS5SX3 TB9: at the game's stage, which comes right after RPCS3 applied the game's configuration file: the options the person chose on the
@@ -617,11 +652,35 @@ namespace ps5::gamelang
 	}
 }
 
+namespace ps5::gameaudio
+{
+	void set_wanted(std::string_view setting)
+	{
+		if (setting.empty())
+		{
+			s_game_audio = -1;
+		}
+		else if (setting == "5.1")
+		{
+			s_game_audio = static_cast<int>(audio_format::surround_5_1);
+		}
+		else if (setting == "7.1")
+		{
+			s_game_audio = static_cast<int>(audio_format::surround_7_1);
+		}
+		else
+		{
+			s_game_audio = static_cast<int>(audio_format::stereo);
+		}
+	}
+}
+
 void ps5_fixup_settings(bool global_stage)
 {
 	if (global_stage)
 	{
 		apply_ps5_defaults();
+		apply_game_audio();
 		apply_ps5_yml();
 		apply_frontend_renderer();
 		apply_game_language();
@@ -634,6 +693,7 @@ void ps5_fixup_settings(bool global_stage)
 		apply_options_over_own_config(); // PS5SX3 TB9: the shelf's choices over a configuration file of the game's own
 		drop_framegen_second_limit(); // PS5SX3 TB18: frame generation's hold, kept by a save while it ran
 		tell_game_language();
+		tell_game_audio();
 		ps5::gowa_debug::start(Emu.GetTitleID()); // PS5SX3 TB19.2: God of War: Ascension's trap debug log, with flags/gowadebug only (ps5_gowa_debug.h)
 	}
 

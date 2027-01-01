@@ -68,7 +68,7 @@
   "How loud the background music is.": "El volumen de la música de fondo.",
   "Low": "Bajo",
   "Medium": "Medio",
-  "Interface sounds, background music": "Sonidos de la interfaz, música de fondo",
+  "Game audio, interface sounds, background music": "Audio de los juegos, sonidos de la interfaz, música de fondo",
   "Game updates": "Actualizaciones de juegos",
   "When RPCS3 starts, each game's updates are looked for on Sony's update server, the way a PS3 does it, and installed.": "Al iniciar RPCS3, se buscan las actualizaciones de cada juego en el servidor de actualizaciones de Sony, como hace una PS3, y se instalan.",
   "Automatic": "Automático",
@@ -865,7 +865,12 @@
   "Invited you to": "Te invitó a jugar a",
   "Count my games anonymously": "Contar mis juegos de forma anónima",
   "While you play, PS5SX3 tells its server which game is running, with a random number for this console: no name and no RPCN account. That makes the PS5SX3 players by game on Online Status.": "Mientras juegas, PS5SX3 indica a su servidor qué juego se está ejecutando, con un número aleatorio de esta consola: sin nombre ni cuenta de RPCN. Así se obtienen los jugadores de PS5SX3 por juego en Estado en línea.",
-  "Every PS5SX3 playing now, counted anonymously.": "Todas las PS5SX3 que juegan ahora, contadas de forma anónima."
+  "Every PS5SX3 playing now, counted anonymously.": "Todas las PS5SX3 que juegan ahora, contadas de forma anónima.",
+  "Game audio output": "Salida de audio de juegos",
+  "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.": "La configuración de altavoces para la que mezclan los juegos (se aplica la próxima vez que inicies un juego). Estéreo funciona en todos lados; Surround 5.1 y 7.1 envían canales envolventes discretos a un receptor o barra de sonido compatible.",
+  "Stereo": "Estéreo",
+  "Surround 5.1": "Surround 5.1",
+  "Surround 7.1": "Surround 7.1"
  },
  "formats": {
   "language_name": "Español",

@@ -68,7 +68,7 @@
   "How loud the background music is.": "Wie laut die Hintergrundmusik ist.",
   "Low": "Leise",
   "Medium": "Mittel",
-  "Interface sounds, background music": "Menütöne, Hintergrundmusik",
+  "Game audio, interface sounds, background music": "Spielton, Menütöne, Hintergrundmusik",
   "Game updates": "Spiel-Updates",
   "When RPCS3 starts, each game's updates are looked for on Sony's update server, the way a PS3 does it, and installed.": "Beim Start von RPCS3 werden die Updates jedes Spiels wie auf einer PS3 auf dem Update-Server von Sony gesucht und installiert.",
   "Automatic": "Automatisch",
@@ -865,7 +865,12 @@
   "Invited you to": "Einladung zu",
   "Count my games anonymously": "Meine Spiele anonym mitzählen",
   "While you play, PS5SX3 tells its server which game is running, with a random number for this console: no name and no RPCN account. That makes the PS5SX3 players by game on Online Status.": "Während Sie spielen, teilt PS5SX3 seinem Server mit, welches Spiel läuft, mit einer Zufallszahl für diese Konsole: kein Name und kein RPCN-Konto. Daraus entstehen die PS5SX3-Spieler pro Spiel unter Online-Status.",
-  "Every PS5SX3 playing now, counted anonymously.": "Alle PS5SX3, auf denen gerade gespielt wird, anonym gezählt."
+  "Every PS5SX3 playing now, counted anonymously.": "Alle PS5SX3, auf denen gerade gespielt wird, anonym gezählt.",
+  "Game audio output": "Spiel-Audioausgabe",
+  "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.": "Das Lautsprecher-Layout, für das Spiele abmischen (gilt beim nächsten Spielstart). Stereo funktioniert überall; Surround 5.1 und 7.1 senden diskrete Surround-Kanäle an einen kompatiblen Receiver oder eine Soundbar.",
+  "Stereo": "Stereo",
+  "Surround 5.1": "Surround 5.1",
+  "Surround 7.1": "Surround 7.1"
  },
  "formats": {
   "language_name": "Deutsch",

@@ -348,6 +348,8 @@ namespace shelf
 				{"music", "Background music", "Calm music under this menu, made as it plays and never the same twice. It fades out when a game starts.", false,
 					{{"On", "on"}, {"Off", "off"}}},
 				{"music_level", "Music volume", "How loud the background music is.", false, {{"Low", "low"}, {"Medium", "medium"}}},
+				{"game_audio", "Game audio output", "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.", false,
+					{{"Stereo", "stereo"}, {"Surround 5.1", "5.1"}, {"Surround 7.1", "7.1"}}},
 				// 2026-10-07 (AI-assisted): how an earned trophy is announced (ps5::trophies::popups; the program reads the setting).
 				{"trophy_popups", "Trophy pop-ups", "How a trophy you earn is announced while you play: a PS5 notification with its picture and the trophy sound (it needs the ELF loader on port 9021), RPCS3's pop-up drawn in the game, both, or nothing.", false,
 					{{"PS5 notification", "system"}, {"In the game", "overlay"}, {"Both", "both"}, {"Off", "off"}}},
@@ -530,7 +532,7 @@ namespace shelf
 			{"System Update", "Check for a newer PS5SX3 version", xi_update, {"app_updates", nullptr, nullptr}, {"check_updates", "download_db", nullptr}},
 			{"Theme Settings", "Colour, wave and game backgrounds", xi_palette, {"theme", "wave", "game_bg"}, {nullptr, nullptr, nullptr}},
 			{"Display Settings", "Refresh rate, frame generation", xi_monitor, {"display_hz", "frame_gen", "ppu_core", "mtrsx"}, {nullptr, nullptr, nullptr}},
-			{"Sound Settings", "Interface sounds, background music", xi_speaker, {"sounds", "music", "music_level"}, {nullptr, nullptr, nullptr}},
+			{"Sound Settings", "Game audio, interface sounds, background music", xi_speaker, {"sounds", "music", "music_level", "game_audio"}, {nullptr, nullptr, nullptr}},
 			// PS5SX3 TB21 (the owner: "you should add button mapping as its own entry in the settings list"): every game's Button Mapping page.
 			{"Button Mapping", "Which button does what, for every game", xi_input, {nullptr, nullptr, nullptr}, {"pad_map", nullptr, nullptr}},
 			// TB11: a page holds three settings; the in-game overlay (the FPS box) sits with the pop-ups.

@@ -68,7 +68,7 @@
   "How loud the background music is.": "Наскільки гучно звучить фонова музика.",
   "Low": "Низька",
   "Medium": "Середня",
-  "Interface sounds, background music": "Звуки інтерфейсу, фонова музика",
+  "Game audio, interface sounds, background music": "Звук ігор, звуки інтерфейсу, фонова музика",
   "Game updates": "Оновлення ігор",
   "When RPCS3 starts, each game's updates are looked for on Sony's update server, the way a PS3 does it, and installed.": "Під час запуску RPCS3 оновлення кожної гри шукаються на сервері оновлень Sony, як це робить PS3, і встановлюються.",
   "Automatic": "Автоматично",
@@ -865,7 +865,12 @@
   "Invited you to": "Запрошує вас у",
   "Count my games anonymously": "Анонімно враховувати мої ігри",
   "While you play, PS5SX3 tells its server which game is running, with a random number for this console: no name and no RPCN account. That makes the PS5SX3 players by game on Online Status.": "Поки ви граєте, PS5SX3 повідомляє своєму серверу, яка гра запущена, разом із випадковим номером цієї консолі: без імені й без облікового запису RPCN. З цього складається кількість гравців PS5SX3 за іграми в розділі «Стан у мережі».",
-  "Every PS5SX3 playing now, counted anonymously.": "Усі PS5SX3, на яких зараз грають, враховано анонімно."
+  "Every PS5SX3 playing now, counted anonymously.": "Усі PS5SX3, на яких зараз грають, враховано анонімно.",
+  "Game audio output": "Вивід звуку ігор",
+  "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.": "Конфігурація динаміків для ігор (діє під час наступного запуску гри). Стерео працює всюди; Surround 5.1 та 7.1 передають окремі канали об'ємного звуку на сумісний ресивер або саундбар.",
+  "Stereo": "Стерео",
+  "Surround 5.1": "Surround 5.1",
+  "Surround 7.1": "Surround 7.1"
  },
  "formats": {
   "language_name": "Українська",

@@ -68,7 +68,7 @@
   "How loud the background music is.": "Il volume della musica di sottofondo.",
   "Low": "Basso",
   "Medium": "Medio",
-  "Interface sounds, background music": "Suoni dell'interfaccia, musica di sottofondo",
+  "Game audio, interface sounds, background music": "Audio dei giochi, suoni dell'interfaccia, musica di sottofondo",
   "Game updates": "Aggiornamenti dei giochi",
   "When RPCS3 starts, each game's updates are looked for on Sony's update server, the way a PS3 does it, and installed.": "All'avvio di RPCS3, gli aggiornamenti di ogni gioco vengono cercati sul server di aggiornamento di Sony, come fa una PS3, e installati.",
   "Automatic": "Automatico",
@@ -865,7 +865,12 @@
   "Invited you to": "Ti ha invitato a giocare a",
   "Count my games anonymously": "Conta i miei giochi in forma anonima",
   "While you play, PS5SX3 tells its server which game is running, with a random number for this console: no name and no RPCN account. That makes the PS5SX3 players by game on Online Status.": "Mentre giochi, PS5SX3 comunica al suo server quale gioco è in esecuzione, con un numero casuale di questa console: nessun nome e nessun account RPCN. Così si ottengono i giocatori di PS5SX3 per gioco in Stato online.",
-  "Every PS5SX3 playing now, counted anonymously.": "Tutte le PS5SX3 in gioco ora, contate in forma anonima."
+  "Every PS5SX3 playing now, counted anonymously.": "Tutte le PS5SX3 in gioco ora, contate in forma anonima.",
+  "Game audio output": "Uscita audio dei giochi",
+  "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.": "La configurazione degli altoparlanti usata dai giochi (ha effetto al prossimo avvio di un gioco). Stereo funziona ovunque; Surround 5.1 e 7.1 inviano canali surround discreti a un ricevitore o una soundbar compatibile.",
+  "Stereo": "Stereo",
+  "Surround 5.1": "Surround 5.1",
+  "Surround 7.1": "Surround 7.1"
  },
  "formats": {
   "language_name": "Italiano",
