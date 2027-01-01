@@ -3598,6 +3598,7 @@ namespace ps5::launcher
 			ui.set_console_language(console_lang);
 			ui.set_scripts(app.cyrillic, app.greek);
 			ui.set_setting_default("trophy_popups", ps5::trophies::popups_name(app.yml_popups));
+			ui.set_setting_default("game_notifications", app.cfg.game_notifications ? "on" : "off");
 			ui.set_setting_default("frame_gen", frame_generation_default(app));
 			// PS5SX3 TB19: ps5.yml's Dedicated PPU Core, when it sets it, is what every game gets (it wins over the row): the row shows it
 			if (app.cfg.dedicated_ppu_core)
@@ -5457,7 +5458,8 @@ namespace ps5::launcher
 			{
 				~boot_update_off() { ps5::bootupdate::set({}); }
 			} boot_update_guard;
-			const game_run run = h.run_game(game.path, [&chord, from_drive]()
+			const bool game_notifications = app.state.setting("game_notifications", app.cfg.game_notifications ? "on" : "off") != "off";
+			const game_run run = h.run_game(game.path, game_notifications, [&chord, from_drive]()
 			{
 				hometile::run_touch();
 				return chord() || (from_drive && ps5::discplay::should_stop());

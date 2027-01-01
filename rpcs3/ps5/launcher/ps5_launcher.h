@@ -66,6 +66,7 @@ namespace ps5::launcher
 		std::vector<std::string> game_folders;
 		bool install_packages = true;
 		bool game_updates = true;
+		bool game_notifications = true; // Default from ps5.yml until overridden in launcher.txt
 		// PS5SX3 TB8: not ps5.yml's: the folders the person added on the shelf (launcher.txt's "folder" lines, added_folders()), which count as
 		// Game Folders do. The launcher keeps them up to date while it runs.
 		std::vector<std::string> added_folders;
@@ -412,7 +413,7 @@ namespace ps5::launcher
 	struct hooks
 	{
 		// Boots the game at `path` with RPCS3 and serves it until it ends, `leave` returns true, or the title is asked to leave.
-		std::function<game_run(const std::string& path, const std::function<bool()>& leave)> run_game;
+		std::function<game_run(const std::string& path, bool game_notifications, const std::function<bool()>& leave)> run_game;
 
 		// Frame generation (ps5/video/ps5_framegen.h): switching it before a game (Settings' "Frame generation" row; TB8: its default is ps5.yml's
 		// "Frame Generation" when ps5.yml sets it, settings::frame_generation, else Auto). Empty where the renderer has none (the host harness).

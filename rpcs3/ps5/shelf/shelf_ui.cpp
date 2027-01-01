@@ -343,6 +343,8 @@ namespace shelf
 				// launcher sets it before each game).
 				{"hud", "In-game overlay", "The frame counter (FPS and resolution) in the corner of every game. Off leaves the counter to RPCS3's Performance Overlay setting.", false,
 					{{"On", "on"}, {"Off", "off"}}},
+				{"game_notifications", "Debug pop-ups", "Show technical details to help troubleshoot games that load slowly or won't start. Errors and save warnings always appear.", false,
+					{{"On", "on"}, {"Off", "off"}}},
 				{"sounds", "Interface sounds", "The clicks when you move around this menu.", false, {{"On", "on"}, {"Off", "off"}}},
 				// TB8 (2026-10-19, AI-assisted): the background music (shelf_ambience.h), and how loud it is (the launcher reads both).
 				{"music", "Background music", "Calm music under this menu, made as it plays and never the same twice. It fades out when a game starts.", false,
@@ -533,8 +535,7 @@ namespace shelf
 			{"Sound Settings", "Interface sounds, background music", xi_speaker, {"sounds", "music", "music_level"}, {nullptr, nullptr, nullptr}},
 			// PS5SX3 TB21 (the owner: "you should add button mapping as its own entry in the settings list"): every game's Button Mapping page.
 			{"Button Mapping", "Which button does what, for every game", xi_input, {nullptr, nullptr, nullptr}, {"pad_map", nullptr, nullptr}},
-			// TB11: a page holds three settings; the in-game overlay (the FPS box) sits with the pop-ups.
-			{"Notification Settings", "Trophy pop-ups", xi_bell, {"trophy_popups", "hud", nullptr}, {nullptr, nullptr, nullptr}},
+			{"Notification Settings", "Trophies, overlay and debug pop-ups", xi_bell, {"trophy_popups", "hud", "game_notifications"}, {nullptr, nullptr, nullptr}},
 			{"System Settings", "Language and game updates", xi_gear, {"language", "game_lang", "updates"}, {"restore_all", "clear_caches", nullptr}},
 			// TB8: the game folders (a page of their own), then the scan (as the design's board has it: "Scan for games, game folders"). TB14: and
 			// where the game data folder is.
