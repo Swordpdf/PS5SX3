@@ -64,6 +64,7 @@
 #include "ps5/shelf/shelf_state.h"
 #include "ps5/shelf/shelf_ui.h"
 #include "ps5/video/ps5_hud.h"
+#include "ps5/video/ps5_loading.h"
 
 #include "Utilities/Thread.h"
 #include "Emu/System.h" // PS5SX3 TB23: Emulator::SetGameDir (a multi-game disc's game)
@@ -5721,6 +5722,7 @@ namespace ps5::launcher
 
 			apply_trophy_settings(app, session.language);
 			apply_hud_setting(app);
+			ps5::loading::configure(app.state.setting("loading_screen", "detailed") == "simple", session.language);
 			apply_frame_generation(app, h, disp->refresh_hz(), game);
 			apply_dedicated_ppu_core(app, h, game); // PS5SX3 TB19
 			apply_multithreaded_rsx(app, game); // PS5SX3 TB19

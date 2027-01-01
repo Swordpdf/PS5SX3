@@ -9,6 +9,10 @@
 #include "Emu/IdManager.h"
 #include "Utilities/Thread.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_loading.h"
+#endif
+
 #include <thread>
 
 namespace rsx
@@ -86,7 +90,8 @@ namespace rsx
 
 			update_custom_background();
 
-			if (background_image && background_image->get_data())
+			const bool has_artwork = background_image && background_image->get_data();
+			if (has_artwork)
 			{
 				result.add(background_poster.get_compiled());
 
@@ -96,6 +101,13 @@ namespace rsx
 				}
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (!interactive && num_progress_bars && ps5::loading::draw_startup(result, m_source, has_artwork))
+			{
+				fade_animation.apply(result);
+				return result;
+			}
+#endif
 			result.add(background.get_compiled());
 			result.add(text_display.get_compiled());
 

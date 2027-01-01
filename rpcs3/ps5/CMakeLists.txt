@@ -89,7 +89,7 @@ endif()
 target_sources(rpcs3_emu PRIVATE memory/vm_ps5.cpp platform/ps5_emu_fixups.cpp platform/ps5_sampler.cpp platform/ps5_fsprobe.cpp video/ps5_gpuprof.cpp video/ps5_framedump.cpp
     platform/ps5_timing.cpp audio/ps5_audio_mixer_stats.cpp platform/ps5_spu_prof.cpp platform/ps5_test_modes.cpp platform/ps5_jitmap.cpp
     platform/ps5_savedata_pfd.cpp platform/ps5_frameprof.cpp video/ps5_rsx_fast.cpp platform/ps5_sessionlog.cpp
-    video/ps5_hud.cpp platform/ps5_patch_defaults.cpp platform/ps5_patch_rows.cpp platform/ps5_cheats.cpp platform/ps5_cheats_runtime.cpp
+    video/ps5_hud.cpp video/ps5_loading.cpp platform/ps5_patch_defaults.cpp platform/ps5_patch_rows.cpp platform/ps5_cheats.cpp platform/ps5_cheats_runtime.cpp
     platform/ps5_patch_menu.cpp platform/ps5_patch_switches.cpp video/ps5_cheats_page.cpp video/ps5_xmb_draw.cpp video/ps5_xmb_menu.cpp shelf/shelf_font_data.cpp
     filesystem/ps5_memory_cache.cpp filesystem/ps5_install_writer.cpp platform/ps5_jit_cache.cpp platform/ps5_savestate.cpp
     filesystem/ps5_disc_play.cpp)
