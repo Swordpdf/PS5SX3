@@ -4,6 +4,10 @@
 #include "overlay_progress_bar.hpp"
 #include "Emu/Cell/Modules/cellMsgDialog.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+namespace ps5::dialogs { class presenter; }
+#endif
+
 namespace rsx
 {
 	namespace overlays
@@ -25,6 +29,20 @@ namespace rsx
 			s32 taskbar_index = 0;
 			s32 taskbar_limit = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+			std::mutex m_progress_mutex;
+			std::unique_ptr<ps5::dialogs::presenter> m_system_dialog;
+#endif
+			// Keep taskbar callbacks and rendering outside the snapshot lock.
+			template <typename F>
+			auto with_progress(F operation)
+			{
+#ifdef RPCS3_PLATFORM_PS5
+				std::lock_guard lock(m_progress_mutex);
+#endif
+				return operation();
+			}
+
 			bool interactive = false;
 			bool ok_only = false;
 			bool cancel_only = false;
@@ -42,6 +60,9 @@ namespace rsx
 
 		public:
 			message_dialog(bool allow_custom_background = false);
+#ifdef RPCS3_PLATFORM_PS5
+			~message_dialog() override;
+#endif
 
 			compiled_resource get_compiled() override;
 

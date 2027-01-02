@@ -1,6 +1,10 @@
 #include "stdafx.h"
 #include "overlay_progress_bar.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include <cmath>
+#endif
+
 namespace rsx
 {
 	namespace overlays
@@ -28,6 +32,17 @@ namespace rsx
 
 		void progress_bar::set_value(f32 value)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// A zero limit is a neutral track. Do not divide by it, even when
+			// the themed dialog will replace the Classic indicator.
+			if (!(m_limit > 0.f) || !std::isfinite(m_limit) || !std::isfinite(value))
+			{
+				m_value = 0.f;
+				indicator.set_size(0, h);
+				m_is_compiled = false;
+				return;
+			}
+#endif
 			m_value = std::clamp(value, 0.f, m_limit);
 
 			f32 indicator_width = (w * m_value) / m_limit;
