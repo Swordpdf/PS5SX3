@@ -6,8 +6,8 @@
 
 #pragma once
 
-// The server's address as the owner wrote it (2026-10-16): no "https://". The shelf names it on its About page and in Network, Discord, and
-// the testing watermark has it (TB26: no longer along the shelf's bottom edge, nor at the bottom left of the games).
+// The server's address as the owner wrote it (2026-10-16): no "https://". The shelf names it on its About page and in Network, Discord
+// (TB26: no longer along the shelf's bottom edge, nor at the bottom left of the games).
 #define PS5SX3_DISCORD_MARK_TEXT "discord.gg/PS5SX2"
 
 // The earlier invite: no longer shown anywhere (2026-10-17), kept for whoever needs the old server's link.

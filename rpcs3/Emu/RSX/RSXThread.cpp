@@ -66,8 +66,6 @@ extern std::vector<std::string> ps5_spu_dump_lines();
 #include "ps5/video/ps5_rsx_fast.h"
 #include "ps5/video/ps5_rsx_memory.h"
 #include "ps5/video/ps5_rsx_time.h"
-// The testing build's watermark (rpcs3/ps5/video/ps5_watermark.cpp): put in with the other overlays when the RSX thread starts.
-extern void ps5_reset_watermark_overlay();
 // The HUD (rpcs3/ps5/video/ps5_hud.cpp): the log's lines on what this game shows.
 extern void ps5_report_hud();
 #endif
@@ -1128,7 +1126,6 @@ namespace rsx
 		rsx::overlays::reset_performance_overlay();
 		rsx::overlays::reset_debug_overlay();
 #ifdef RPCS3_PLATFORM_PS5
-		ps5_reset_watermark_overlay();
 		ps5_report_hud();
 		ps5::rsxtime::thread_started();
 #endif

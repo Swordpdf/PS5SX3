@@ -74,7 +74,6 @@
 #include "ps5/platform/ps5_test_modes.h"
 #include "ps5/platform/ps5_testbuild.h"
 #include "ps5/platform/ps5_session_report.h"
-#include "ps5/video/ps5_watermark.h"
 #include "ps5/video/ps5_hud.h"
 #include "ps5/video/ps5_hud_layout.h"
 #include "ps5/platform/ps5_toast.h"
@@ -388,7 +387,6 @@ namespace
 		u32 test_mode_seconds = 0;      // "Test Mode Seconds": the next mode every so many seconds without a touch (0: only the touch pad switches)
 		u32 test_mode_text_seconds = 4; // m75 "Test Mode Text Seconds": the overlay shows the mode that long after each change (0: all the time)
 		bool log_upload = true; // "Log Upload": the previous runs' reports go to the testers' relay (ps5/platform/ps5_session_report.h)
-		bool test_watermark = true; // "Test Watermark": the testing build's number in the corner of every game (ps5/video/ps5_watermark.cpp)
 		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's plain opens of its own SDATA files read them decrypted, except .sdat/.edat ones (sys_fs.cpp)
 		std::string game_data_folder; // PS5SX3 TB14 "Game Data Folder": where dev_hdd0 is (ps5/filesystem/ps5_hdd0.h); empty: the shelf's choice
 		bool bench_notifications = true; // m51 "Bench Notifications": a boot.txt game's frame rate every "Progress Seconds", and each switch to
@@ -780,7 +778,6 @@ namespace
 			read_count(ps5, "Test Mode Text Seconds", s.test_mode_text_seconds, 3600); // m75
 			read_flag(ps5, "Bench Notifications", s.bench_notifications);
 			read_flag(ps5, "SDATA Plain Opens", s.plain_sdata); // m78
-			read_flag(ps5, "Test Watermark", s.test_watermark);
 			read_flag(ps5, "Log Upload", s.log_upload);
 
 			// 2026-10-07: trophies (ps5/platform/ps5_trophies.h).
@@ -4844,14 +4841,9 @@ int main(int argc, char** argv)
 
 	ps5::rsxfast::set(frontend.rsx_fast);
 	ps5::log::info("RSX", "RSX Fast Paths: %s", ps5::rsxfast::text(frontend.rsx_fast).c_str());
-	ps5::watermark::set_enabled(frontend.test_watermark);
 	ps5::sessionreport::set_enabled(frontend.log_upload);
 	ps5::sessionreport::start_upload();
-#ifdef PS5SX3_NO_WATERMARK
-	ps5::log::info("BUILD", "%s (a build without the watermark; %s)", PS5SX3_TEST_BUILD_LABEL, PS5SX3_TEST_BUILD_TEXT);
-#else
-	ps5::log::info("BUILD", "%s (watermark %s; %s)", PS5SX3_TEST_BUILD_LABEL, frontend.test_watermark ? "on" : "off", PS5SX3_TEST_BUILD_TEXT);
-#endif
+	ps5::log::info("BUILD", "%s (a build without the watermark; %s)", PS5SX3_TEST_BUILD_LABEL, PS5SX3_TEST_BUILD_TEXT); // (the report tools read this line)
 	// The HUD (ps5/video/ps5_hud.cpp): the FPS and RES box is in every game. Only the developer's file and the player's switch take it away; each
 	// game's start says what it shows, "[HUD]" again.
 	ps5::log::info("HUD", "the FPS and RES box is in every game (developer's switch %s%s: %s)",
