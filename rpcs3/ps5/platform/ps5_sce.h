@@ -114,8 +114,9 @@ extern "C"
 	// Audio output (libSceAudioOut): a port takes one grain of samples per call and the call returns when the port has taken the one
 	// before, which paces a caller at the hardware's rate. The same calls the PS5SX2 port's frontend makes: type 0 is the main port, the
 	// user the system's (255), the length in frames (256 to 2048 in steps of 256), the frequency 48000, and the parameter the format
-	// (1 = 16-bit stereo, 4 = float stereo; 0 and 3 are the mono ones). Open returns the port's handle or a negative error; Output
-	// returns a negative error, or a count of frames on success (the code only tests the sign). Init answers 0x8026000e the second time.
+	// (0 = 16-bit mono, 1 = 16-bit stereo, 2 = 16-bit 8ch, 3 = float mono, 4 = float stereo, 5 = float 8ch, 6 = 16-bit 8ch std,
+	// 7 = float 8ch std). Open returns the port's handle or a negative error; Output returns a negative error, or a count of frames on
+	// success (the code only tests the sign). Init answers 0x8026000e the second time.
 	// (ps5/audio/ps5_audio_backend.cpp, the launcher's sounds.)
 	int sceAudioOutInit(void);
 	int sceAudioOutOpen(int user_id, int type, int index, unsigned int length, unsigned int frequency, unsigned int param);

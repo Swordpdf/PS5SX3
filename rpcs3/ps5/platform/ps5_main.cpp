@@ -1702,8 +1702,8 @@ namespace
 	// Sony's update server, as the launcher does when it starts (ps5_launcher_updates.cpp).
 	// "fault-test" makes a thread of RPCS3's kind read an address nothing maps, for the thread fault report (ps5_crash.cpp).
 	// "trace-test" sets the single-step flag, as a debugger that let go of the title can leave it: the trace trap is skipped (ps5_crash.cpp).
-	// "audio-test [seconds]" plays a tone through the audio backend the way cellAudio does (left channel, right channel, both, half a
-	// second each; 6 seconds by default) and logs what the backend's thread did (ps5/audio/ps5_audio_backend.cpp).
+	// "audio-test [5.1|7.1] [seconds]" plays a tone through the audio backend the way cellAudio does (stereo: left, right, both, half a
+	// second each, 6 s default; 5.1/7.1: 1 s per speaker) and logs what the backend's thread did (ps5/audio/ps5_audio_backend.cpp).
 	// "scrub-direct [GiB]" zeroes the free direct memory (up to that many GiB, 8 by default) before the lines after it: the kernel hands memory
 	// back with what it held, and this tells whether leftover data is what a title trips over (ps5::mem::scrub_free_direct). It looks at
 	// fresh memory before and after ("[MEM] before the scrub: fresh memory: ..."). "dirt-survey [MiB]" does only that look (512 MiB by
@@ -5364,15 +5364,28 @@ int main(int argc, char** argv)
 
 			if (target.audio_test)
 			{
-				u64 seconds = 6;
+				const std::vector<std::string> words = split_words(target.path);
+				AudioChannelCnt channels = AudioChannelCnt::STEREO;
+				u64 default_seconds = 6;
+				usz arg_i = 0;
 
-				if (!target.path.empty() && !try_to_uint64(&seconds, target.path, 1, 600))
+				if (!words.empty() && (words[0] == "5.1" || words[0] == "7.1"))
 				{
-					ps5::log::error("BOOT", "boot.txt: \"audio-test\" takes a number of seconds (1 to 600), not '%s': using 6", target.path.c_str());
-					seconds = 6;
+					channels = words[0] == "7.1" ? AudioChannelCnt::SURROUND_7_1 : AudioChannelCnt::SURROUND_5_1;
+					default_seconds = words[0] == "7.1" ? 16 : 12;
+					arg_i = 1;
 				}
 
-				const ps5::audio::probe_result tone = ps5::audio::probe(static_cast<unsigned>(seconds));
+				u64 seconds = default_seconds;
+
+				if (arg_i < words.size() && (words.size() > arg_i + 1 || !try_to_uint64(&seconds, words[arg_i], 1, 600)))
+				{
+					ps5::log::error("BOOT", "boot.txt: \"audio-test\" takes a number of seconds (1 to 600), not '%s': using %llu",
+						target.path.c_str(), static_cast<unsigned long long>(default_seconds));
+					seconds = default_seconds;
+				}
+
+				const ps5::audio::probe_result tone = ps5::audio::probe(static_cast<unsigned>(seconds), channels);
 				ps5::log::info("AUDIO", "audio-test: %s: %s", tone.ok ? "passed" : "FAILED", tone.text.c_str());
 				outcomes.push_back("audio-test: " + tone.text);
 				ps5::platform::notify(std::string("RPCS3 audio test ") + (tone.ok ? "done: " : "stopped: ") + tone.text.substr(0, 150));
@@ -5750,6 +5763,7 @@ int main(int argc, char** argv)
 				continue;
 			}
 
+			ps5::audio::reset_force_stereo();
 			const program_result result = run_program(target, target.game ? frontend.game_seconds : frontend.boot_seconds, frontend.progress_seconds, frontend.profile_seconds,
 				target.game ? frontend.steps : std::vector<config_step>{}, target.game ? frontend.test_modes : std::vector<test_mode>{}, frontend.test_mode_seconds,
 				target.game ? frontend.save_state_touch_seconds : 0, tty, {}, frontend.bench_notifications);

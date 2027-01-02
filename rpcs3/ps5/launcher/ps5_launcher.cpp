@@ -33,6 +33,8 @@
 #include "ps5/input/ps5_usb_keyboard.h"
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_custom_config.h"
+#include "ps5/audio/ps5_audio_backend.h"
+#include "ps5/platform/ps5_game_audio.h"
 #include "ps5/platform/ps5_game_language.h"
 #include "ps5/platform/ps5_game_options.h"
 #include "ps5/platform/ps5_firmware.h"
@@ -5722,6 +5724,8 @@ namespace ps5::launcher
 			apply_dedicated_ppu_core(app, h, game); // PS5SX3 TB19
 			apply_multithreaded_rsx(app, game); // PS5SX3 TB19
 			apply_game_language(app, game);
+			ps5::audio::reset_force_stereo();
+			ps5::gameaudio::set_wanted(app.state.setting("game_audio", "stereo"));
 			apply_button_mapping(app, h, game); // PS5SX3 TB21; TB23: the USB pads too
 			ensure_disc_empty_dir(game); // PS5SX3 TB23
 

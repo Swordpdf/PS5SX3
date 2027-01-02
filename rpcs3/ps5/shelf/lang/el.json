@@ -70,7 +70,7 @@
   "How loud the background music is.": "Πόσο δυνατά ακούγεται η μουσική υπόκρουση.",
   "Low": "Χαμηλή",
   "Medium": "Μεσαία",
-  "Interface sounds, background music": "Ήχοι μενού, μουσική υπόκρουση",
+  "Game audio, interface sounds, background music": "Ήχος παιχνιδιών, ήχοι μενού, μουσική υπόκρουση",
   "Game updates": "Ενημερώσεις παιχνιδιών",
   "When RPCS3 starts, each game's updates are looked for on Sony's update server, the way a PS3 does it, and installed.": "Όταν ξεκινά το RPCS3, οι ενημερώσεις κάθε παιχνιδιού αναζητούνται στον διακομιστή ενημερώσεων της Sony, όπως κάνει το PS3, και εγκαθίστανται.",
   "Automatic": "Αυτόματα",
@@ -882,7 +882,12 @@
   "Invited you to": "Σας προσκάλεσε στο",
   "Count my games anonymously": "Ανώνυμη καταμέτρηση των παιχνιδιών μου",
   "While you play, PS5SX3 tells its server which game is running, with a random number for this console: no name and no RPCN account. That makes the PS5SX3 players by game on Online Status.": "Όσο παίζετε, το PS5SX3 ενημερώνει τον διακομιστή του για το παιχνίδι που τρέχει, με έναν τυχαίο αριθμό για αυτή την κονσόλα: χωρίς όνομα και χωρίς λογαριασμό RPCN. Έτσι προκύπτουν οι παίκτες PS5SX3 ανά παιχνίδι στη Διαδικτυακή κατάσταση.",
-  "Every PS5SX3 playing now, counted anonymously.": "Όλα τα PS5SX3 που παίζουν τώρα, μετρημένα ανώνυμα."
+  "Every PS5SX3 playing now, counted anonymously.": "Όλα τα PS5SX3 που παίζουν τώρα, μετρημένα ανώνυμα.",
+  "Game audio output": "Έξοδος ήχου παιχνιδιών",
+  "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.": "Η διάταξη ηχείων για τα παιχνίδια (ισχύει την επόμενη φορά που θα ξεκινήσει ένα παιχνίδι). Το Στερεοφωνικό λειτουργεί παντού· τα Surround 5.1 και 7.1 στέλνουν διακριτά κανάλια surround σε συμβατό ενισχυτή ή soundbar.",
+  "Stereo": "Στερεοφωνικό",
+  "Surround 5.1": "Surround 5.1",
+  "Surround 7.1": "Surround 7.1"
  },
  "formats": {
   "language_name": "Ελληνικά",

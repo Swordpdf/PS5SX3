@@ -70,7 +70,7 @@
   "How loud the background music is.": "Le volume de la musique de fond.",
   "Low": "Faible",
   "Medium": "Moyen",
-  "Interface sounds, background music": "Sons de l'interface, musique de fond",
+  "Game audio, interface sounds, background music": "Sortie audio des jeux, sons de l'interface, musique de fond",
   "Game updates": "Mises à jour des jeux",
   "When RPCS3 starts, each game's updates are looked for on Sony's update server, the way a PS3 does it, and installed.": "Au démarrage de RPCS3, les mises à jour de chaque jeu sont recherchées sur le serveur de Sony, comme sur PS3, puis installées.",
   "Automatic": "Automatique",
@@ -882,7 +882,12 @@
   "Invited you to": "Vous a invité à jouer à",
   "Count my games anonymously": "Compter mes jeux anonymement",
   "While you play, PS5SX3 tells its server which game is running, with a random number for this console: no name and no RPCN account. That makes the PS5SX3 players by game on Online Status.": "Pendant que vous jouez, PS5SX3 indique à son serveur quel jeu est lancé, avec un numéro aléatoire propre à cette console : ni nom ni compte RPCN. C'est ce qui donne les joueurs PS5SX3 par jeu dans État en ligne.",
-  "Every PS5SX3 playing now, counted anonymously.": "Toutes les PS5SX3 en jeu en ce moment, comptées anonymement."
+  "Every PS5SX3 playing now, counted anonymously.": "Toutes les PS5SX3 en jeu en ce moment, comptées anonymement.",
+  "Game audio output": "Sortie audio des jeux",
+  "The speaker layout games are told to mix for (takes effect next time a game starts). Stereo works everywhere; Surround 5.1 and 7.1 send discrete surround channels to a compatible receiver or soundbar.": "La disposition d'enceintes pour laquelle les jeux mixent (s'applique au prochain lancement d'un jeu). Stéréo fonctionne partout ; Surround 5.1 et 7.1 envoient des canaux surround discrets à un ampli ou une barre de son compatible.",
+  "Stereo": "Stéréo",
+  "Surround 5.1": "Surround 5.1",
+  "Surround 7.1": "Surround 7.1"
  },
  "formats": {
   "language_name": "Français",
