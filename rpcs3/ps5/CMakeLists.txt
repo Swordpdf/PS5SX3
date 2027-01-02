@@ -96,6 +96,7 @@ target_sources(rpcs3_emu PRIVATE memory/vm_ps5.cpp platform/ps5_emu_fixups.cpp p
 # PS5SX3 friends (AI-assisted): what the launcher and a game share of the friends, the conversations' files and PS5SX3's own messages
 # (platform/ps5_friends.cpp: Emu/NP/rpcn_client.cpp hands it every message that comes in, Emu/NP/np_handler.cpp asks it whether to say a game's title).
 target_sources(rpcs3_emu PRIVATE platform/ps5_friends.cpp)
+target_sources(rpcs3_emu PRIVATE video/ps5_system_dialog.cpp)
 # PS5SX3: a savestate's capture that runs out of memory (platform/ps5_savestate.cpp, try_capture) is caught there: built with exceptions, and
 # so without the precompiled header (made without them). The properties go where rpcs3_emu is made: TARGET_DIRECTORY.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/platform/ps5_savestate.cpp TARGET_DIRECTORY rpcs3_emu PROPERTIES

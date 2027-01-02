@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "overlay_manager.h"
 #include "overlay_message_dialog.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_system_dialog.h"
+#endif
 #include "Emu/emu_callbacks.h"
 #include "Emu/System.h"
 #include "Emu/system_config.h"
@@ -62,12 +65,39 @@ namespace rsx
 			return_code = CELL_MSGDIALOG_BUTTON_NONE;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		message_dialog::~message_dialog() = default;
+#endif
+
 		compiled_resource message_dialog::get_compiled()
 		{
 			if (!visible)
 			{
 				return {};
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (m_system_dialog)
+			{
+				const auto bars = with_progress([&]
+				{
+					return std::array{progress_bars[0].snapshot(), progress_bars[1].snapshot()};
+				});
+				auto result = m_system_dialog->draw(text_guard, bar_text_guard, bars, text_display.get_font(),
+					num_progress_bars ? progress_bars[0].caption_font() : nullptr);
+				fade_animation.apply(result);
+				if (fade_animation.active)
+				{
+					// The overlay shader blends the rounded edges with a
+					// separate color that animation_color_interpolate skips.
+					for (auto& command : result.draw_commands)
+					{
+						command.config.sdf_config.border_color *= fade_animation.current;
+					}
+				}
+				return result;
+			}
+#endif
 
 			if (const auto [dirty, text] = text_guard.get_text(); dirty)
 			{
@@ -133,6 +163,37 @@ namespace rsx
 		void message_dialog::on_button_pressed(pad_button button_press, bool /*is_auto_repeat*/)
 		{
 			if (fade_animation.active) return;
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (m_system_dialog)
+			{
+				switch (button_press)
+				{
+				case pad_button::dpad_left:
+				case pad_button::ls_left:
+				case pad_button::dpad_right:
+				case pad_button::ls_right:
+				{
+					const bool right = button_press == pad_button::dpad_right || button_press == pad_button::ls_right;
+					if (m_system_dialog->move_focus(right))
+					{
+						play_sound(sound_effect::cursor);
+					}
+					return;
+				}
+				case pad_button::cross:
+				{
+					// Enter on No or Back is that answer, the same way as the cancel button.
+					if (m_system_dialog->back_focused())
+					{
+						button_press = pad_button::circle;
+					}
+					break;
+				}
+				default: break;
+				}
+			}
+#endif
 
 			switch (button_press)
 			{
@@ -200,6 +261,12 @@ namespace rsx
 
 		void message_dialog::update(u64 timestamp_us)
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			if (visible && m_system_dialog)
+			{
+				m_system_dialog->update(timestamp_us);
+			}
+#endif
 			if (fade_animation.active)
 				fade_animation.update(timestamp_us);
 		}
@@ -264,6 +331,9 @@ namespace rsx
 				break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			m_system_dialog = ps5::dialogs::presenter::create(m_source, type, custom_background_allowed);
+#endif
 			this->on_close = std::move(on_close);
 			visible = true;
 
