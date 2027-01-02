@@ -126,6 +126,7 @@ u64 ps5_set_fast_system_time(bool on);
 #endif
 
 #include "Emu/System.h"
+#include "Emu/emu_callbacks.h"
 #include "Loader/ISO.h"
 #include "Emu/system_config.h"
 #include "Emu/system_progress.hpp"
@@ -2274,8 +2275,9 @@ namespace
 		bool spread_late = false; // m30: its late part (the RSX thread alone, the rest on the SPUs' siblings) was applied in this program
 		bool default_spread = false;      // m69: "SPU Placement" as ps5.yml set it at start (a game's steps may change it for that game)
 		bool default_spread_main = false; // m69: ... its Main variant
-		std::vector<std::pair<std::string, u64>> before_late_rules; // m30: the rules and mask before the late part, for the next program
-		u64 before_late_other = 0;
+		std::vector<std::pair<std::string, u64>> default_thread_cpus;
+		u64 default_other_threads_cpus = 0;
+		audio_place default_place = audio_place::off;
 	};
 
 	placement_state s_placement;
@@ -2424,17 +2426,6 @@ namespace
 		return run.session;
 	}
 
-	// ... and when the game is over (or the next program starts): the placement without it again.
-	void stop_dedicated_ppu_core()
-	{
-		if (!std::exchange(s_ppu_core.active, false))
-		{
-			return;
-		}
-
-		ps5::log::info("THREAD", "dedicated PPU core: the game is over: %s", apply_thread_placement(s_placement.place, true).c_str());
-	}
-
 	// m62: sets "Busy Wait Scale" (clamped to 10-400 percent), "Thread Count" and "SPU Reservation Waiter"; says what is in force.
 	std::string set_sync_knobs(u32 scale, u32 count, bool waiter)
 	{
@@ -2506,6 +2497,79 @@ namespace
 		return fmt::format("SPU reservation commit: %s%s", ps5::rsv::mode_name(mode), mode == ps5::rsv::mode_lock ? "" :
 			!g_cfg.core.spu_accurate_reservations ? " (no effect: Core/Accurate SPU Reservations is off)" : ps5::rsv::g_switches.putlluc_cas16.load() ?
 			" (one-block SPU PUTLLCs and PUTLLUCs without vm::writer_lock)" : " (one-block SPU PUTLLCs without vm::writer_lock)");
+	}
+
+	// Baseline switches captured from ps5.yml at start-up, for Title Steps teardown and in-place restarts.
+	struct step_defaults
+	{
+		u32 rsx_fast = 0;
+		u32 rsx_early_submit_draws = 0;
+		bool fast_clock = false;
+		ps5::timing::sleep_way way{};
+		bool precise_usleep = false;
+		bool precise_audio_waits = false;
+	};
+
+	step_defaults s_step_defaults;
+
+	void reset_placement(const char* why)
+	{
+		const bool spread_changed = s_placement.spread != s_placement.default_spread || s_placement.spread_main != s_placement.default_spread_main;
+		const bool pin_changed = s_placement.spread_late || s_placement.thread_cpus != s_placement.default_thread_cpus ||
+			s_placement.other_threads_cpus != s_placement.default_other_threads_cpus || s_placement.place != s_placement.default_place ||
+			s_ppu_core.active;
+
+		if (spread_changed)
+		{
+			s_placement.spread = s_placement.default_spread;
+			s_placement.spread_main = s_placement.default_spread_main;
+			ps5::thread::set_spu_spread(s_placement.spread ? spread_cpus(s_placement.usable, s_placement.spread_main) : std::vector<int>{});
+			ps5::log::info("THREAD", "%s: SPU Placement back to ps5.yml's (%s)", why, !s_placement.spread ? "Off" : s_placement.spread_main ? "Spread Main" : "Spread");
+		}
+
+		if (pin_changed || spread_changed)
+		{
+			s_placement.spread_late = false;
+			s_placement.thread_cpus = s_placement.default_thread_cpus;
+			s_placement.other_threads_cpus = s_placement.default_other_threads_cpus;
+			s_ppu_core.active = false;
+			ps5::log::info("THREAD", "%s: %s", why, apply_thread_placement(s_placement.default_place, true).c_str());
+		}
+	}
+
+	// Restores the RSX, clock, sleep, reservation and thread-placement switches that Title Steps may change.
+	void reset_run_switches(const char* why)
+	{
+		if (ps5::rsv::g_switches.mode.load() != s_rsv_mode_default || ps5::rsv::g_switches.inaccurate_one_block_lock.load() != s_rsv_inaccurate_lock_default ||
+			ps5::rsv::g_switches.report_seconds.load() != s_rsv_stats_seconds_default || ps5::rsv::g_switches.putlluc_cas16.load() != s_rsv_putlluc_cas16_default)
+		{
+			ps5::rsv::g_switches.mode.store(s_rsv_mode_default);
+			ps5::rsv::g_switches.inaccurate_one_block_lock.store(s_rsv_inaccurate_lock_default);
+			ps5::rsv::g_switches.report_seconds.store(s_rsv_stats_seconds_default);
+			ps5::rsv::g_switches.putlluc_cas16.store(s_rsv_putlluc_cas16_default);
+			ps5::log::info("SYNC", "%s: SPU Reservation Commit back to ps5.yml's (%s%s%s), SPU Reservation Stats Seconds %u", why, ps5::rsv::mode_name(s_rsv_mode_default),
+				s_rsv_inaccurate_lock_default ? ", inaccurate one-block PUTLLCs under the lock" : "", s_rsv_putlluc_cas16_default ? ", PUTLLUC CAS16 on" : ", PUTLLUC CAS16 off",
+				s_rsv_stats_seconds_default);
+		}
+
+		const step_defaults& b = s_step_defaults;
+
+		if (ps5::rsxfast::g_mask.load() != b.rsx_fast || ps5::rsxfast::g_es_every.load() != b.rsx_early_submit_draws ||
+			ps5::fastclock::on() != b.fast_clock || ps5::timing::way() != b.way ||
+			ps5::timing::precise_usleep() != b.precise_usleep || ps5::timing::precise_audio_waits() != b.precise_audio_waits)
+		{
+			ps5::rsxfast::set(b.rsx_fast);
+			ps5::rsxfast::g_es_every.store(b.rsx_early_submit_draws);
+			ps5::fastclock::set(b.fast_clock);
+			ps5::timing::set_way(b.way);
+			ps5::timing::set_precise_usleep(b.precise_usleep);
+			ps5::timing::set_precise_audio_waits(b.precise_audio_waits);
+			ps5::log::info("CFG", "%s: RSX Fast Paths %s, RSX Early Submit Draws %u, Fast Clock %s, Sleep Way %s, Precise Usleep %s, Precise Audio Waits %s again",
+				why, ps5::rsxfast::text(b.rsx_fast).c_str(), b.rsx_early_submit_draws, b.fast_clock ? "on" : "off", ps5::timing::way_name(b.way),
+				b.precise_usleep ? "on" : "off", b.precise_audio_waits ? "on" : "off");
+		}
+
+		reset_placement(why);
 	}
 
 	// Applies a step's or a test mode's "Set" (ps5.yml) to RPCS3's configuration while the game runs; returns what the log should add.
@@ -3147,8 +3211,7 @@ namespace
 			return {"not found", false, false, false, 0.0, false, gone_problem()};
 		}
 
-		// PS5SX3 TB19: the previous game's dedicated PPU core, if it did not end through the end of this function
-		stop_dedicated_ppu_core();
+		reset_placement("a new program");
 
 		// PS5SX3 TB19: a game that exitspawned and then ended on its own left continuous mode on (only RPCS3's Qt window resets it), so its
 		// stop kept its disc image loaded, and the next disc image's load_iso() was a no-op: the next game booted as the earlier one (TB18.8:
@@ -3166,41 +3229,6 @@ namespace
 			{
 				Emu.Kill(false);
 			}
-		}
-
-		// AI-assisted (2026-11-04): a game's steps may have switched "SPU Reservation Commit", "Stats Seconds", "Inaccurate One-Block Lock"
-		// or (v3.7) "PUTLLUC CAS16": the next program starts with ps5.yml's, and with no demotions, events or longest waits (no SPU thread
-		// runs now).
-		s_rsv_report.reset();
-
-		if (ps5::rsv::g_switches.mode.load() != s_rsv_mode_default || ps5::rsv::g_switches.inaccurate_one_block_lock.load() != s_rsv_inaccurate_lock_default ||
-			ps5::rsv::g_switches.report_seconds.load() != s_rsv_stats_seconds_default || ps5::rsv::g_switches.putlluc_cas16.load() != s_rsv_putlluc_cas16_default)
-		{
-			ps5::rsv::g_switches.mode.store(s_rsv_mode_default);
-			ps5::rsv::g_switches.inaccurate_one_block_lock.store(s_rsv_inaccurate_lock_default);
-			ps5::rsv::g_switches.report_seconds.store(s_rsv_stats_seconds_default);
-			ps5::rsv::g_switches.putlluc_cas16.store(s_rsv_putlluc_cas16_default);
-			ps5::log::info("SYNC", "a new program: SPU Reservation Commit back to ps5.yml's (%s%s%s), SPU Reservation Stats Seconds %u", ps5::rsv::mode_name(s_rsv_mode_default),
-				s_rsv_inaccurate_lock_default ? ", inaccurate one-block PUTLLCs under the lock" : "", s_rsv_putlluc_cas16_default ? ", PUTLLUC CAS16 on" : ", PUTLLUC CAS16 off",
-				s_rsv_stats_seconds_default);
-		}
-
-		// m69: a game's steps ("Title Steps") may have changed "SPU Placement" for that game: the next program starts with ps5.yml's.
-		if (s_placement.spread != s_placement.default_spread || s_placement.spread_main != s_placement.default_spread_main)
-		{
-			s_placement.spread = s_placement.default_spread;
-			s_placement.spread_main = s_placement.default_spread_main;
-			ps5::thread::set_spu_spread(s_placement.spread ? spread_cpus(s_placement.usable, s_placement.spread_main) : std::vector<int>{});
-			ps5::log::info("THREAD", "a new program: SPU Placement back to ps5.yml's (%s)", !s_placement.spread ? "Off" : s_placement.spread_main ? "Spread Main" : "Spread");
-		}
-
-		// m30: a program after one that had the spread's late part starts without it again (the RSX thread is not pinned at a start).
-		if (s_placement.spread_late)
-		{
-			s_placement.spread_late = false;
-			s_placement.thread_cpus = s_placement.before_late_rules;
-			s_placement.other_threads_cpus = s_placement.before_late_other;
-			ps5::log::info("THREAD", "SPU Placement Spread, a new program: %s", apply_thread_placement(s_placement.place, true).c_str());
 		}
 
 		ps5::log::stage("booting %s%s", target.game ? "the game " : "", path.c_str());
@@ -3447,7 +3475,7 @@ namespace
 		u32 fast_clock_checks = 0; // m61
 		u32 fast_path_checks = 0;
 		usz next_timed_dump = 0; // m45
-		const std::string title_id = Emu.GetTitleID();
+		std::string title_id = Emu.GetTitleID();
 
 		// m70: the running game's "Usleep Rules" hold (no game: none).
 		ps5::timing::set_usleep_title(target.game ? title_id : std::string());
@@ -3460,25 +3488,10 @@ namespace
 		// m69: a game named in "Title Steps" runs its own steps instead of "Steps".
 		const std::vector<config_step>* game_steps = &steps;
 
-		// PS5SX3 TB15.3: what a game's own steps may switch for it and nothing else sets back (RSX Fast Paths, Fast Clock, the precise sleeps: GTA
-		// IV's test build 1 settings) is as it was before the game when it is over, so that the next program starts with ps5.yml's. (SPU Placement
-		// goes back at the next program's start; frame generation is decided again before each game the launcher starts.)
-		struct step_switches
-		{
-			bool taken = false;
-			u32 rsx_fast = 0;
-			bool fast_clock = false;
-			ps5::timing::sleep_way way{};
-			bool precise_usleep = false;
-			bool precise_audio_waits = false;
-		} before_title_steps;
-
 		if (target.game)
 		{
 			if (const auto found = s_title_steps.find(title_id); found != s_title_steps.end())
 			{
-				before_title_steps = {true, ps5::rsxfast::g_mask.load(), ps5::fastclock::on(), ps5::timing::way(), ps5::timing::precise_usleep(),
-					ps5::timing::precise_audio_waits()};
 				game_steps = &found->second;
 				std::string what;
 
@@ -3570,6 +3583,7 @@ namespace
 		auto next_tty = start;
 		bool ended = false;
 		bool left = false;
+		auto step_start = std::chrono::steady_clock::now();
 		usz next_step = 0;
 
 		// A thread that dies on a fatal error (a crash in the game's code, an RSX failure) does not stop the emulator: the
@@ -3608,6 +3622,23 @@ namespace
 				fatal.clear();
 				fatal_time = now;
 				fatal_frames = 0;
+				step_start = now;
+				next_step = 0;
+
+				if (target.game)
+				{
+					title_id = Emu.GetTitleID();
+					const auto found = s_title_steps.find(title_id);
+					game_steps = found != s_title_steps.end() ? &found->second : &steps;
+					start_dedicated_ppu_core(title_id);
+
+					if (use_modes)
+					{
+						apply_test_mode(modes, mode_index, std::chrono::duration<double>(now - start).count(), "the game started again");
+						next_mode_time = now + std::chrono::seconds(mode_seconds);
+						frame_dump_armed = false;
+					}
+				}
 			}
 
 			if (seconds && now - start >= std::chrono::seconds(seconds))
@@ -3628,9 +3659,9 @@ namespace
 				ps5::spurs::poll();
 				log_rsv(false, "periodic:"); // AI-assisted: before the steps, so a program's first call starts the count
 
-				for (; next_step < game_steps->size() && now - start >= std::chrono::seconds((*game_steps)[next_step].after_seconds); next_step++)
+				for (; next_step < game_steps->size() && now - step_start >= std::chrono::seconds((*game_steps)[next_step].after_seconds); next_step++)
 				{
-					apply_config_step((*game_steps)[next_step], next_step, game_steps->size(), std::chrono::duration<double>(now - start).count());
+					apply_config_step((*game_steps)[next_step], next_step, game_steps->size(), std::chrono::duration<double>(now - step_start).count());
 				}
 
 				if (use_modes)
@@ -3659,11 +3690,9 @@ namespace
 				// m30: the spread's late part, 45 s into a game: the RSX thread alone on CPU 12 (pinned from the start, the renderer's helper
 				// threads would inherit its single CPU and starve: h14, h16) and the rest on the siblings of the SPUs' cores, unless rules
 				// or "Other Threads CPUs" say otherwise; the SPU threads are placed again by group (the biggest group on the first cores).
-				if (s_placement.spread && !s_placement.spread_late && now - start >= 45s)
+				if (s_placement.spread && !s_placement.spread_late && now - step_start >= 45s)
 				{
 					s_placement.spread_late = true;
-					s_placement.before_late_rules = s_placement.thread_cpus;
-					s_placement.before_late_other = s_placement.other_threads_cpus;
 					bool has_rsx_rule = false;
 
 					for (const auto& [match, mask] : s_placement.thread_cpus)
@@ -4121,30 +4150,10 @@ namespace
 
 		ps5::timing::set_usleep_title({});
 
-		stop_dedicated_ppu_core(); // PS5SX3 TB19
-
-		// PS5SX3 TB15.3: the switches the game's own steps may have changed, back (see step_switches above).
-		if (before_title_steps.taken)
+		if (stopped)
 		{
-			const step_switches& b = before_title_steps;
-
-			if (ps5::rsxfast::g_mask.load() != b.rsx_fast || ps5::fastclock::on() != b.fast_clock || ps5::timing::way() != b.way ||
-				ps5::timing::precise_usleep() != b.precise_usleep || ps5::timing::precise_audio_waits() != b.precise_audio_waits)
-			{
-				ps5::rsxfast::set(b.rsx_fast);
-
-				if (ps5::fastclock::on() != b.fast_clock)
-				{
-					ps5::fastclock::set(b.fast_clock);
-				}
-
-				ps5::timing::set_way(b.way);
-				ps5::timing::set_precise_usleep(b.precise_usleep);
-				ps5::timing::set_precise_audio_waits(b.precise_audio_waits);
-				ps5::log::info("CFG", "Title Steps: %s is over: RSX Fast Paths %s, Fast Clock %s, Sleep Way %s, Precise Usleep %s, Precise Audio Waits %s again",
-					title_id.c_str(), ps5::rsxfast::text(b.rsx_fast).c_str(), b.fast_clock ? "on" : "off", ps5::timing::way_name(b.way),
-					b.precise_usleep ? "on" : "off", b.precise_audio_waits ? "on" : "off");
-			}
+			const std::string label = game_steps == &steps ? std::string("program over") : "Title Steps: " + title_id + " is over";
+			reset_run_switches(label.c_str());
 		}
 
 		ps5::jit_cache::forget_objects(); // (compiled modules kept in memory for want of a file: the next game makes its own)
@@ -4703,6 +4712,9 @@ int main(int argc, char** argv)
 	{
 		s_placement.thread_cpus = frontend.thread_cpus;
 		s_placement.other_threads_cpus = frontend.other_threads_cpus;
+		s_placement.default_thread_cpus = frontend.thread_cpus;
+		s_placement.default_other_threads_cpus = frontend.other_threads_cpus;
+		s_placement.default_place = frontend.audio_spu_core;
 		s_placement.usable = ps5::thread::get_affinity() ? ps5::thread::get_affinity() : 0x1fff;
 
 		if (frontend.spu_spread)
@@ -5122,7 +5134,28 @@ int main(int argc, char** argv)
 	// too where the build has one (the host harness's games run on the Null renderer).
 	const std::vector<boot_target> targets = parse_boot_targets(ps5::paths::read_boot_targets());
 
+	s_step_defaults = {
+		ps5::rsxfast::g_mask.load(),
+		ps5::rsxfast::g_es_every.load(),
+		ps5::fastclock::on(),
+		ps5::timing::way(),
+		ps5::timing::precise_usleep(),
+		ps5::timing::precise_audio_waits(),
+	};
+
 	ps5::platform::create_callbacks();
+	g_emu_callbacks.on_stop = [next = std::move(g_emu_callbacks.on_stop)]()
+	{
+		next();
+		reset_placement("emulation stopped");
+	};
+	g_emu_callbacks.init_gs_render = [next = std::move(g_emu_callbacks.init_gs_render)](utils::serial* ar)
+	{
+		log_rsv(true, "until the restart:");
+		s_rsv_report.reset();
+		reset_run_switches("a new program");
+		next(ar);
+	};
 	const bool launcher_line = std::any_of(targets.begin(), targets.end(), [](const boot_target& t) { return t.launcher; });
 #ifdef PS5_LAUNCHER
 	const bool launcher_mode = (targets.empty() || launcher_line) && frontend.launcher.enabled;
