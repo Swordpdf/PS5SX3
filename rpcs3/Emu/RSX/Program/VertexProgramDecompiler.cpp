@@ -42,8 +42,17 @@ std::string VertexProgramDecompiler::GetDST(bool is_sca)
 
 	// ARL writes to special integer registers
 	const bool is_address_reg = !is_sca && (d1.vec_opcode == RSX_VEC_OPCODE_ARL);
-	const auto tmp_index = is_sca ? d3.sca_dst_tmp : d0.dst_tmp;
-	const bool is_result = is_sca ? !d0.vec_result : d0.vec_result;
+	u32 tmp_index = is_sca ? d3.sca_dst_tmp : d0.dst_tmp;
+	bool is_result = is_sca ? !d0.vec_result : d0.vec_result;
+
+	if (is_sca && is_result && d3.dst != 0x1f && tmp_index != 0x3f)
+	{
+		// A scalar op that names an output and a temp register. The temp field is 5 bits for the register, its 6th bit makes the op write the
+		// output (nouveau: NV40_VP_INST_SCA_DEST_TEMP_MASK 0x1f << 7, NV40_VP_INST_SCA_RESULT 1 << 12), so one op can write both. An ensure
+		// below that it cannot ended The Darkness II and Star Trek (upstream RPCS3 #14779, open). (AI-assisted)
+		is_result = !!(tmp_index & 0x20);
+		tmp_index &= 0x1f;
+	}
 
 	if (is_result)
 	{
@@ -73,8 +82,7 @@ std::string VertexProgramDecompiler::GetDST(bool is_sca)
 	{
 		if (!ret.empty())
 		{
-			// Double assignment. Only possible for vector ops
-			ensure(!is_sca);
+			// Double assignment
 			ret += " = ";
 		}
 

@@ -88,7 +88,7 @@ typedef struct dt_disc {
 /* Where things are (the console's; the host test gives its own folders). */
 typedef struct dt_config {
     const char *homebrew;     /* "/data/homebrew": where the tile folders go (ShadowMount+'s scan path) */
-    const char *title_dir;    /* "/data/homebrew/PPSA99303": PS5SX3 itself */
+    const char *title_dir;    /* PS5SX3 itself: "/data/homebrew/PPSA99303", or where the console has it (version 31: helper_title_dir) */
     const char *root;         /* PS5SX3's root (the helper's) */
     const char *request_file; /* logs/disc-launch.txt */
     const char *work;         /* <root>/logs/disc-tiles: the backup, the ring's next slot, ShadowMount+'s old quiet_mode */

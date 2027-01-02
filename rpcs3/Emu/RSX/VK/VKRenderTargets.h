@@ -119,6 +119,9 @@ namespace vk
 		u64 frame_tag = 0;              // frame id when invalidated, 0 if not invalid
 		u64 last_rw_access_tag = 0;     // timestamp when this object was last used
 		u64 spill_request_tag = 0;      // timestamp when spilling was requested
+#ifdef RPCS3_PLATFORM_PS5
+		u64 ps5_barrier_tag = 0;        // timestamp of the last memory barrier (surface_store::ps5_operation_tag)
+#endif
 		bool is_bound = false;          // set when the surface is bound for rendering
 
 		using drawable_surface_t::drawable_surface_t;
@@ -402,10 +405,10 @@ namespace vk
 
 			if (!sink)
 			{
-				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-					scaling_config,
-					prev.width, prev.height,
-					ref->get_surface_width<rsx::surface_metrics::pixels>(), ref->get_surface_height<rsx::surface_metrics::pixels>());
+				// PS5SX3 (AI-assisted): scaled by its own size. Upstream asks the Minimum Scalable Dimension with the size of the surface it was cut from,
+				// while everything that copies from or to the piece asks with the piece's own size: a piece of 16 pixels cut from a big target had a
+				// scaled image but unscaled regions, or, below 100%, an image smaller than the regions copied from it.
+				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(scaling_config, prev.width, prev.height);
 
 				auto& dev = cmd.get_command_pool().get_owner();
 				sink = std::make_unique<vk::render_target>(dev, dev.get_memory_mapping().device_local,
@@ -727,6 +730,14 @@ namespace vk
 				return false;
 			}
 
+			if (surface->get_surface_width() != width || surface->get_surface_height() != height)
+			{
+				// PS5SX3 (AI-assisted): below 100% a scaled surface can have the same image size as a smaller one that the Minimum Scalable Dimension
+				// leaves unscaled (256x128 at 50% and 128x64). It keeps its own size and pitch when it is taken over for the other one, and loading its
+				// memory then ended the game (VKTexture.cpp, calculate_upload_pitch). No effect from 100% up.
+				return false;
+			}
+
 			return (surface->info.format == format &&
 				surface->get_spp() == get_format_sample_count(antialias) &&
 				surface->matches_dimensions(static_cast<u16>(width), static_cast<u16>(height))) &&
@@ -905,6 +916,14 @@ namespace vk
 		// 2026-11-21 RSX Fast Paths "rtcap" (ps5/video/ps5_rsx_fast.h): at the frame end (ps5_evict_allowed set), over the budget: the
 		// least recently used unbound targets dropped down to it. True when it dropped any.
 		bool ps5_cap_to_budget();
+
+		// PS5SX3 (AI-assisted): at the frame end: a log line about what the render targets are, each time their memory has grown by another GiB.
+		void ps5_note_growth();
+
+		// PS5SX3 (AI-assisted): a target that sync_scaling_config has just replaced goes once the command buffer that copies from it is done,
+		// not a frame or two later in trim(). Returns its bytes; 0: it stays for trim(), because the current framebuffer is made of it or
+		// something still reads from it.
+		u64 ps5_release_replaced(vk::render_target* surface);
 #endif
 	};
 }

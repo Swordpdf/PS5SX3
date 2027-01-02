@@ -286,6 +286,13 @@ namespace shelf
 		// The library page's words while there are no games: whether a scan is running, and where games are looked for.
 		void set_scanning(bool scanning) { m_scanning = scanning; }
 		void set_places(const std::vector<std::string>& places) { m_places = places; }
+		// Whether the PS3 firmware is missing: the empty library page says so first, with what to do. Without it no game starts, and
+		// before only a game in the library said it, so a new console was told to add games and nothing else. (AI-assisted)
+		// `bad_file` is what it says instead when a PS3UPDAT.PUP was found and cannot be used (English, as game_entry::problem), or empty.
+		void set_firmware_missing(bool missing, std::string bad_file) { m_firmware_missing = missing; m_firmware_bad_file = std::move(bad_file); }
+		// The disc images in the game folders that are no PS3 game's (another console's), and archives and other large files there, by file name: the
+		// empty library page names them. Before, a player who had copied one there read "No games yet" and where to put games. (AI-assisted)
+		void set_unreadable_images(std::vector<std::string> names) { m_unreadable_images = std::move(names); }
 
 		// The Game folders page (Settings > Library Settings, PS5SX3 TB8): the folders games are looked for in, as the program has them (the
 		// usual places that are there, ps5.yml's Game Folders, the ones added on the page), and the picker's look at the console's storage
@@ -331,7 +338,7 @@ namespace shelf
 		// "Update available: TB10": a toast, and under System Update in the Settings column. Once the installer is on its way (update_started)
 		// the card says PS5SX3 closes now; update_start_failed() closes the card and says why (a toast: no ELF loader, no installer, ...).
 		enum class update_found { error, current, newer, available };
-		enum class update_failure { no_installer, no_loader, other };
+		enum class update_failure { no_installer, no_loader, elsewhere, other };
 		void set_this_build(const std::string& build) { m_upd_this = build; }
 		void set_update_known(const std::string& build, const std::string& notes) // (a later session: what an earlier check found, said nowhere)
 		{
@@ -403,6 +410,11 @@ namespace shelf
 		// For the art cache: the games (as indices) in the order the interface shows them, and where the selection is in it.
 		const std::vector<int>& art_order() const { return m_view.empty() ? m_sorted : m_view; }
 		int art_center() const;
+
+		// After 1.0 (an open issue: the list stutters the first time each game's name comes up): once a frame, a few letters of the names near the
+		// selection, made while nothing moves. A name is drawn in another face when it gets the focus, and all its letters that were new to that face
+		// were made in that one frame. (AI-assisted)
+		void prepare_names(text_atlas& atlas);
 
 		// The games whose pictures the cache must not let go of.
 		void pinned(int out[2]) const
@@ -791,6 +803,7 @@ namespace shelf
 		art_cache& m_art;
 		user_state& m_state;
 		const std::vector<game_entry>* m_games = nullptr;
+		std::vector<char> m_names_ready;            // for each game: prepare_names is done with it
 		std::vector<int> m_sorted;                    // all games by title
 		std::vector<int> m_view;                      // what the current tab shows (game indices)
 		std::vector<ui_action> m_actions;
@@ -956,6 +969,11 @@ namespace shelf
 		float m_toast_total = 0.0f;
 		bool m_scanning = false;
 		std::vector<std::string> m_places;
+		bool m_firmware_missing = false;
+		std::string m_firmware_bad_file;
+		std::string firmware_missing_text() const;
+		std::vector<std::string> m_unreadable_images;
+		std::string unreadable_images_text() const;
 
 		// The Game folders page and its picker (TB8).
 		std::vector<game_folder> m_game_folders;    // set_game_folders()

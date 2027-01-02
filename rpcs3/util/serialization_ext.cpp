@@ -63,6 +63,11 @@ bool uncompressed_serialization_file_handler::handle_file_op(utils::serial& ar, 
 
 	if (pos == 0 && size == umax)
 	{
+		if (ar.pos == ar.data_offset)
+		{
+			return true;
+		}
+
 		// Discard loaded data until pos if profitable
 		const usz limit = ar.data_offset + ar.data.size();
 
@@ -353,6 +358,11 @@ bool compressed_serialization_file_handler::handle_file_op(utils::serial& ar, us
 
 	if (pos == 0 && size == umax)
 	{
+		if (ar.pos == ar.data_offset)
+		{
+			return true;
+		}
+
 		// Discard loaded data until pos if profitable
 		const usz limit = ar.data_offset + ar.data.size();
 
@@ -586,6 +596,19 @@ void compressed_serialization_file_handler::finalize(utils::serial& ar)
 	m_stream_data_prepare_thread.reset();
 	m_file_writer_thread.reset();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: a write that came short (the storage is full: fs::cache_writes, Utilities/File.h) has ended the stream already
+	// (blocked_compressed_write()); ending it a second time fails, and the check of that below ended the program: 11 reports of 1.0 (8 consoles)
+	// while a game's code was compiled. is_valid() tells the caller that the file is not whole. (AI-assisted)
+	if (m_errored)
+	{
+		m_stream_data = {};
+		m_write_inited = false;
+		ar.data = {};
+		return;
+	}
+#endif
+
 	m_zs.avail_in = 0;
 	m_zs.next_in  = nullptr;
 
@@ -601,7 +624,15 @@ void compressed_serialization_file_handler::finalize(utils::serial& ar)
 			break;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// (short: the storage is full, as above; the stream is whole all the same)
+		if (const usz made = m_stream_data.size() - m_zs.avail_out; m_file->write(m_stream_data.data(), made) != made)
+		{
+			m_errored = true;
+		}
+#else
 		m_file->write(m_stream_data.data(), m_stream_data.size() - m_zs.avail_out);
+#endif
 	}
 	while (m_zs.avail_out == 0);
 
@@ -783,6 +814,7 @@ struct compressed_zstd_stream_data
 {
 	ZSTD_DCtx* m_zd{};
 	ZSTD_DStream* m_zs{};
+	usz m_zd_error{}; // PS5SX3: the error of the last call that read the state (0: none)
 	lf_queue<std::vector<u8>> m_queued_data_to_process;
 	lf_queue<std::vector<u8>> m_queued_data_to_write;
 };
@@ -818,9 +850,13 @@ void compressed_zstd_serialization_file_handler::initialize(utils::serial& ar)
 		// PS5SX3: and to what set_write_limits() allows (the console's free memory)
 		const usz thread_count = std::min<usz>(std::min<u32>(std::max<u32>(utils::get_thread_count(), 2) - 1, 32), m_max_threads);
 
+		// PS5SX3: the threads' places first, then the threads: each looks at its own as soon as it runs. RPCS3 made both in one statement, in
+		// which the thread comes first (the right side of an assignment): one that ran at once read a place that was not there yet.
+		m_compression_threads.resize(thread_count);
+
 		for (usz i = 0; i < thread_count; i++)
 		{
-			m_compression_threads.emplace_back().m_thread = std::make_unique<named_thread<std::function<void()>>>(fmt::format("CompressedPrepare Thread %d", i + 1), [this]() { this->stream_data_prepare_thread_op(); });
+			m_compression_threads[i].m_thread = std::make_unique<named_thread<std::function<void()>>>(fmt::format("CompressedPrepare Thread %d", i + 1), [this]() { this->stream_data_prepare_thread_op(); });
 		}
 
 		m_file_writer_thread = std::make_unique<named_thread<std::function<void()>>>("CompressedWriter Thread"sv, [this]() { this->file_writer_thread_op(); });
@@ -960,6 +996,11 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 
 	if (pos == 0 && size == umax)
 	{
+		if (ar.pos == ar.data_offset)
+		{
+			return true;
+		}
+
 		// Discard loaded data until pos if profitable
 		const usz limit = ar.data_offset + ar.data.size();
 
@@ -1043,6 +1084,15 @@ bool compressed_zstd_serialization_file_handler::handle_file_op(utils::serial& a
 
 		ar.data.resize(new_size);
 		ar.data.resize(this->read_at(ar, old_size + ar.data_offset, data ? const_cast<void*>(data) : ar.data.data() + old_size, ar.data.size() - old_size) + old_size);
+
+		// PS5SX3: less is there than was asked for. The serial's own check ends the program next and cannot say why (inFamous: the same file
+		// failed twice), so this does: a file that ends too early, or one that zstd cannot read on, and about where in it. (Not at the limit the
+		// archive reader sets for one of its files: it skips past that to the next 512 bytes.)
+		if (ar.data.size() < std::min<usz>(read_limit, old_size + read_past_buffer))
+		{
+			sys_log.error("Savestate: 0x%x byte(s) wanted at 0x%x, but the state can be read to 0x%x only (%s, at 0x%x of the file's 0x%x bytes)", size, pos, ar.data_offset + ar.data.size(),
+				m_stream->m_zd_error ? ZSTD_getErrorName(m_stream->m_zd_error) : "the file ends", m_file_read_index - (m_stream_data.size() - m_stream_data_index), m_file->size());
+		}
 	}
 
 	return true;
@@ -1085,6 +1135,8 @@ usz compressed_zstd_serialization_file_handler::read_at(utils::serial& ar, usz r
 			ZSTD_inBuffer ins{next_in, is_first ? 0 : avail_in, 0};
 
 			const usz res = ZSTD_decompressStream(m_zd, &outs, &ins);
+
+			m_stream->m_zd_error = ZSTD_isError(res) ? res : 0; // PS5SX3: for handle_file_op's message
 
 			if (ZSTD_isError(res))
 			{

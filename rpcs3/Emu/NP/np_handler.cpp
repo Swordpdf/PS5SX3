@@ -449,8 +449,8 @@ namespace np
 
 #ifdef RPCS3_PLATFORM_PS5
 	// PS5SX3 friends (ps5/platform/ps5_friends.h): RPCS3 signs in to RPCN only for a game that starts NP (sceNpInit), and says what is played only
-	// for one that sets its presence. Fifteen seconds into every game (its own NP start is done by then: it holds mutex_rpcn while it signs in, as
-	// this does, so the two never sign in at once), this signs in with the saved account when nothing did and, unless the game said something
+	// for one that sets its presence. Fifteen seconds into every game (its own NP start is mostly done by then; when it is not, both wait for the
+	// same sign-in: rpcn_client.h), this signs in with the saved account when nothing did and, unless the game said something
 	// itself, says the game's title: with the game's own NP communication ID when it has registered one, else PS5SX3's. Nothing when "Show what
 	// I'm playing" is off or "Appear offline" on, nor when the sign-in fails (the log says so; the game's own NP start would then fail the same).
 	void np_handler::ps5_say_title()
@@ -1777,6 +1777,9 @@ namespace np
 		{
 			nph_log.error("Could not create path: %s", path_to_cfg);
 		}
+#endif
+#ifdef RPCS3_PLATFORM_PS5
+		const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3: the list of players met is then not kept)
 #endif
 		fs::file history_file(get_players_history_path(), fs::rewrite);
 		if (!history_file)

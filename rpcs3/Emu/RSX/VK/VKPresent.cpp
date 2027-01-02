@@ -3,6 +3,8 @@
 #ifdef RPCS3_PLATFORM_PS5
 void ps5_draw_caches_purge(); // VKVertexBuffers.cpp (m64, m67)
 #include "ps5/video/ps5_rsx_memory.h" // TB6
+#include "ps5/video/ps5_chip_pieces.h"
+#include "VKCommandStream.h"
 #endif
 #include "vkutils/buffer_object.h"
 #include "vkutils/memory.h"
@@ -39,6 +41,8 @@ extern void ps5_note_flip_resolution(u32 render_width, u32 render_height, u32 ou
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_platform.h" // TB19.6: notify
 #include "ps5/launcher/ps5_launcher_framegen.h"
+#include "ps5/memory/vm_ps5.h" // free_direct_bytes
+#include "VKCommandStream.h"
 
 namespace
 {
@@ -395,6 +399,7 @@ void VKGSRender::advance_queued_frames()
 		m_rtts.ps5_cap_to_budget();
 	}
 	m_rtts.ps5_evict_allowed = false;
+	m_rtts.ps5_note_growth();
 #else
 	vk::vmm_check_memory_usage();
 #endif
@@ -651,9 +656,104 @@ vk::viewable_image* VKGSRender::get_present_source(/* inout */ vk::present_surfa
 	return image_to_flip;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted): a Resolution Scale (or its threshold) picked in the in-game menu while the game runs, asked at the end of every flip()
+// (upstream's "Data sync" there). It waits until the slider rests (ps5/video/ps5_scale_change.h says why). Then every render target is made
+// again as upstream does it, but each old one goes as soon as the new one has its picture, and every 256 MB of them the GPU is waited for, so
+// that their memory is there for the next ones: at the most one set of targets and a bit, instead of the old and the new set together.
+void VKGSRender::ps5_sync_resolution_scale(const rsx::surface_scaling_config_t& wanted)
+{
+	const u64 start_us = get_system_time();
+
+	if (!m_ps5_scale_rest.due(wanted, this->resolution_scaling_config, start_us))
+	{
+		return;
+	}
+
+	const auto reclaim = [this]()
+	{
+		if (const auto severity = vk::vmm_determine_memory_load_severity();
+			severity > rsx::problem_severity::low && m_rtts.handle_memory_pressure(*m_current_command_buffer, severity))
+		{
+			flush_command_queue(true);
+		}
+	};
+
+	const auto target_bytes = []()
+	{
+		return vk::vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+	};
+
+	// First, try to reclaim any memory since the res scale upgrade is so memory intensive
+	reclaim();
+
+	const rsx::surface_scaling_config_t previous = this->resolution_scaling_config;
+	const u64 bytes_before = target_bytes();
+	u64 bytes_most = bytes_before;
+	u32 replaced = 0, released = 0, waits = 0;
+	ps5::scale_change::batch batch;
+
+	// Then apply the change
+	m_rtts.sync_scaling_config(*m_current_command_buffer, wanted, [&](vk::render_target* from, vk::render_target* to)
+	{
+		replaced++;
+		bytes_most = std::max<u64>(bytes_most, target_bytes());
+
+		if (from->has_refs() && !from->is_bound)
+		{
+			// Write Color Buffers, Write Depth Buffer: the texture cache holds it for the PS3's memory. `to` has the same picture.
+			// (The current framebuffer's own targets stay as they are until the next one is set up: the draws still go to them.)
+			m_texture_cache.ps5_replace_render_target(from, to);
+		}
+
+		const u64 bytes = m_rtts.ps5_release_replaced(from);
+		released += !!bytes;
+
+		if (batch.add(bytes))
+		{
+			// As in on_vram_exhausted: the command buffer stays the same object, sync_scaling_config goes on recording in it.
+			flush_command_queue(true, true);
+			g_fxo->get<vk::driver_manager_thread>().drain();
+			waits++;
+		}
+	});
+
+	this->resolution_scaling_config = wanted;
+
+	// A texture unit can still point to a target that is gone: each is looked up again before its next use (m_samplers_dirty, set at every frame
+	// end, does that for the units the next draw uses only).
+	m_textures_dirty.fill(true);
+	m_vertex_textures_dirty.fill(true);
+
+	// Finally reclaim any unused resources
+	reclaim();
+
+	if (!replaced)
+	{
+		return;
+	}
+
+	ps5::log::info("RSX", "Resolution Scale %u%% -> %u%% (threshold %u -> %u): %u render target(s) made again in %.1f ms, %u of the old ones freed "
+		"meanwhile (%u wait(s) for the GPU); render targets %llu MiB before, %llu at the most, %llu now; %llu MiB of direct memory free",
+		previous.scale_percent, wanted.scale_percent, previous.min_scalable_dimension, wanted.min_scalable_dimension, replaced,
+		(get_system_time() - start_us) / 1000., released, waits, static_cast<unsigned long long>(bytes_before / 0x100000),
+		static_cast<unsigned long long>(bytes_most / 0x100000), static_cast<unsigned long long>(target_bytes() / 0x100000),
+		static_cast<unsigned long long>(ps5::mem::free_direct_bytes() / 0x100000));
+}
+#endif
+
 void VKGSRender::flip(const rsx::display_flip_info_t& info)
 {
 #ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): from here on the graphics chip works on the finished picture's way to the screen (ps5/video/ps5_chip_pieces.h).
+	struct screen_work
+	{
+		void begin(VkCommandBuffer cmd, const char* part) { vk::ps5_chip_sign(cmd, ps5::chip::g_recorder.to_screen(cmd, part)); }
+		~screen_work() { ps5::chip::g_recorder.on_screen(); }
+	}
+	ps5_screen_work;
+	ps5_screen_work.begin(*m_current_command_buffer, "scaling");
+
 	// TB19.4: the descriptor pools of pipelines that have not drawn for a while go back (VKProgramPipeline.h).
 	vk::glsl::ps5_trim_descriptor_pools();
 #endif
@@ -1324,12 +1424,15 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 					fgs.generated = k;
 					fg.set_generated(k);
 				}
+				ps5_screen_work.begin(*m_current_command_buffer, "frame generation");
 				const bool made = fg.record(*m_current_command_buffer, fgs.reset_next);
+				ps5_screen_work.begin(*m_current_command_buffer, "copies and menus");
 				fgs.reset_next = false;
 
 				// m73b: the pacing. The game's frame interval in refreshes (n); the generated frame takes about half of it: once
 				// from n = 2 (60 fps on 120 Hz) to under 3.8 (45 fps is 2.67), twice from 3.8 (30 fps is 4.0) to under 5.8, three
-				// times above, with a margin before it goes back down so that a game held at 30 does not flap between 1 and 2.
+				// times above if the swapchain has 5 images (ps5_latency.h, most_repeats), with a margin before it goes back down so that a
+				// game held at 30 does not flap between 1 and 2.
 				// Too many would make the presents wait for the display and slow the game down; the interval then grows less than
 				// the presents need, and the count comes back down. At 60 Hz once.
 				const double hz = ps5::video::last_display_mode().hz;
@@ -1358,7 +1461,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 				else
 				{
 					const double half = fgs.interval_ms * hz / 1000.0 / 2.0;
-					while (fgs.repeats < 3 && half >= fgs.repeats + 0.9) fgs.repeats++;
+					const u32 most_repeats = ps5::latency::most_repeats(m_swapchain->get_swap_image_count());
+					while (fgs.repeats < most_repeats && half >= fgs.repeats + 0.9) fgs.repeats++;
 					while (fgs.repeats > 1 && half < fgs.repeats - 0.2) fgs.repeats--;
 				}
 
@@ -1516,7 +1620,10 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 						// the 3 generated ones are one more than the swapchain's 4.)
 						if (const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acquire_start).count(); r == 0 && waited > 2.0)
 						{
-							fgs.backlog = true;
+							// PS5SX3 (AI-assisted): with more than 3 images it can also have waited for the GPU while the queue empties by itself (the game's
+							// frame takes more refreshes than it brings presents): leaving out a generated frame would only make the motion uneven
+							fgs.backlog = m_swapchain->get_swap_image_count() <= 3 ||
+								!ps5::latency::queue_drains(fgs.interval_ms * hz / 1000.0, (generated > 1 ? generated : repeats) + 1);
 							fgs.stat_waits++;
 							fgs.stat_wait_max = std::max(fgs.stat_wait_max, waited);
 						}
@@ -2109,7 +2216,23 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		.scale_percent = static_cast<u16>(g_cfg.video.resolution_scale_percent),
 		.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
 	};
+	if (m_draw_fbo && active_res_scaling_config != this->resolution_scaling_config)
+	{
+		// PS5SX3 (AI-assisted): the current framebuffer is made of the surfaces that are replaced below. A game that goes on drawing to the same target
+		// never set up another one (prepare_rtts: ignore_change): it drew into the old surfaces, and when these were freed a few frames later the
+		// framebuffer went with them (~drawable_surface_t), still in use. Beginning a render pass with it wrote into freed memory, and the next
+		// allocation of that size crashed. Without a framebuffer the next draw or clear sets one up.
+		m_draw_fbo->release();
+		m_draw_fbo = nullptr;
 
+		// The texture units too: m_samplers_dirty only reaches those that the next draw uses, the others would keep pointing to the old surfaces.
+		m_textures_dirty.fill(true);
+		m_vertex_textures_dirty.fill(true);
+	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_sync_resolution_scale(active_res_scaling_config); // above
+#else
 	if (active_res_scaling_config != this->resolution_scaling_config)
 	{
 		// First, try to reclaim any memory since the res scale upgrade is so memory intensive
@@ -2130,4 +2253,5 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			flush_command_queue(true);
 		}
 	}
+#endif
 }

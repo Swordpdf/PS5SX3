@@ -143,6 +143,11 @@ public:
 		std::string hash{};
 		std::string version{};
 		std::map<std::string, patch_config_value> actual_config_values;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): "[ check, address, word ]" lines: the patch is applied only to a program that has these words there
+		std::vector<std::pair<u32, u32>> checks{};
+#endif
 	};
 
 	struct patch_container

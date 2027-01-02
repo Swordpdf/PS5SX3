@@ -577,6 +577,24 @@ public:
 			ps5::cachefull::tell("PPU cache", name);
 			return true;
 		};
+
+		// PS5SX3: an object that gets no file is kept in memory until ppu_initialize has loaded it (ps5/platform/ps5_jit_cache.h, keep_object()):
+		// with one object missing the whole PS3 module ran in the interpreter, a black screen for the player. (AI-assisted)
+		const auto keep_in_memory = [&]()
+		{
+			fs::file memory = fs::make_stream<std::vector<u8>>();
+			const bool made = zip(obj.getBufferStart(), obj.getBufferSize(), memory);
+			memory.seek(0);
+
+			if (made && ps5::jit_cache::keep_object(m_path + std::string(_module->getName()), memory.to_vector<u8>()))
+			{
+				jit_log.warning("LLVM: the object of %s is kept in memory for this run (%u KiB so far)", std::string(_module->getName()), ps5::jit_cache::kept_bytes() >> 10);
+			}
+			else
+			{
+				jit_log.error("LLVM: the object of %s could not be kept in memory either: its PS3 module runs in the interpreter", std::string(_module->getName()));
+			}
+		};
 #endif
 
 		fs::pending_file module_file;
@@ -584,6 +602,14 @@ public:
 		if (!module_file.open((name)))
 		{
 			jit_log.error("LLVM: Failed to create module file: %s (%s)", name, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+			if (fs::g_tls_error == fs::error::nospace)
+			{
+				ps5::cachefull::tell("PPU cache", name);
+			}
+
+			keep_in_memory();
+#endif
 			return;
 		}
 
@@ -593,12 +619,17 @@ public:
 		if (!m_compiler->add_sub_disk_space(0 - max_size))
 		{
 			jit_log.error("LLVM: Failed to create module file: %s (not enough disk space left)", name);
+#ifdef RPCS3_PLATFORM_PS5
+			keep_in_memory();
+#endif
 			return;
 		}
 
 		if (!zip(obj.getBufferStart(), obj.getBufferSize(), module_file.file))
 		{
 #ifdef RPCS3_PLATFORM_PS5
+			keep_in_memory();
+
 			if (storage_full())
 			{
 				ensure(m_compiler->add_sub_disk_space(max_size)); // (nothing of it is kept)
@@ -620,6 +651,8 @@ public:
 		// writes, and a cached object that is not whole costs a recompile at the next start (load() below), or at worst a title that ends.
 		if (const std::string why = verify_written(module_file.file, obj); !why.empty())
 		{
+			keep_in_memory();
+
 			if (storage_full())
 			{
 				return; // the temporary file goes with module_file
@@ -632,6 +665,15 @@ public:
 		if (!module_file.commit())
 		{
 			jit_log.error("LLVM: the module file %s could not be given its name (%s)", name, fs::g_tls_error);
+			keep_in_memory();
+			storage_full();
+		}
+		else if (!fs::is_file(name))
+		{
+			// PS5SX3: 4 reports of 1.0 (a PS5SX3 Helper of another folder had made the rename there): the object was gone and the game froze or
+			// ended. (fs::rename() looks for that itself now; this line names any other case.) (AI-assisted)
+			jit_log.error("LLVM: the module file %s was given its name but is not there (%s)", name, fs::g_tls_error);
+			keep_in_memory();
 		}
 #else
 		module_file.commit();
@@ -671,7 +713,7 @@ public:
 	// RPCS3-PS5 (PS5SX3 TB9): a cached object reaches LLVM only whole (ps5/platform/ps5_jit_cache.h has the story: a cached file that did not
 	// begin with gzip's signature came out of unzip() as a buffer of zeros, LLVM read that as an empty COFF object, check() took it for a good
 	// one, and RuntimeDyld ended the title with "Incompatible object format!" at every start). A file that is not whole is logged and deleted,
-	// and nullptr makes the caller compile its module again: check() puts it in ppu_initialize's workload, getObject() lets MCJIT compile it.
+	// and nullptr makes the caller compile its module again: load_object() puts it in ppu_initialize's workload, getObject() lets MCJIT compile it.
 	// `file_read` gets the name of the file the object came from.
 	static std::unique_ptr<llvm::MemoryBuffer> load(const std::string& path, std::string* file_read = nullptr)
 	{
@@ -753,21 +795,36 @@ public:
 		{
 			const std::vector<u8> cached_data = cached.to_vector<u8>();
 
-			if (cached_data.empty()) [[unlikely]]
+			if (cached_data.size() < 18) [[unlikely]] // gzip header + trailer
 			{
 				return nullptr;
 			}
 
-			const std::vector<u8> out = unzip(cached_data);
+			std::unique_ptr<llvm::WritableMemoryBuffer> buf;
 
-			if (out.empty())
+			// Get out size from trailer
+			const u32 out_size = read_from_ptr<u32>(cached_data, cached_data.size() - 4);
+			if (out_size != 0 && out_size <= cached_data.size() * 1032) // Check for impossible sizes
 			{
-				jit_log.error("LLVM: Failed to unzip module: '%s'", path);
-				return nullptr;
+				buf = llvm::WritableMemoryBuffer::getNewUninitMemBuffer(out_size);
 			}
 
-			auto buf = llvm::WritableMemoryBuffer::getNewUninitMemBuffer(out.size());
-			std::memcpy(buf->getBufferStart(), out.data(), out.size());
+			if (!buf || !unzip(cached_data.data(), cached_data.size(), reinterpret_cast<u8*>(buf->getBufferStart()), out_size))
+			{
+				jit_log.error("LLVM: Failed to unzip module directly into the buffer: '%s'", path);
+
+				// Try again with old unzip method
+				const std::vector<u8> out = unzip(cached_data);
+				if (out.empty())
+				{
+					jit_log.error("LLVM: Failed to unzip module: '%s'", path);
+					return nullptr;
+				}
+
+				buf = llvm::WritableMemoryBuffer::getNewUninitMemBuffer(out.size());
+				std::memcpy(buf->getBufferStart(), out.data(), out.size());
+			}
+
 			return buf;
 		}
 
@@ -1174,26 +1231,21 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, std::string& e
 bool jit_compiler::add(const std::string& path)
 {
 #ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: an object kept in memory for want of a file is needed for the last time here (AI-assisted)
+	const struct forget_t { const std::string& path; ~forget_t() { ps5::jit_cache::forget_object(path); } } forget{path};
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
 	// RPCS3-PS5 (PS5SX3 TB9): the object goes to RuntimeDyld only when load() found it whole and LLVM reads it as an object RuntimeDyld
-	// takes; MCJIT::addObjectFile() has no way to refuse one but report_fatal_error(), which ended the title. check() made the same tests
-	// before ppu_initialize chose what to compile, so this refuses only a file that changed since.
-	std::string file;
-	auto cache = ObjectCache::load(path, &file);
+	// takes; MCJIT::addObjectFile() has no way to refuse one but report_fatal_error(), which ended the title. load_object() made the same
+	// tests for the objects that were there before ppu_initialize chose what to compile; this one reads what it has compiled since.
+	auto cache = ObjectCache::load(path);
 
 	if (!cache)
 	{
 		jit_log.error("ObjectCache: %s cannot be loaded: it is not there, or it was damaged (see above)", path);
 		return false;
 	}
-
-	if (auto object_file = ObjectCache::open_loadable(*cache, file))
-	{
-		m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(object_file), std::move(cache)));
-		jit_log.trace("ObjectCache: Successfully added %s", path);
-		return true;
-	}
-
-	return false;
 #else
 	auto cache = ObjectCache::load(path);
 
@@ -1202,40 +1254,67 @@ bool jit_compiler::add(const std::string& path)
 		jit_log.error("ObjectCache: Failed to read file. (path='%s', error=%s)", path, fs::g_tls_error);
 		return false;
 	}
+#endif
 
-	if (auto object_file = llvm::object::ObjectFile::createObjectFile(*cache))
+	return add(std::move(cache), path);
+}
+
+bool jit_compiler::add(std::unique_ptr<llvm::MemoryBuffer> object, const std::string& path)
+{
+	if (!object)
 	{
-		m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(*object_file), std::move(cache)));
+		jit_log.error("ObjectCache: Failed to add nullptr object for file. (path='%s')", path);
+		return false;
+	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// load() takes "<path>.gz" first and "<path>" only where there is no such file; RPCS3 writes the first
+	if (auto object_file = ObjectCache::open_loadable(*object, path + ".gz"))
+	{
+		m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(object_file), std::move(object)));
+		jit_log.trace("ObjectCache: Successfully added %s", path);
+		return true;
+	}
+
+	return false;
+#else
+	if (auto object_file = llvm::object::ObjectFile::createObjectFile(*object))
+	{
+		m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(*object_file), std::move(object)));
 		jit_log.trace("ObjectCache: Successfully added %s", path);
 		return true;
 	}
 	else
 	{
-		jit_log.error("ObjectCache: Adding failed: %s", path);
+		jit_log.error("ObjectCache: Adding failed: %s (%s)", path, llvm::toString(object_file.takeError()));
 		return false;
 	}
 #endif
 }
 
-bool jit_compiler::check(const std::string& path)
+std::unique_ptr<llvm::MemoryBuffer> jit_compiler::load_object(const std::string& path)
 {
 #ifdef RPCS3_PLATFORM_PS5
 	// RPCS3-PS5 (PS5SX3 TB9): a cached object counts only when it is whole and loadable (load() and open_loadable() delete the file
-	// otherwise); false puts the module in ppu_initialize's workload, so it is compiled again as if it had never been cached.
+	// otherwise); nullptr puts the module in ppu_initialize's workload, so it is compiled again as if it had never been cached.
 	std::string file;
 
-	if (auto cache = ObjectCache::load(path, &file))
+	if (auto cache = ObjectCache::load(path, &file); cache && ObjectCache::open_loadable(*cache, file))
 	{
-		return ObjectCache::open_loadable(*cache, file) != nullptr;
+		return cache;
 	}
 
-	return false;
+	return nullptr;
 #else
 	if (auto cache = ObjectCache::load(path))
 	{
 		if (auto object_file = llvm::object::ObjectFile::createObjectFile(*cache))
 		{
-			return true;
+			return cache;
+		}
+		else
+		{
+			llvm::consumeError(object_file.takeError());
 		}
 
 		if (fs::remove_file(path))
@@ -1244,7 +1323,7 @@ bool jit_compiler::check(const std::string& path)
 		}
 	}
 
-	return false;
+	return nullptr;
 #endif
 }
 

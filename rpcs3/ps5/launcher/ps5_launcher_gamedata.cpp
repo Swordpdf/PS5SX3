@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "ps5_launcher_gamedata.h"
+#include "ps5_launcher_cache.h"
 
 #include "ps5/filesystem/ps5_fsinfo.h"
 #include "ps5/filesystem/ps5_install_writer.h"
@@ -473,15 +474,53 @@ namespace ps5::launcher
 		m->measurer = std::make_unique<named_thread<std::function<void()>>>("Game data sizes", [this, current]()
 		{
 			const auto t0 = clock::now();
-			const ps5::hdd0::tree_size here = ps5::hdd0::measure(current);
+
+			// PS5SX3 (AI-assisted, 2026-12-31): once this took more than 20 s it waits while a game runs and goes on on the shelf, and the launcher's
+			// end ends it. Most consoles need a few seconds, but with 135,000 to 255,000 files it was 18 to 30 minutes, with a whole core and the
+			// drive's time beside the game. (Not `m->stop`: that is a move's, and stays set after one was stopped.)
+			clock::duration waited{};
+			bool ended = false;
+			const auto go_on = [t0, &waited, &ended]()
+			{
+				if (any_game_running() && clock::now() - t0 - waited > std::chrono::seconds(20))
+				{
+					const auto since = clock::now();
+
+					while (any_game_running() && thread_ctrl::state() != thread_state::aborting)
+					{
+						thread_ctrl::wait_for(500'000);
+					}
+
+					waited += clock::now() - since;
+				}
+
+				ended = thread_ctrl::state() == thread_state::aborting;
+				return !ended;
+			};
+
 			// TB15: all of PS5SX3's data (what Move everything copies; the game data in it when it is the console's)
-			const ps5::hdd0::tree_size all = ps5::paths::root_missing() ? ps5::hdd0::tree_size{} : ps5::hdd0::measure(strip(ps5::paths::root()));
+			// (AI-assisted, 2026-12-31: in one walk; the game data was looked at four times, everything else twice)
+			const std::string console = ps5::hdd0::console_folder(ps5::paths::root());
+			const ps5::hdd0::folder_sum all = ps5::paths::root_missing() ? ps5::hdd0::folder_sum{} : ps5::hdd0::sum_folder(strip(ps5::paths::root()), console, go_on);
+			const auto sum_of = [&](const std::string& folder)
+			{
+				if (folder != console || !all.part_there)
+				{
+					return ps5::hdd0::sum_folder(folder, {}, go_on);
+				}
+
+				ps5::hdd0::folder_sum t; // (the walk above went through it)
+				t.bytes = all.part_bytes;
+				t.files = all.part_files;
+				return t;
+			};
+			const ps5::hdd0::folder_sum here = sum_of(current);
 			std::map<std::string, uint64_t> sizes;
 
 			// (the console's own, when the game data is elsewhere: what Start empty left there comes back with it)
-			if (const std::string console = ps5::hdd0::console_folder(ps5::paths::root()); console != current)
+			if (console != current)
 			{
-				if (const ps5::hdd0::tree_size t = ps5::hdd0::measure(console); t.files)
+				if (const ps5::hdd0::folder_sum t = sum_of(console); t.files)
 				{
 					sizes[console] = t.bytes;
 				}
@@ -493,7 +532,7 @@ namespace ps5::launcher
 
 				if (folder != current && mounted(drive) && is_dir(folder))
 				{
-					const ps5::hdd0::tree_size t = ps5::hdd0::measure(folder);
+					const ps5::hdd0::folder_sum t = sum_of(folder);
 
 					if (t.files)
 					{
@@ -502,13 +541,27 @@ namespace ps5::launcher
 				}
 			}
 
-			ps5::log::info("HDD0", "the game data in use: %s in %llu file(s) (%s; the second walk: %llu entries, %llu folder(s)%s%s); %zu drive(s) hold game data of "
-				"their own; looked at in %.2f s",
-				ps5::hdd0::size_text(here.bytes).c_str(), static_cast<unsigned long long>(here.files), current.c_str(), static_cast<unsigned long long>(here.names),
-				static_cast<unsigned long long>(here.folders), here.problem.empty() ? "" : "; ", here.problem.c_str(), sizes.size(),
-				std::chrono::duration<double>(clock::now() - t0).count());
-			ps5::log::info("ROOT", "PS5SX3's data: %s in %llu file(s) (%s)%s", ps5::hdd0::size_text(all.bytes).c_str(), static_cast<unsigned long long>(all.files),
-				ps5::paths::root().c_str(), ps5::paths::root_missing() ? fmt::format("; its drive is not connected: %s", ps5::paths::root_wanted()).c_str() : "");
+			const std::string waiting = waited.count() ? fmt::format(" (and %.0f s of waiting while a game ran)", std::chrono::duration<double>(waited).count()) : std::string();
+			const double seconds = std::chrono::duration<double>(clock::now() - t0 - waited).count();
+
+			if (ended)
+			{
+				ps5::log::info("HDD0", "the game data's size: not known after %.2f s%s, PS5SX3 ends", seconds, waiting.c_str());
+				m->measuring = false;
+				return;
+			}
+
+			const auto not_read = [](const ps5::hdd0::folder_sum& t)
+			{
+				return t.unreadable ? fmt::format("; %u could not be read, the first: %s", t.unreadable, t.problem) : std::string();
+			};
+
+			ps5::log::info("HDD0", "the game data in use: %s in %llu file(s) (%s%s); %zu drive(s) hold game data of their own; looked at in %.2f s%s",
+				ps5::hdd0::size_text(here.bytes).c_str(), static_cast<unsigned long long>(here.files), current.c_str(), not_read(here).c_str(), sizes.size(),
+				seconds, waiting.c_str());
+			ps5::log::info("ROOT", "PS5SX3's data: %s in %llu file(s) (%s)%s%s", ps5::hdd0::size_text(all.bytes).c_str(), static_cast<unsigned long long>(all.files),
+				ps5::paths::root().c_str(), ps5::paths::root_missing() ? fmt::format("; its drive is not connected: %s", ps5::paths::root_wanted()).c_str() : "",
+				not_read(all).c_str());
 			std::lock_guard lock(m->mutex);
 			m->current_bytes = here.bytes;
 			m->root_bytes = all.bytes;
@@ -993,6 +1046,12 @@ namespace ps5::launcher
 		if (!move)
 		{
 			std::string error;
+
+			// (a move has the helper make the drive's PS5SX3 folder as well, before its first file: make_writer)
+			if (std::string helper_why; !to_console && !ps5::install::helper_makes_folders(helper_roots_for({to}), helper_why))
+			{
+				ps5::log::warning("HDD0", "the PS5SX3 Helper did not make the folder of %s (%s): the title makes it, if the drive lets it", to.c_str(), helper_why.c_str());
+			}
 
 			if (!ps5::hdd0::start_empty(job, cfg, error))
 			{

@@ -2291,7 +2291,7 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 		}
 	}
 
-	if (ppc_seg != 0x0 && !ar)
+	if (ppc_seg != 0x0 && !ar && !virtual_load)
 	{
 		if (ppc_seg != 0x1)
 		{
@@ -2487,6 +2487,17 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 			segs_size += utils::align<u32>(size + (addr % 0x10000), 0x10000);
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): the section list below reads segs[0], so a program without a loadable segment ended the title itself
+	// (1.0: Modern Warfare 2's default_mp.self with a mod added to it, whose 17 program headers were read as zeros). It is refused instead.
+	if (_main.segs.empty())
+	{
+		ppu_loader.error("ppu_load_exec(): '%s' has no loadable segment (%u program headers at 0x%llx, %u section headers at 0x%llx, entry 0x%llx)",
+			elf_path, elf.progs.size(), elf.header.e_phoff, elf.shdrs.size(), elf.header.e_shoff, elf.header.e_entry);
+		return false;
+	}
+#endif
 
 	// Load section list, used by the analyser
 	for (const auto& s : elf.shdrs)
@@ -3189,6 +3200,16 @@ std::pair<shared_ptr<lv2_overlay>, CellError> ppu_load_overlay(const ppu_exec_ob
 			}
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): as in ppu_load_exec(), which refuses such a program first: this loader gets it next
+	if (ovlm->segs.empty())
+	{
+		ppu_loader.error("ppu_load_overlay(): '%s' has no loadable segment (%u program headers at 0x%llx, %u section headers at 0x%llx, entry 0x%llx)",
+			path, elf.progs.size(), elf.header.e_phoff, elf.shdrs.size(), elf.header.e_shoff, elf.header.e_entry);
+		return {null_ptr, CELL_ENOEXEC};
+	}
+#endif
 
 	// Load section list, used by the analyser
 	for (const auto& s : elf.shdrs)

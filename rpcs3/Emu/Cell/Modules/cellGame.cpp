@@ -10,6 +10,7 @@
 #include "Emu/Cell/timers.hpp"
 #ifdef RPCS3_PLATFORM_PS5
 #include "Emu/Cell/Modules/sceNp.h"
+#include "ps5/filesystem/ps5_cache_full.h"
 #include "ps5/platform/ps5_friends.h"
 #endif
 #include "Emu/Cell/lv2/sys_fs.h"
@@ -385,6 +386,33 @@ void disc_change_manager::insert_disc(u32 disc_type, std::string title_id)
 	});
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3: writes PARAM.SFO of a game's data. False: the storage is full, and the file that was there stays (ensure() on the write ended the
+// game here: 1.0, 7 reports of 5 consoles). Another refusal ends it as before. (AI-assisted)
+static bool ps5_save_param_sfo(const std::string& path, const psf::registry& sfo)
+{
+	fs::pending_file temp(path);
+
+	if (temp.file)
+	{
+		temp.file.write(psf::save_object(sfo));
+
+		if (temp.commit())
+		{
+			return true;
+		}
+	}
+
+	if (const auto error = fs::g_tls_error; error != fs::error::nospace)
+	{
+		fmt::throw_exception("Failed to write %s (%s)", path, error);
+	}
+
+	cellGame.error("%s could not be written: the storage is full", path);
+	return false;
+}
+#endif
+
 extern void lv2_sleep(u64 timeout, ppu_thread* ppu = nullptr)
 {
 	if (!ppu)
@@ -420,8 +448,13 @@ error_code cellHddGameCheck(ppu_thread& ppu, u32 version, vm::cptr<char> dirName
 
 	std::string game_dir = dirName.get_ptr();
 
+#ifndef RPCS3_PLATFORM_PS5
 	// TODO: Find error code
 	ensure(game_dir.size() == 9);
+#else
+	// PS5SX3: any name that passed the check above: a downloaded title may have a longer one (Qore's episodes: NPUA80191_QOREISSUE...), and nothing
+	// below needs nine letters (1.0: this ended it at each of its starts). (AI-assisted)
+#endif
 
 	const std::string dir = "/dev_hdd0/game/" + game_dir;
 
@@ -825,8 +858,28 @@ error_code cellGameBootCheck(vm::ptr<u32> type, vm::ptr<u32> attributes, vm::ptr
 
 	if (_type == u32{CELL_GAME_GAMETYPE_HDD} && dirName)
 	{
-		ensure(dir.size() < CELL_GAME_DIRNAME_SIZE);
-		strcpy_trunc(*dirName, dir);
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: a folder's name of 32 letters or more (named after the package, or with the game's name in it) does not fit the game's buffer,
+		// and the check below ended the game at its start (1.0: Hatsune Miku: Project DIVA F, The Simpsons Arcade Game). The game gets its title
+		// ID instead, and its files are found under that name too. (AI-assisted)
+		if (const std::string& id = Emu.GetTitleID(); dir.size() >= CELL_GAME_DIRNAME_SIZE && !id.empty() && id.size() < CELL_GAME_DIRNAME_SIZE)
+		{
+			const std::string by_id = "/dev_hdd0/game/" + id;
+			cellGame.warning("cellGameBootCheck(): the name of the game's folder is too long for the game (%s): it gets %s", dir, id);
+
+			if (!fs::is_dir(vfs::get(by_id)))
+			{
+				vfs::mount(by_id, vfs::get("/dev_hdd0/game/" + dir));
+			}
+
+			strcpy_trunc(*dirName, id);
+		}
+		else
+#endif
+		{
+			ensure(dir.size() < CELL_GAME_DIRNAME_SIZE);
+			strcpy_trunc(*dirName, dir);
+		}
 	}
 
 	perm.dir = std::move(dir);
@@ -996,9 +1049,22 @@ error_code cellGameContentPermit(ppu_thread& ppu, vm::ptr<char[CELL_GAME_PATH_MA
 		std::lock_guard lock(g_mp_sys_dev_hdd0.mutex);
 
 		// Create PARAM.SFO
+#ifdef RPCS3_PLATFORM_PS5
+		if (!ps5_save_param_sfo(perm.temp + "/PARAM.SFO", perm.sfo))
+		{
+			// PS5SX3: the new data cannot be kept: it is removed, as at the end of a game that never asked for it to be, and the game is told
+			ps5::cachefull::tell_player("the game's data was not installed", dir);
+			fs::remove_all(perm.temp);
+			perm.reset();
+			strcpy_trunc(*contentInfoPath, "");
+			strcpy_trunc(*usrdirPath, "");
+			return CELL_GAME_ERROR_NOSPACE;
+		}
+#else
 		fs::pending_file temp(perm.temp + "/PARAM.SFO");
 		temp.file.write(psf::save_object(perm.sfo));
 		ensure(temp.commit());
+#endif
 
 		idm::select<lv2_fs_object, lv2_file>([&](u32 id, lv2_file& file)
 		{
@@ -1044,9 +1110,17 @@ error_code cellGameContentPermit(ppu_thread& ppu, vm::ptr<char[CELL_GAME_PATH_MA
 	else if (perm.can_create)
 	{
 		// Update PARAM.SFO
+#ifdef RPCS3_PLATFORM_PS5
+		if (!ps5_save_param_sfo(vfs::get(dir + "/PARAM.SFO"), perm.sfo))
+		{
+			// PS5SX3: the data is installed and keeps the PARAM.SFO it has: the game goes on
+			ps5::cachefull::tell_player("this game may not be able to save", dir);
+		}
+#else
 		fs::pending_file temp(vfs::get(dir + "/PARAM.SFO"));
 		temp.file.write(psf::save_object(perm.sfo));
 		ensure(temp.commit());
+#endif
 	}
 
 	// This function is very slow by nature
@@ -1187,9 +1261,22 @@ error_code cellGameDataCheckCreate2(ppu_thread& ppu, u32 version, vm::cptr<char>
 				return CELL_OK;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (!ps5_save_param_sfo(vfs::get(dir + "/PARAM.SFO"), sfo))
+			{
+				// PS5SX3: as in cellGameContentPermit: new data is not there without its PARAM.SFO, data that is there keeps the one it has
+				ps5::cachefull::tell_player(new_data ? "the game's data was not installed" : "this game may not be able to save", dir);
+
+				if (new_data)
+				{
+					return CELL_GAMEDATA_ERROR_NOSPACE;
+				}
+			}
+#else
 			fs::pending_file temp(vfs::get(dir + "/PARAM.SFO"));
 			temp.file.write(psf::save_object(sfo));
 			ensure(temp.commit());
+#endif
 		}
 
 		return CELL_OK;
@@ -1295,6 +1382,14 @@ error_code cellGameCreateGameData(vm::ptr<CellGameSetInitParams> init, vm::ptr<c
 	if (!fs::create_dir(vfs::get(tmp_contentInfo)))
 	{
 		cellGame.error("cellGameCreateGameData(): failed to create directory '%s' (%s)", tmp_contentInfo, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+		if (fs::g_tls_error == fs::error::nospace)
+		{
+			// PS5SX3: J-Stars Victory VS+ stood still after this on a full storage, and nothing on the screen said why (1.0). (AI-assisted)
+			ps5::cachefull::tell_player("the game's data was not installed", tmp_contentInfo);
+			return CELL_GAME_ERROR_NOSPACE;
+		}
+#endif
 		return CELL_GAME_ERROR_ACCESS_ERROR; // ???
 	}
 
@@ -1304,6 +1399,13 @@ error_code cellGameCreateGameData(vm::ptr<CellGameSetInitParams> init, vm::ptr<c
 	if (!fs::create_dir(vfs::get(tmp_usrdir)))
 	{
 		cellGame.error("cellGameCreateGameData(): failed to create directory '%s' (%s)", tmp_usrdir, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+		if (fs::g_tls_error == fs::error::nospace)
+		{
+			ps5::cachefull::tell_player("the game's data was not installed", tmp_usrdir);
+			return CELL_GAME_ERROR_NOSPACE;
+		}
+#endif
 		return CELL_GAME_ERROR_ACCESS_ERROR; // ???
 	}
 

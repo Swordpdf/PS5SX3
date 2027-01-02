@@ -180,6 +180,7 @@ namespace shelf
 		const char* start_firmware;             // %s %s: the PS3 firmware the game needs, and the one installed ("4.20", "1.91")
 		// PS5SX3 TB10 (TB9: NBA 2K16 with a .rap that did not fit it was told only "did not boot: Failed to decrypt content").
 		const char* problem_licence_wrong;      // %s: the licence file that is there: "PSN game whose licence UP0001-....rap does not unlock it ..."
+		const char* start_incomplete;           // %s %s: how much of a disc image is there, and its full size, in GB ("1.4", "6.7") (AI-assisted)
 		// PS5SX3 TB10: Settings > System Update (ps5/platform/ps5_selfupdate.h); %s is a build ("TB10") or, for the two failures, the reason in English.
 		const char* update_current;             // %s: "PS5SX3 is up to date (TB9)."
 		const char* update_available;           // %s: "TB10 is available: install now?"
@@ -239,8 +240,9 @@ namespace shelf
 	const lang_formats& formats(lang l);
 
 	// PS5SX3 TB9: a game's problem (game_entry::problem: why it cannot start, in English) in the language. A fixed text is found as translate()
-	// finds it; a problem made from one of the problem formats of English (lang_formats::problem_licence, ::start_firmware, ::problem_licence_wrong), with a file name or
-	// a version in it, is that language's format with the same parts. Empty when the language has neither (and for English).
+	// finds it; a problem made from one of the problem formats of English (lang_formats::problem_licence, ::start_firmware, ::problem_licence_wrong,
+	// ::start_incomplete), with a file name, a version or a size in it, is that language's format with the same parts. Empty when the language has
+	// neither (and for English).
 	std::string translate_problem(lang l, std::string_view english);
 
 	// The form of a plural for n: one or other (French's one is 0 and 1), Russian's one, few (2-4) or many by the last digits.

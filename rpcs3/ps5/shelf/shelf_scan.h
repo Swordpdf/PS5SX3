@@ -5,7 +5,7 @@
 // and PIC1.PNG, which are kept as files in the cache folder. What was read
 // once is remembered (library.txt in the cache folder, by path, size and time), so a start with an unchanged library reads
 // nothing. A game that RPCS3 cannot start as it is gets the reason (game_entry::problem), and the launcher does not start it: a disc
-// image without the key that fits it, a disc folder without its PS3_DISC.SFB; PS5SX3 TB9: a disc folder whose EBOOT.BIN is still encrypted,
+// image without the key that fits it; PS5SX3 TB9: a disc folder whose EBOOT.BIN is still encrypted,
 // a PSN game without its licence (each game folder's and installed game's executable is looked at on every scan: its first KB). PS5SX3 TB18.1:
 // an installed PS1 Classic (shelf_library.h, is_ps1_classic) is listed too, by its USRDIR/ISO.BIN.EDAT, which says the licence it needs.
 // PS5SX3 TB23 (AI-assisted): a multi-game disc (a disc image or a disc folder with PS3_GM01, PS3_GM02, ... beside PS3_GAME, each with a
@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "shelf_image.h"
 #include "shelf_library.h"
 #include "shelf_state.h"
 
@@ -40,6 +41,7 @@ namespace shelf
 	struct scan_config
 	{
 		std::vector<std::string> game_dirs; // where disc images and game folders are looked for (each with a trailing '/')
+		std::vector<std::string> top_dirs;  // looked in after those, for what lies right in them only (a drive's top: not in its other folders)
 		std::string installed_dir;          // dev_hdd0/game/ (with a trailing '/'), or empty
 		std::string cache_dir;              // where the pictures and library.txt are kept (with a trailing '/')
 		std::set<std::string> fresh_ids;    // title IDs read again even when remembered (a package or an update just changed them)
@@ -53,6 +55,9 @@ namespace shelf
 		size_t read = 0;       // of those, read again
 		size_t remembered = 0; // of those, taken from library.txt
 		size_t rejected = 0;   // looked at, not a game (or unreadable)
+		// ... the disc images among those, by file name: another console's, or damaged. When no game was found at all: then what else lies there
+		// and may be meant as one, an archive or a file as large as a game. (AI-assisted)
+		std::vector<std::string> unreadable_images;
 		size_t duplicates = 0; // TB8: disc images and folders found a second time through another path (not looked at again)
 		size_t folders_dropped = 0; // TB8: game folders that are a folder listed before (looked in once)
 		double seconds = 0.0;
@@ -97,9 +102,28 @@ namespace shelf
 	// `path` as RPCS3 was given it (a game's folder, its EBOOT.BIN, a disc image); `installed_firmware` as utils::get_firmware_version() names
 	// it. The firmware a game needs: PARAM.SFO's PS3_SYSTEM_VER, and its update's (dev_hdd0/game/<ID>) for a disc game that has one; the
 	// licence: the one its executable's NPDRM layer needs (or its update's) when RPCS3 does not find its .rap; an invalid disc folder: its
-	// EBOOT.BIN still encrypted, or no PS3_DISC.SFB. PS5SX3 TB25: "Nothing to boot": an install disc's image (or the disc) whose packages
+	// EBOOT.BIN still encrypted. PS5SX3 TB25: "Nothing to boot": an install disc's image (or the disc) whose packages
 	// went in, an install disc's folder, or a disc folder without its EBOOT.BIN. Empty when the files do not explain it.
 	start_failure explain_start_failure(const std::string& path, start_error error, const std::string& installed_firmware);
+
+	// A disc image that is not all there (shelf_image.h): whether `path` is one. An image as long as its disc costs one small read; the file table
+	// is read only for a shorter one. (AI-assisted)
+	image_shortage image_shortage_of(const std::string& path);
+
+	// What the start of such an image says when it fails, in the words of game_entry::problem. (AI-assisted)
+	std::string incomplete_image_problem(const image_shortage& shortage);
+
+	// What the start of an encrypted disc image without its key says, and whether an image needs none: its PS3_GAME/USRDIR/EBOOT.BIN reads as a
+	// program. (AI-assisted)
+	extern const char* const k_problem_image_without_key;
+	bool image_program_reads(const std::string& path);
+
+	// What the start of a game says that is not there any more: the drive it was on is not connected, or its files were moved. (AI-assisted)
+	extern const char* const k_problem_drive_gone;
+	extern const char* const k_problem_files_gone;
+
+	// What a start says whose game files RPCS3 could not read as a game, when nothing above explains it. (AI-assisted)
+	extern const char* const k_problem_damaged;
 
 	// PS5SX3 TB18.10: the languages a game lists in its PARAM.SFO (`path` as RPCS3 is given it: a disc image, a game's folder, its
 	// USRDIR/EBOOT.BIN), for shelf::for_game_languages: bit n for a TITLE_%02d n that is not empty, in the game's PARAM.SFO or in its update's
@@ -112,6 +136,10 @@ namespace shelf
 	// ps1_emulator_missing), and a boot that failed so is explained with it (explain_start_failure).
 	std::string ps1_emulator_path();
 	extern const char* const k_problem_no_ps1_emulator;
+
+	// What the PS3 games and the empty library page say when a PS3UPDAT.PUP was found and cannot be used. Before, only the log said it, and the
+	// screen went on asking for the file that lay there. (AI-assisted)
+	extern const char* const k_problem_bad_firmware_file;
 
 	// What the launcher decided about the game's recommended settings (shelf_defaults.h) for the file apply_game_options writes: without them (layers
 	// false) only the options chosen in the launcher are written; `comments` are lines for the header of the file, after the marker (what the

@@ -21,8 +21,13 @@ extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release
 
 LOG_CHANNEL(sys_overlay);
 
-static error_code overlay_load_module(ppu_thread& /*for wait flag reminder*/, vm::ptr<u32> ovlmid, const std::string& vpath, u64 /*flags*/, vm::ptr<u32> entry, fs::file src = {}, s64 file_offset = 0)
+static error_code overlay_load_module([[maybe_unused]] ppu_thread& ppu /*for wait flag reminder*/, vm::ptr<u32> ovlmid, const std::string& vpath, u64 /*flags*/, vm::ptr<u32> entry, fs::file src = {}, s64 file_offset = 0)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): the other threads run on while the overlay is read, linked and compiled (as prx_load_module(), sys_prx.cpp)
+	lv2_obj::sleep(ppu);
+#endif
+
 	if (!src)
 	{
 		auto [fs_error, ppath, path, lv2_file, type] = lv2_file::open(vpath, 0, 0);
@@ -71,6 +76,10 @@ static error_code overlay_load_module(ppu_thread& /*for wait flag reminder*/, vm
 
 	sys_overlay.success("Loaded overlay: \"%s\" (id=0x%x)", vpath, idm::last_id());
 
+#ifdef RPCS3_PLATFORM_PS5
+	ppu.check_state();
+#endif
+
 	*ovlmid = idm::last_id<lv2_overlay>();
 	*entry  = ovlm->entry;
 
@@ -78,6 +87,10 @@ static error_code overlay_load_module(ppu_thread& /*for wait flag reminder*/, vm
 }
 
 fs::file make_file_view(fs::file&& file, u64 offset, u64 size);
+
+#ifdef RPCS3_PLATFORM_PS5
+fs::file ps5_open_saved_module(std::string_view vpath, std::string local_path); // sys_fs.cpp
+#endif
 
 std::function<void(void*)> lv2_overlay::load(utils::serial& ar)
 {
@@ -89,7 +102,14 @@ std::function<void(void*)> lv2_overlay::load(utils::serial& ar)
 
 	shared_ptr<lv2_overlay> ovlm;
 
-	fs::file file{path.substr(0, path.size() - (offset ? fmt::format("_x%x", offset).size() : 0))};
+	const usz suffix = offset ? fmt::format("_x%x", offset).size() : 0;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: as lv2_prx::load (a name in another case, or an SDATA file)
+	fs::file file = ps5_open_saved_module(vpath.substr(0, vpath.size() - suffix), path.substr(0, path.size() - suffix));
+#else
+	fs::file file{path.substr(0, path.size() - suffix)};
+#endif
 
 	if (file)
 	{

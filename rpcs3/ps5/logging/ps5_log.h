@@ -1,9 +1,11 @@
 // RPCS3-PS5: the platform layer's own log.
 //
-// Every line goes to the console's kernel log (klog, read with a klog client on port 3232) at once, and to
-// <root>/logs/boot.log once the file is open. It depends on nothing but libc and libkernel, so it works during
-// static initialisation, before RPCS3's own logger exists, and from a crash handler's last moments. Lines carry
-// the "[RPCS3-PS5]" prefix and an area tag, e.g. "[RPCS3-PS5][MEM][ERROR] ...".
+// Every line goes to the console's kernel log (klog, read with a klog client on port 3232) at once until
+// <root>/logs/boot.log is open. From then on boot.log has every line, and klog only those a failure is read from:
+// stages, the port's own errors, RPCS3's fatal errors and the crash reports. A line to klog holds the thread that
+// logs for about 43 us a character (the console's serial port; ps5_log.cpp, put_everywhere). It depends on nothing
+// but libc and libkernel, so it works during static initialisation, before RPCS3's own logger exists, and from a
+// crash handler's last moments. Lines carry the "[RPCS3-PS5]" prefix and an area tag, e.g. "[RPCS3-PS5][MEM][ERROR] ...".
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
@@ -37,6 +39,9 @@ namespace ps5::log
 	// Writes a line that is already formatted (no prefix added), to klog and the file.
 	void raw(const char* line);
 
+	// The same for lines that come in numbers: to the file, and to klog only when the file does not take lines.
+	void to_file(const char* line);
+
 	// The same, but only if the log's lock is free at once: false, and nothing written, if a thread holds it. For a signal handler that
 	// goes on afterwards (ps5_crash.cpp): the thread it interrupted may be the one holding the lock, and waiting for it would never end.
 	bool try_raw(const char* line);
@@ -48,11 +53,11 @@ namespace ps5::log
 
 	// Writes the lines kept for the file. Lines reach the file in batches (a write costs milliseconds on the
 	// console): at every stage line and error, and otherwise at most a second after they were logged, when the
-	// next line comes or flush() is called. klog gets every line at once.
+	// next line comes or flush() is called.
 	// TB7: no thread that logs waits for the file: a line is copied under the log's lock and written after it, by one thread at a
 	// time (the first that finds lines to write). flush() waits for a write in progress (not when its own thread is that writer).
 	// When the file system does not finish a write while 64 KiB more lines come, the further ones are left out of the file (the
-	// file then says how many; klog has them all).
+	// file then says how many; klog has them).
 	void flush();
 
 	// Flushes and closes the file; klog output continues.
@@ -85,6 +90,12 @@ namespace ps5::log
 	std::string forget_rpcs3_fatal_at_stop();
 	unsigned long long rpcs3_runs_stopped();
 
+	// PS5SX3 (AI-assisted, 2026-12-31): the game was asked to exit (the home menu's Exit Game and Restart Game: Emulator::GracefulShutdown) and
+	// ends itself now. A fatal error from here to the stop is its clean-up failing: a game's thread still reads memory that another one has
+	// given back, say. The person is leaving anyway, so it stays in both logs, but rpcs3_first_fatal() does not have it: no crash message, no
+	// five seconds of a still picture before the shelf is back, no crash in the report.
+	void rpcs3_exit_requested();
+
 	// What killed the title when RPCS3 says nothing (ps5_crash.cpp): std::terminate with the exception's type and what(),
 	// and SIGABRT, SIGBUS, SIGFPE and SIGTRAP, each with the calling stack as addresses (tools/ps5/symbolize-crash.py). A trace
 	// trap (the single-step flag left on by a debugger that let go of the title) is not fatal: it is skipped and logged.
@@ -94,6 +105,17 @@ namespace ps5::log
 	// registers, the stack as addresses, what the kernel says each address in a register is, the memory around the walking register, the
 	// title heap's counters and the memory report, to klog and boot.log. The siginfo_t and the ucontext_t of the handler.
 	void report_thread_fault(const void* siginfo, void* ucontext);
+
+	// PS5SX3: a thread ends on a fatal error the program raised itself (a check that failed, fmt::throw_exception: thread_ctrl's
+	// emergency_exit, Utilities/Thread.cpp, calls it after it logged the error): its calling stack as addresses, to klog and boot.log,
+	// for the first few of a run. Without it a report only names the check ("Verification failed ... VKTexture.cpp:136"), and most
+	// checks can be reached in several ways.
+	void report_fatal_callers();
+
+	// PS5SX3: what the notification says when the title stops, in the player's words, instead of the fault's address: set by the crash
+	// report when it knows the cause and what helps (a string literal: a signal handler sets it). nullptr: nothing better is known.
+	void set_player_text(const char* text);
+	const char* player_text();
 
 	// A thread of RPCS3's own kind reads an address nothing maps, so that RPCS3's fault handler writes the thread fault report (boot.txt's
 	// "fault-test" line, and the host harness's check of the report); the thread ends on the fatal error and this returns.

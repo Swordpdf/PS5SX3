@@ -1,9 +1,14 @@
 # FIFA Street 3 (BLES00188). Shipped with the title: the launcher writes these into the game's custom configuration, with the
 # options chosen for the game over them; a configuration file you made yourself is never replaced.
-# Every run so far (TB1-TB4, 10 of 10) stopped with "SPU Interrupts not implemented (mask=0x20)": the game enables SPU interrupts,
-# which only RPCS3's SPU interpreters handle (SPUThread.cpp set_interrupt_status). RPCS3's own config database sets the same for this
-# serial (api.rpcs3.net/config: "SPU Decoder: Interpreter (static)"); make-wiki-configs.py leaves decoders out, so it never reached
-# game_configs_wiki. The static interpreter needs no LLVM (old_interpreter through the asmjit trampolines LLVM mode already uses).
-# Expect it to run slower than with the recompiler.
+# The game enables SPU interrupts (mask 0x20, on its SPU_KERNEL threads; the same engine as Street Homecourt, BLES00038/BLUS30022). Until 1.0
+# only RPCS3's SPU interpreters handled them: the recompiler stopped with "SPU Interrupts not implemented" (every run of TB1 to TB4; 14 reports
+# of 1.0 from 5 consoles with the game's "Recommended settings" switch off), so the game had the static interpreter, as in RPCS3's config
+# database (BLES00188). It plays its menus at 60 fps and its matches at 7 to 11 (1.0: 28 consoles).
+# The recompiler with "MFC Commands Shuffling Limit: 1" ("Delay each odd MFC command" in RPCS3) instead: upstream PR #19873, which this build
+# has, gave the recompiler SPU interrupts with that option; RPCS3 closed Street Homecourt's issue (#13545) with it. Both are required
+# ("# required"): the recompiler without the option stops the game. Nobody has reported this game with it yet, neither for RPCS3 nor on a PS5:
+# if a report shows it stopping, the way back is SPU Decoder: "Interpreter (dynamic)" with MFC Commands Shuffling Limit: 0 (it runs Street
+# Homecourt nearly twice as fast as the static one).
 Core:
-  SPU Decoder: "Interpreter (static)"
+  SPU Decoder: "Recompiler (LLVM)"  # required
+  MFC Commands Shuffling Limit: 1  # required

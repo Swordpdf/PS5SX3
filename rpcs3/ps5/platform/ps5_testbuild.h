@@ -1,5 +1,5 @@
-// RPCS3-PS5: the build's name, shown as a watermark in every game (video/ps5_watermark.cpp), in Settings > System Update and
-// Settings > About, and written to boot.log at the start. One place to change it.
+// RPCS3-PS5: the build's name, shown in Settings > System Update and Settings > About, and written to boot.log at the start. One
+// place to change it. No build shows it over a game: the watermark of the test builds up to TB29.1 is gone.
 //
 // The updater counts builds by number: every PS5SX3 and every installer already on a console compares latest.json's "number" and "hotfix"
 // with its own, so PS5SX3_TEST_BUILD goes up by one for each build that goes out (TB25 = 25) and PS5SX3_TEST_BUILD_HOTFIX names a hotfix
@@ -7,16 +7,16 @@
 //
 // PS5SX3 TB25 (2026-12-07): the names can be versions too (1.0, 1.1, and 1.0.1 for a hotfix): PS5SX3_RELEASE_NAMING 1 shows
 // "PS5SX3 1.0" with PS5SX3_VERSION_MAJOR / _MINOR (the number underneath still goes up by one). PS5SX3 1.0 (2026-12-24) is build 27: TB26
-// under its new name; PS5SX3 1.10 is build 28. Every tool reads both (the installer from 1.2, publish.py, the triage tools).
+// under its new name; PS5SX3 1.10 is build 28, TB29 to TB29.2 are test builds of the work after it, and PS5SX3 1.20 is build 30. Every tool reads both (the installer from 1.2, publish.py, the triage tools).
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
 #pragma once
 
-#define PS5SX3_TEST_BUILD 28
+#define PS5SX3_TEST_BUILD 30
 
-// A hotfix of that build (TB8.1: 1), 0 for none: the watermark and the session report say "8.1" / "TB8.1".
+// A hotfix of that build (TB8.1: 1), 0 for none: Settings and the session report say "8.1" / "TB8.1".
 #define PS5SX3_TEST_BUILD_HOTFIX 0
 
 // 0: a test build ("PS5SX3 TEST BUILD 25", reports "TB25"); 1: a version ("PS5SX3 1.0", reports "v1.0").
@@ -24,7 +24,7 @@
 
 // The version people would see with PS5SX3_RELEASE_NAMING 1: major.minor[.hotfix]
 #define PS5SX3_VERSION_MAJOR 1
-#define PS5SX3_VERSION_MINOR 10
+#define PS5SX3_VERSION_MINOR 20
 
 #define PS5SX3_STR2_(x) #x
 #define PS5SX3_STR_(x) PS5SX3_STR2_(x)
@@ -62,12 +62,12 @@
 #define PS5SX3_VERSION_MARKER ""
 #endif
 
-// An opt-in variant of the same build ("fast": compiled without the stack protector), so that its watermark, its log and its session
+// An opt-in variant of the same build ("fast": compiled without the stack protector), so that its name, its log and its session
 // reports ("TB25fast") tell it apart, and so that it reads its own list of builds (latest-fast.json, written by publish.py --channel
 // fast). Empty for the normal build. The fast line's copy of this file is the only source file where the two differ.
 #define PS5SX3_TEST_BUILD_VARIANT ""
 
-// What the build shows (watermark, Settings > About > Version, the log's BUILD line): "PS5SX3 TEST BUILD 25" (or "PS5SX3 1.0"), and
+// What the build shows (Settings > About > Version, the log's BUILD line): "PS5SX3 TEST BUILD 25" (or "PS5SX3 1.0"), and
 // " fast" after it for the fast variant.
 #define PS5SX3_TEST_BUILD_LABEL PS5SX3_VERSION_TEXT
 
@@ -77,7 +77,3 @@
 // The build word of the session reports (the logs channel's message lines and the triage tools read it): "TB25", "TB25.1", "TB25fast"
 // (with PS5SX3_RELEASE_NAMING 1: "v1.0", "v1.0.1", "v1.0fast").
 #define PS5SX3_REPORT_BUILD PS5SX3_REPORT_PREFIX PS5SX3_VERSION PS5SX3_TEST_BUILD_VARIANT
-
-// The line under it, in smaller text: where testers go with their questions and logs.
-#include "ps5/platform/ps5_credits.h"
-#define PS5SX3_TEST_DISCORD_TEXT PS5SX3_DISCORD_MARK_TEXT

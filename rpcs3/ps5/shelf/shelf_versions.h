@@ -124,13 +124,15 @@ namespace shelf
 	// ---- the records (dev_hdd0/.ps5sx3-versions/<ID>/) ----
 
 	// chain.txt: the updates installed since the game had none ("from base"), or since an unknown state ("from unknown": updates whose files
-	// are not all known), and the APP_VER its PARAM.SFO had then ("base") and must have now ("expect"; "-": no PARAM.SFO).
+	// are not all known), and the APP_VER its PARAM.SFO had then ("base") and must have now ("expect"; "-": no PARAM.SFO). "trying": the update
+	// that goes in after them; the line stays when that did not end well, for its next try.
 	struct version_chain
 	{
 		bool from_base = false;
 		std::string base = "-";
 		std::string expect = "-";
 		std::vector<std::string> versions; // oldest first
+		std::string trying;
 	};
 
 	version_chain parse_chain(const std::string& text);
@@ -156,6 +158,9 @@ namespace shelf
 	// The files of these updates (each once), and their folders (deepest first: what may be removed once empty).
 	std::vector<std::string> union_files(const std::vector<version_files>& lists);
 	std::vector<std::string> union_dirs(const std::vector<version_files>& lists);
+
+	// An update's list without the game's own files: what is there of the others after an install that did not go in is the update's.
+	version_files without_originals(version_files list);
 
 	// kept-<version>/version.txt: how a version was set aside ("files": the updates' files under game/; "folder": the whole folder as game/,
 	// with the disc's lock files), and its version.
@@ -303,6 +308,12 @@ namespace shelf
 
 	// An install that did not go in: the originals it named go back over what it left.
 	move_result put_back_originals(const std::string& game_dir, const std::vector<std::string>& kept, const std::string& originals_dir);
+
+	// A game counts as the version its PARAM.SFO says, and that file is one of the first an update writes. keep_sfo() copies it (none: an empty
+	// copy) before the update; put_back_sfo() ends an update that did not go in: when `sfo` is another one now (`changed`), the copy is renamed
+	// over it (a full drive has no room for a new file; an empty copy: the update's own goes).
+	bool keep_sfo(const std::string& sfo, const std::string& copy);
+	bool put_back_sfo(const std::string& sfo, const std::string& copy, bool& changed);
 
 	// rmdir() of the folders under dir that are (or become) empty, deepest first, and of dir itself when `self`. Never removes a file.
 	void remove_empty_dirs(const std::string& dir, bool self);

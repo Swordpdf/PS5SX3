@@ -43,6 +43,11 @@ namespace vk
 
 	void pipe_compiler::operator()()
 	{
+		// Upstream RPCS3 9dd8e64 ("Force shader compilation threads to run in with background priority"). It matters more on the PS5: a thread there
+		// is not interrupted by another of the same priority, so an SPU or PPU thread that wakes up where a worker compiles has to wait for that CPU
+		// (see spu_llvm_worker, SPUCommonRecompiler.cpp).
+		thread_ctrl::scoped_priority low_prio(-1);
+
 		while (thread_ctrl::state() != thread_state::aborting)
 		{
 			usz dropped = 0;
@@ -69,6 +74,15 @@ namespace vk
 					job.callback_func(compiled);
 					continue;
 				}
+
+#ifdef RPCS3_PLATFORM_PS5
+				if (job.graphics_modules_func)
+				{
+					const auto modules = job.graphics_modules_func();
+					job.graphics_modules[0] = modules[0];
+					job.graphics_modules[1] = modules[1];
+				}
+#endif
 
 				auto compiled = int_compile_graphics_pipe(job.graphics_data, job.graphics_modules, job.inputs, {}, job.flags);
 				job.callback_func(compiled);
@@ -284,6 +298,25 @@ namespace vk
 		m_work_queue.push(get_create_info, vs_inputs, fs_inputs, flags, callback);
 		return {};
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	std::unique_ptr<glsl::program> pipe_compiler::compile(
+		const vk::pipeline_props &create_info,
+		shader_modules_callback_t get_modules,
+		op_flags flags, callback_t callback,
+		const std::vector<glsl::program_input>& vs_inputs,
+		const std::vector<glsl::program_input>& fs_inputs)
+	{
+		if (flags & COMPILE_INLINE)
+		{
+			auto modules = get_modules();
+			return int_compile_graphics_pipe(create_info, modules.data(), vs_inputs, fs_inputs, flags);
+		}
+
+		m_work_queue.push(create_info, std::move(get_modules), vs_inputs, fs_inputs, flags, std::move(callback));
+		return {};
+	}
+#endif
 
 	int decay_num_worker_threads(int num_worker_threads)
 	{

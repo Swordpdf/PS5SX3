@@ -47,6 +47,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <new>
 #include <thread>
@@ -419,10 +420,32 @@ namespace ps5::install
 			u32 max_data = 0;
 			u32 answer_ms = 3000;
 			std::string title_root;
+			std::string wanted_root; // PS5SX3: helper_terms::root; empty: a helper of any root will do
 			std::string helper_root;
 			std::vector<std::string> extra_roots; // PS5SX3 TB14: sent once the version is known (op_roots)
 			bool extras_ok = false;               // ... and taken
 		};
+
+		// PS5SX3: whether the helper that answered on `port` works on the root the title wants (helper_terms::root); `why` says it when not. The
+		// title used whichever helper answered first, and the paths go there without the root: with one of another folder the title's files were
+		// made, renamed and written in that folder. In 1.0 the compiled modules a game had just written were then "not there" (DuckTales:
+		// Remastered and Midnight Club: Los Angeles stood still, FIFA World Cup Brazil and DiRT 2 ended), and the other folder's files of the
+		// same names were emptied. (AI-assisted)
+		bool right_root(const std::string& wanted, const std::string& root, u16 port, std::string& why)
+		{
+			struct stat a{};
+			struct stat b{};
+
+			// (one that names no root is as before; the same folder by another name, a link's too, is the same)
+			if (wanted.empty() || root.empty() || root == wanted ||
+				(::stat(wanted.c_str(), &a) == 0 && ::stat(root.c_str(), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino))
+			{
+				return true;
+			}
+
+			why = fmt::format("the helper on 127.0.0.1:%u works on %s, not on %s", port, root, wanted);
+			return false;
+		}
 
 		// Connects and asks its version: true when it is one with the write service.
 		bool reach_helper(u16 port, u32 timeout_ms, hw::link& l, helper_target& t, std::string& why)
@@ -440,6 +463,12 @@ namespace ps5::install
 			if (t.version < hw::min_version || t.max_data == 0)
 			{
 				why = fmt::format("127.0.0.1:%u answers as version %u, without the write service", port, t.version);
+				l.drop();
+				return false;
+			}
+
+			if (!right_root(t.wanted_root, t.helper_root, port, why))
+			{
 				l.drop();
 				return false;
 			}
@@ -583,6 +612,7 @@ namespace ps5::install
 						auto link = std::make_unique<hw::link>();
 						helper_target t;
 						t.extra_roots = m_target.extra_roots;
+						t.wanted_root = m_target.wanted_root;
 
 						if (reach_helper(m_target.port, m_target.answer_ms, *link, t, why) && t.extras_ok == m_target.extras_ok)
 						{
@@ -821,6 +851,11 @@ namespace ps5::install
 			{
 				std::lock_guard lock(m_error_mutex);
 				return m_error;
+			}
+
+			bool no_room() const override
+			{
+				return m_no_room;
 			}
 
 			counters count() const override
@@ -1232,6 +1267,12 @@ namespace ps5::install
 			void fail(file_state& f, const char* what, int err)
 			{
 				f.failed = true;
+
+				if (err == ENOSPC || err == EDQUOT)
+				{
+					m_no_room = true;
+				}
+
 				fail_text(fmt::format("%s %s: %s", what, f.path, std::strerror(err)));
 			}
 
@@ -1267,6 +1308,7 @@ namespace ps5::install
 			u32 m_next_id = 0;
 
 			std::atomic<bool> m_failed{false};
+			std::atomic<bool> m_no_room{false};
 			std::atomic<bool> m_aborted{false};
 			mutable std::mutex m_error_mutex;
 			std::string m_error;
@@ -1306,7 +1348,14 @@ namespace ps5::install
 			std::lock_guard lock(h.mutex);
 			h.on = on = !title_root.empty();
 			h.title_root = std::move(title_root);
-			h.terms = terms;
+			h.terms = std::move(terms);
+
+			if (h.terms.root.empty())
+			{
+				h.terms.root = h.title_root;
+			}
+
+			h.terms.root = ps5::entry::trimmed(h.terms.root);
 			h.retry_at = {};
 		}
 
@@ -1354,60 +1403,168 @@ namespace ps5::install
 		return h.answered ? h.free_bytes : -1;
 	}
 
+	namespace
+	{
+		// A connection of its own to the helper that answers (its port, then the spare one), for one question about a drive.
+		bool reach_for_drive(hw::link& l, helper_target& t, std::string& why)
+		{
+			why.clear();
+			auto& h = helper_config();
+			helper_terms terms;
+			{
+				std::lock_guard lock(h.mutex);
+
+				if (!h.on)
+				{
+					why = "the PS5SX3 Helper is not used";
+					return false;
+				}
+
+				terms = h.terms;
+			}
+
+			for (const u16 port : {terms.port, terms.spare_port})
+			{
+				std::string why_here;
+
+				if (!port || !reach_helper(port, std::min<u32>(terms.answer_ms, 1500), l, t, why_here))
+				{
+					why += port ? (why.empty() ? "" : "; ") + why_here : std::string();
+					continue;
+				}
+
+				if (t.version < hw::roots_version)
+				{
+					why = fmt::format("the PS5SX3 Helper that runs is version %u (drives need 6)", t.version);
+					return false;
+				}
+
+				return true;
+			}
+
+			if (why.empty())
+			{
+				why = "the PS5SX3 Helper does not answer";
+			}
+
+			return false;
+		}
+	}
+
 	ps5::hdd0::helper_fs helper_fs_info(const std::string& path, std::string& why)
 	{
-		why.clear();
-		auto& h = helper_config();
-		helper_terms terms;
+		hw::link l;
+		helper_target t;
+
+		if (!reach_for_drive(l, t, why))
 		{
-			std::lock_guard lock(h.mutex);
-
-			if (!h.on)
-			{
-				why = "the PS5SX3 Helper is not used";
-				return {};
-			}
-
-			terms = h.terms;
+			return {};
 		}
 
-		for (const u16 port : {terms.port, terms.spare_port})
+		hw::reply r{};
+		std::string text;
+		const int err = l.call(hw::op_fsinfo, 0, 0, 0, path.data(), static_cast<u32>(path.size()), r, &text);
+
+		if (err != 0)
 		{
-			hw::link l;
-			helper_target t;
-			std::string why_here;
-
-			if (!port || !reach_helper(port, std::min<u32>(terms.answer_ms, 1500), l, t, why_here))
-			{
-				why += port ? (why.empty() ? "" : "; ") + why_here : std::string();
-				continue;
-			}
-
-			if (t.version < hw::roots_version)
-			{
-				why = fmt::format("the PS5SX3 Helper that runs is version %u (the file system's type needs 6)", t.version);
-				return {};
-			}
-
-			hw::reply r{};
-			std::string text;
-			const int err = l.call(hw::op_fsinfo, 0, 0, 0, path.data(), static_cast<u32>(path.size()), r, &text);
-
-			if (err != 0)
-			{
-				why = err < 0 ? std::string("no answer") : std::string(std::strerror(err));
-				return {};
-			}
-
-			return ps5::hdd0::parse_helper_fs(text, r.value, t.version);
+			why = err < 0 ? std::string("no answer") : std::string(std::strerror(err));
+			return {};
 		}
 
-		if (why.empty())
+		return ps5::hdd0::parse_helper_fs(text, r.value, t.version);
+	}
+
+	bool helper_makes_folders(const std::vector<std::string>& folders, std::string& why)
+	{
+		hw::link l;
+		helper_target t;
+
+		if (!reach_for_drive(l, t, why))
 		{
-			why = "the PS5SX3 Helper does not answer";
+			return false;
 		}
 
-		return {};
+		hw::reply r{};
+		const std::string data = roots_payload(folders);
+		const int err = l.call(hw::op_roots, hw::f_mkdirs, 0, 0, data.data(), static_cast<u32>(data.size()), r);
+
+		if (err != 0)
+		{
+			why = err < 0 ? std::string("no answer") : std::string(std::strerror(err));
+		}
+
+		return err == 0;
+	}
+
+	namespace
+	{
+		// The free bytes the helper counts on the storage `path` is on (-1: it does not say), and that storage: a drive, or the console's.
+		long long free_where(const std::string& path, std::string& place)
+		{
+			place = ps5::hdd0::drive_of(path);
+
+			if (place.empty())
+			{
+				place = "/data";
+			}
+
+			std::string why;
+			const ps5::hdd0::helper_fs h = helper_fs_info(place, why);
+			return h.answered ? h.free_bytes : -1;
+		}
+
+		std::mutex g_kept_mutex;
+		std::map<std::string, u64> g_kept; // a storage -> the free bytes the PS5 did not give there any more
+	}
+
+	bool no_room_for(const std::string& path, u64 bytes, std::string& words)
+	{
+		std::string place;
+		const long long free = free_where(path, place);
+
+		if (free < 0)
+		{
+			return false;
+		}
+
+		u64 kept = 0;
+		{
+			std::lock_guard lock(g_kept_mutex);
+
+			if (const auto it = g_kept.find(place); it != g_kept.end())
+			{
+				kept = it->second;
+			}
+		}
+
+		words = fmt::format("%llu MiB needed, %llu MiB free on %s%s", static_cast<unsigned long long>(bytes >> 20), static_cast<unsigned long long>(free >> 20), place,
+			kept ? fmt::format(", %llu MiB of them kept by the PS5", static_cast<unsigned long long>(kept >> 20)) : std::string());
+		return bytes + kept > static_cast<u64>(free);
+	}
+
+	void note_no_room(const std::string& path)
+	{
+		std::string place;
+		const long long free = free_where(path, place);
+
+		if (free < 0)
+		{
+			ps5::log::warning("PKG", "the PS5 refused a write on %s for want of room (the PS5SX3 Helper does not say how much is free)", place.c_str());
+			return;
+		}
+
+		ps5::log::warning("PKG", "the PS5 refused a write on %s for want of room, with %llu MiB free by the PS5SX3 Helper's count", place.c_str(),
+			static_cast<unsigned long long>(free >> 20));
+
+		// (A few consoles refused with 50 GB and more left by this count, why is not known: that is not what the PS5 keeps, and taken for it, it would
+		// turn away every package after this one.)
+		if (free > 8ll << 30)
+		{
+			return;
+		}
+
+		std::lock_guard lock(g_kept_mutex);
+		g_kept[place] = static_cast<u64>(free);
 	}
 
 	std::string helper_fs_type(const std::string& path, u64* free_bytes, std::string& why)
@@ -1457,6 +1614,7 @@ namespace ps5::install
 			}
 
 			target.extra_roots = h.extra_roots;
+			target.wanted_root = h.terms.root;
 
 			for (const u16 port : {h.terms.port, h.terms.spare_port})
 			{
@@ -1530,6 +1688,7 @@ namespace ps5::install
 
 				hw::link l;
 				helper_target target;
+				target.wanted_root = terms.root;
 				std::string why_here;
 
 				// (a helper that runs answers within milliseconds; one that is still starting refuses the connection at once)
@@ -2079,6 +2238,7 @@ namespace ps5::install
 			}
 
 			target.extra_roots = h.extra_roots;
+			target.wanted_root = h.terms.root;
 			bool found = false;
 
 			for (const u16 port : {h.terms.port, h.terms.spare_port})
@@ -2199,6 +2359,7 @@ namespace ps5::install
 					, m_c(std::exchange(o.m_c, nullptr))
 					, m_fd(o.m_fd)
 					, m_failed(o.m_failed)
+					, m_cut(std::move(o.m_cut))
 					, m_closes(std::move(o.m_closes))
 				{
 				}
@@ -2212,6 +2373,7 @@ namespace ps5::install
 						m_c = std::exchange(o.m_c, nullptr);
 						m_fd = o.m_fd;
 						m_failed = o.m_failed;
+						m_cut = std::move(o.m_cut);
 						m_closes = std::move(o.m_closes);
 					}
 
@@ -2246,9 +2408,8 @@ namespace ps5::install
 					{
 						hw::reply c{};
 
-						if (request(m_fd, hw::op_close, 0, m_closes.back(), 0, nullptr, 0, c) < 0)
+						if (ask(hw::op_close, 0, m_closes.back(), 0, nullptr, 0, c) < 0)
 						{
-							m_failed = true;
 							return -1;
 						}
 
@@ -2256,25 +2417,44 @@ namespace ps5::install
 						m_w->closes_sent(m_c);
 					}
 
-					const int err = request(m_fd, op, flags, handle, offset, data, len, r);
-					m_failed = err < 0;
-					return err;
+					return ask(op, flags, handle, offset, data, len, r);
 				}
 
 				void give_back()
 				{
 					if (m_c)
 					{
-						m_w->release(m_c, m_failed, std::move(m_closes));
+						m_w->release(m_c, m_failed, m_cut, std::move(m_closes));
 						m_c = nullptr;
 					}
 				}
 
 			private:
+				// A request, and for the log which one it was when the connection failed in it, how and after how long. (AI-assisted)
+				int ask(u16 op, u16 flags, u32 handle, u64 offset, const void* data, u32 len, hw::reply& r)
+				{
+					const auto t0 = clock::now();
+					errno = 0;
+					const int err = request(m_fd, op, flags, handle, offset, data, len, r);
+
+					if (err < 0)
+					{
+						const int e = errno; // (0: the helper closed the connection)
+						const char* const what = op == hw::op_open ? "opening a file" : op == hw::op_write ? "a write" : op == hw::op_close ? "a close" :
+							op == hw::op_fsync ? "a sync" : op == hw::op_mkdir ? "making a folder" : op == hw::op_rename ? "a rename" : "another call";
+						m_failed = true;
+						m_cut = fmt::format("%s: %s after %lld ms", what, e == EAGAIN || e == EWOULDBLOCK ? std::string("no answer") : e ? fmt::format("errno %d", e) :
+							std::string("closed by the helper"), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count()));
+					}
+
+					return err;
+				}
+
 				title_file_writer* m_w = nullptr;
 				conn* m_c = nullptr;
 				int m_fd = -1;
 				bool m_failed = false;
+				std::string m_cut;
 				std::vector<u32> m_closes;
 			};
 
@@ -2528,7 +2708,7 @@ namespace ps5::install
 			}
 
 			// Called by a lease (m_mutex not held).
-			void release(conn* c, bool failed, std::vector<u32>&& closes_left)
+			void release(conn* c, bool failed, const std::string& cut, std::vector<u32>&& closes_left)
 			{
 				const u32 retry = retry_ms();
 				std::lock_guard lock(m_mutex);
@@ -2547,8 +2727,8 @@ namespace ps5::install
 
 						if (first)
 						{
-							ps5::log::warning("FS", "a connection to the PS5SX3 Helper failed in a call (no answer within %u ms, or the helper is gone): the title "
-								"makes that call itself, and no new connection is made for %u s", title_call_ms, m_backoff_ms / 1000);
+							ps5::log::warning("FS", "a connection to the PS5SX3 Helper failed in a call (%s): the title makes that call itself, and no new connection "
+								"is made for %u s", cut.c_str(), m_backoff_ms / 1000);
 						}
 					}
 				}
@@ -2954,7 +3134,7 @@ namespace ps5::install
 						{
 							why_here = fmt::format("127.0.0.1:%u answers as version %u, without the write service", port, version);
 						}
-						else
+						else if (right_root(terms.root, root, port, why_here))
 						{
 							set_timeout(fd, title_call_ms);
 
@@ -2994,7 +3174,8 @@ namespace ps5::install
 						if (!m_told_on)
 						{
 							m_told_on = true;
-							ps5::log::info("FS", "the title's files under its folder are written by the PS5SX3 Helper (version %u, 127.0.0.1:%u)", version, port);
+							ps5::log::info("FS", "the title's files under its folder are written by the PS5SX3 Helper (version %u, 127.0.0.1:%u, root %s%s%s)", version, port,
+								root.c_str(), why.empty() ? "" : "; ", why.c_str());
 						}
 
 						made = c;

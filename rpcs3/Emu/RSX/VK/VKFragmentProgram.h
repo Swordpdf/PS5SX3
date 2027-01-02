@@ -5,6 +5,10 @@
 #include "VKProgramPipeline.h"
 #include "vkutils/pipeline_binding_table.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "Utilities/mutex.h"
+#endif
+
 namespace vk
 {
 	class shader_interpreter;
@@ -90,7 +94,16 @@ public:
 	/** Compile the decompiled fragment shader into a format we can use with OpenGL. */
 	void Compile();
 
+#ifdef RPCS3_PLATFORM_PS5
+	/** PS5SX3: the shader module, compiled by the first thread that needs it (see VKTraits::build_pipeline, AI-assisted). */
+	VkShaderModule get_module() const;
+#endif
+
 private:
 	/** Deletes the shader and any stored information */
 	void Delete();
+
+#ifdef RPCS3_PLATFORM_PS5
+	mutable shared_mutex m_module_mutex;
+#endif
 };

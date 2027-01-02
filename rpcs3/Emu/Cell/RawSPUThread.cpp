@@ -403,6 +403,12 @@ bool spu_thread::write_reg(const u32 addr, const u32 value)
 			{
 				state += cpu_flag::stop + cpu_flag::ret;
 
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 (AI-assisted, 2026-12-31): an SPU that sleeps in a channel (WET's, in a read of its empty mailbox) has to be woken to see the
+				// request, as sys_spu_thread_group_terminate does. It slept on, and the PPU waited here for good.
+				notify();
+#endif
+
 				for (status_npc_sync_var old; (old = status_npc).status & SPU_STATUS_RUNNING;)
 				{
 					utils::bless<atomic_t<u32>>(&status_npc)[0].wait(old.status);

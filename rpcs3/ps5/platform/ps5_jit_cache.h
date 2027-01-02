@@ -59,8 +59,20 @@ namespace ps5::jit_cache
 		std::string remove_error;        // why it could not be deleted
 	};
 
-	// Reads and checks the cached object of `path`; a refused file is deleted, so that the module is compiled and written again.
+	// Reads and checks the cached object of `path`; a refused file is deleted, so that the module is compiled and written again. An object that
+	// keep_object() keeps is given when it has no file; `file` is then "<path>.gz (in memory)".
 	cached_object read_cached_object(const std::string& path, std::uint16_t machine);
+
+	// PS5SX3: the objects that got no file (the storage is full, above all) are kept in memory, as their file would have been, until the linker has
+	// taken them. ppu_initialize compiles every part of a PS3 module first and then loads each from its file; with one missing the whole module is left
+	// to the interpreter, which players see as a black screen. At most max_kept_bytes: past that an object is not kept (false), as before.
+	// (AI-assisted)
+	constexpr std::size_t max_kept_bytes = std::size_t{128} << 20;
+
+	bool keep_object(const std::string& path, std::vector<std::uint8_t> gz); // `path` without ".gz", as read_cached_object() takes it
+	void forget_object(const std::string& path);                             // the linker has it (or it has its file)
+	void forget_objects();                                                    // the game is over
+	std::size_t kept_bytes();
 
 	// Deletes `file`; false and `error` set when it cannot.
 	bool remove_file(const std::string& file, std::string& error);

@@ -62,6 +62,9 @@ namespace
 	// start) the thread that logs writes, as before.
 	std::atomic<bool> g_writer_running{false};
 
+	// The file is open and its writer runs: the lines that come in numbers no longer go to klog (see put_everywhere).
+	std::atomic<bool> g_file_takes_lines{false};
+
 	template <typename T>
 	std::uintptr_t thread_bits(T thread)
 	{
@@ -115,7 +118,7 @@ namespace
 		full, // NOT kept: the buffer has no room (see put_line)
 	};
 
-	// Called with the lock held; writes nothing (klog gets the line from the caller, before the lock).
+	// Called with the lock held; writes nothing (klog is the caller's, before the lock).
 	put emit(const char* line, size_t len, bool urgent)
 	{
 		if (g_fd >= 0)
@@ -326,10 +329,11 @@ namespace
 		g_writer_running.store(rc == 0);
 	}
 
-	// A line (klog has it already) into the buffer. The thread that logs never writes the file while the writer thread runs: a stage line
+	// A line into the buffer. The thread that logs never writes the file while the writer thread runs: a stage line
 	// or an error wakes it; a full buffer (a burst faster than the writer) wakes it and waits for room, at most 250 ms, and leaves the
-	// line out of the file when the writer is stuck in a write the file system does not finish (the TB6 Rio case) or that time is over.
-	void put_line(const char* line, size_t len, bool urgent)
+	// line out of the file when the writer is stuck in a write the file system does not finish (the TB6 Rio case) or that time is over:
+	// false then.
+	bool put_line(const char* line, size_t len, bool urgent)
 	{
 		const unsigned long long start = ps5::log::uptime_ms();
 		bool woken = false;
@@ -344,7 +348,7 @@ namespace
 
 			if (r == put::kept)
 			{
-				return;
+				return true;
 			}
 
 			const bool writer = g_writer_running.load(std::memory_order_relaxed);
@@ -360,7 +364,7 @@ namespace
 					wake_writer();
 				}
 
-				return;
+				return true;
 			}
 
 			if (!writer)
@@ -374,7 +378,7 @@ namespace
 				guard lock;
 				g_dropped++;
 				g_flush_wanted.store(true);
-				return;
+				return false;
 			}
 
 			if (!woken)
@@ -385,6 +389,33 @@ namespace
 
 			const timespec nap{0, 500'000};
 			::nanosleep(&nap, nullptr);
+		}
+	}
+
+	// A line to the file, and to klog when klog is true or the file does not take lines (before open_file, after close_file, no room in it).
+	//
+	// klog is not free. The console writes it to its serial port (230,400 baud), and the thread that calls sceKernelDebugOutText waits for
+	// that inside the kernel, with its core busy: nothing for the first 128 characters (the port's own buffer), 43.4 us for each one after
+	// them. In 1.0's reports, on every firmware and on PS5 and Pro alike, a game thread that logs one error after the other goes on after its
+	// line's length times 43.4 us, to within 1% (Blur, GTA San Andreas, MotorStorm Pacific Rift, God of War III). So the lines that come in
+	// numbers cost the game its time:
+	//  - the RSX thread's latency line (355 characters) made a frame 9.7 ms longer every ten seconds, in every game;
+	//  - the audio thread's two lines (712) left the port two or three grains late every ten seconds (99% of 55,517 windows, 260 consoles);
+	//  - a game that looks for 1,600 files it does not have stood still for 15 s (Sleeping Dogs): the hang watch found its main thread in
+	//    here and called it a freeze.
+	// They go to the file alone now. (AI-assisted)
+	void put_everywhere(const char* line, size_t len, bool urgent, bool klog)
+	{
+		klog = klog || !g_file_takes_lines.load(std::memory_order_acquire);
+
+		if (klog)
+		{
+			sceKernelDebugOutText(0, line); // one line at a time; the text ends with '\n'
+		}
+
+		if (!put_line(line, len, urgent) && !klog)
+		{
+			sceKernelDebugOutText(0, line);
 		}
 	}
 
@@ -592,9 +623,8 @@ namespace ps5::log
 			line[len - 1] = '\n';
 		}
 
-		// klog takes one line at a time; the text already ends with '\n'.
-		sceKernelDebugOutText(0, line);
-		put_line(line, static_cast<size_t>(len), lvl == level::stage || lvl == level::error);
+		const bool urgent = lvl == level::stage || lvl == level::error;
+		put_everywhere(line, static_cast<size_t>(len), urgent, urgent);
 	}
 
 	void stage(const char* fmt, ...)
@@ -637,7 +667,7 @@ namespace ps5::log
 		va_end(args);
 	}
 
-	void raw(const char* line)
+	static void formatted(const char* line, bool klog)
 	{
 		const size_t len = std::strlen(line);
 
@@ -648,8 +678,7 @@ namespace ps5::log
 
 		if (line[len - 1] == '\n')
 		{
-			sceKernelDebugOutText(0, line);
-			put_line(line, len, false);
+			put_everywhere(line, len, false, klog);
 			return;
 		}
 
@@ -658,8 +687,17 @@ namespace ps5::log
 		std::memcpy(copy, line, n);
 		copy[n] = '\n';
 		copy[n + 1] = '\0';
-		sceKernelDebugOutText(0, copy);
-		put_line(copy, n + 1, false);
+		put_everywhere(copy, n + 1, false, klog);
+	}
+
+	void raw(const char* line)
+	{
+		formatted(line, true);
+	}
+
+	void to_file(const char* line)
+	{
+		formatted(line, false);
 	}
 
 	bool try_raw(const char* line)
@@ -750,6 +788,7 @@ namespace ps5::log
 		}
 		give_io();
 		start_writer();
+		g_file_takes_lines.store(g_writer_running.load(), std::memory_order_release);
 		std::free(carry);
 
 		if (!g_writer_running.load())
@@ -792,6 +831,8 @@ namespace ps5::log
 
 	void close_file()
 	{
+		g_file_takes_lines.store(false, std::memory_order_release); // every line to klog again: the title is ending
+
 		// The lines kept and the file's end in one step, as the writer (no other thread writes to the descriptor while it closes).
 		take_io();
 		int fd = -1;

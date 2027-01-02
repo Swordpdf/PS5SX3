@@ -92,6 +92,7 @@ namespace ps5::install
 
 		virtual bool failed() const = 0;
 		virtual std::string error() const = 0; // the first failure, for the log
+		virtual bool no_room() const { return false; } // it failed because the storage has no room for more
 		virtual counters count() const = 0;
 
 		// For the line at the end of the install: what was written, and what the console's calls took.
@@ -121,6 +122,12 @@ namespace ps5::install
 		u32 retry_ms = 10000;        // a helper that did not answer is not asked again before this (the title writes meanwhile)
 		usz max_piece = 8u << 20;    // the most data a write message carries (the helper may ask for less)
 		u64 window = 64ull << 20;    // the bytes the title may have sent and not seen written (one piece a lane: 4 x 8 MiB)
+
+		// PS5SX3: the title's root by the name the helper has for it (the title's /app0 is a folder of /data there); empty: `title_root` below.
+		// Only a helper of this root is used: two of them run when one was started for another folder (sent by an autoloader, it works on the
+		// folder of the installed title, while PS5SX3 runs from /data/rpcs3), the first holds `port`, the other `spare_port`, and the paths
+		// are sent without the root. (AI-assisted)
+		std::string root;
 	};
 
 	// The helper's writer is used for the installs from now on (the launcher calls this when ps5.yml lets the PS5SX3 Helper run):
@@ -147,10 +154,23 @@ namespace ps5::install
 	// helper's does not. Not answered (`why` set) when the helper is not used, does not answer or is older than version 6.
 	ps5::hdd0::helper_fs helper_fs_info(const std::string& path, std::string& why);
 
+	// The helper makes these folders where they are not there (write_service.h WS_ROOTS), open to the title: the top of extended storage takes
+	// no folder from a title, while one that is there and open is the title's to use. False (`why` set) when it did not. (AI-assisted)
+	bool helper_makes_folders(const std::vector<std::string>& folders, std::string& why);
+
 	// PS5SX3 TB19.8: the console's own storage (/data) as the helper sees it: its free bytes, -1 when the helper does not answer. A title's
 	// statvfs() answers 64 GB total and 16 GB free for every place on every console (TB19.7: 400 reports of 400, the console's storage
 	// too, one console's 633 GB free among them), so it is no measure of the console's room either.
 	long long console_free_bytes();
+
+	// Whether `bytes` more cannot fit on the storage `path` is on: more than the free bytes the PS5SX3 Helper counts there, less what the PS5
+	// keeps for itself once that is known (note_no_room). `words` gets the numbers, for the log. False when nobody can say (no helper).
+	// (AI-assisted)
+	bool no_room_for(const std::string& path, u64 bytes, std::string& words);
+
+	// The PS5 refused a write on the storage `path` is on for want of room: what the helper still counts as free there is what the PS5 keeps
+	// for itself (1 to 5 GB on most consoles seen; more than 8 GB is not taken for that), for no_room_for in this run. Logged. (AI-assisted)
+	void note_no_room(const std::string& path);
 
 	// PS5SX3 TB12.1: whether the title's own files go through the helper too (title_files() as fs's remote writer) while use_helper() names
 	// one. Off by default (ps5.yml "Helper File Writes"); package installs and savestates use the helper either way.

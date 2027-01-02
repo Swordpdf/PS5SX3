@@ -257,7 +257,14 @@ error_code sys_mmapper_allocate_fixed_address(ppu_thread& ppu)
 
 	sys_mmapper.warning("sys_mmapper_allocate_fixed_address()");
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): shared memory can be mapped here as in the areas of sys_mmapper_allocate_address. Without mapping_comp
+	// sys_mmapper_map_shared_memory refuses it (CELL_EINVAL), and the game writes to an address where there is no memory: Jet Set Radio,
+	// Darkstalkers Resurrection, BlazeRush, Venetica, Risen 2, Captain Morgane.
+	if (!vm::map(0xB0000000, 0x10000000, vm::mapping_comp | vm::block_size_1m))
+#else
 	if (!vm::map(0xB0000000, 0x10000000, SYS_MEMORY_PAGE_SIZE_1M))
+#endif
 	{
 		return CELL_EEXIST;
 	}

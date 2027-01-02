@@ -604,6 +604,16 @@ error_code sceNpInit(u32 poolsize, vm::ptr<void> poolptr)
 		return SCE_NP_ERROR_INSUFFICIENT_BUFFER;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (g_cfg.net.psn_status == np_psn_status::psn_rpcn)
+	{
+		// RPCS3-PS5 (AI-assisted): init_NP() waits for the sign-in to RPCN: a second when the server answers, 9 s and more when it does not. The
+		// thread sleeps meanwhile, so that the game's others get its turn, for which they waited in 5 of 1.0's freeze reports (4 consoles). A
+		// game that signs in on the thread that draws still stands still.
+		lv2_obj::sleep(*cpu_thread::get_current<ppu_thread>());
+	}
+#endif
+
 	nph.init_NP(poolsize, poolptr);
 	nph.is_NP_init = true;
 

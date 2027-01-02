@@ -43,6 +43,8 @@
 #include <ps5/kernel.h>
 #include <ps5/klog.h>
 
+#include "sys_calls.h"
+
 int sceKernelSendNotificationRequest(int32_t device, void *req, size_t size, int32_t blocking);
 int sceKernelSetProcessName(const char *name);
 

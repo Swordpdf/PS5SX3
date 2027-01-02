@@ -7,6 +7,7 @@
 #include "Core/RSXReservationLock.hpp"
 #include "Emu/Memory/vm_reservation.h"
 #ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_frameprof.h"
 #include "ps5/video/ps5_rsx_fast.h"
 #endif
@@ -477,7 +478,15 @@ namespace rsx
 				return true;
 			}
 
-			m_fifo_pos += 4;
+			// PS5SX3 (AI-assisted, 2026-12-31): from the packet's last argument on to the next header. Not when set_get() has put the position on a
+			// header while the packet ran (a method's recover_fifo(), a GET the game set): the step then went one word past the restore point, and
+			// the retry ran that header's argument as a command. 1.0's reports: WWE '13 with the restore point 0x6b4f65c and the first retry at
+			// 0x6b4f660; Resistance with an argument 1, a jump to 0, and "RET found without corresponding CALL" (0x98c) in every second retry.
+			if (m_fifo_pos != m_next_cmd_entry)
+			{
+				m_fifo_pos += 4;
+			}
+
 			return false;
 		}
 
@@ -657,8 +666,12 @@ namespace rsx
 					}
 					else
 					{
+						// Rewind to the header so read_unsafe() resumes from the first argument
+						// (it pre-increments both the FIFO position and the method register)
 						data.reg = FIFO_EMPTY;
-						m_command_reg = m_cmd & 0xfffc;
+						m_fifo_pos -= 4;
+						m_command_inc = ((m_cmd & RSX_METHOD_NON_INCREMENT_CMD_MASK) == RSX_METHOD_NON_INCREMENT_CMD) ? 0 : 4;
+						m_command_reg = (m_cmd & 0xfffc) - m_command_inc;
 						m_remaining_commands++;
 					}
 
@@ -870,10 +883,41 @@ namespace rsx
 #endif
 		FIFO::register_pair command;
 #ifdef RPCS3_PLATFORM_PS5
+		const u32 ps5_position = fifo_ctrl->get_pos();
+
 		if (!ps5_next_packet || !fifo_ctrl->ps5_read_header_cached(command, ps5_inline_reads))
 #endif
 		fifo_ctrl->read(command);
 		const auto cmd = command.reg;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted), Ridge Racer 7: directly behind the wait at a frame's end (last_sema_cmd is the wait's first argument) stands the
+		// jump into the next frame. If the RSX comes to it so late that the game has built another frame over it, the RSX goes there all the same
+		// (ps5_title_quirks.h frame_end_jumps), as on a PS3, whose RSX has read the jump long before.
+		if (ps5_frame_end && cmd != FIFO::FIFO_EMPTY && ps5_position == last_sema_cmd + 8 && last_sema_addr == label_addr + ps5::quirks::k_frame_end_label) [[unlikely]]
+		{
+			const u32 put = ctrl->put & ~3, word = fifo_ctrl->last_cmd();
+
+			if (const u32 next = ps5_frame_end->next(ps5_position, put, word); next != ps5::quirks::frame_end_jumps::none)
+			{
+				if (ps5_frame_end_lost++ < 20)
+				{
+					ps5::log::warning("RSX", "the jump at the end of a frame (0x%x) was overwritten with 0x%x when the RSX came to it, %llu us after it had last looked for work: on with the next frame at 0x%x (PUT 0x%x)",
+						ps5_position, word, static_cast<unsigned long long>(get_system_time() - ps5_idle_look), next, put);
+				}
+
+				last_known_code_start = next;
+				fifo_ctrl->set_get(next);
+				return;
+			}
+
+			if (ps5_frame_end->known() && !std::exchange(ps5_frame_end_told, true))
+			{
+				ps5::log::info("RSX", "the frames' two command buffers begin at 0x%x and 0x%x: known, a jump between them that is overwritten is made good",
+					ps5_frame_end->buffer[0], ps5_frame_end->buffer[1]);
+			}
+		}
+#endif
 
 		if (cmd & (0xffff0000 | RSX_METHOD_NON_METHOD_CMD_MASK)) [[unlikely]]
 		{
@@ -900,6 +944,7 @@ namespace rsx
 					performance_counters.FIFO_idle_timestamp = get_system_time();
 					performance_counters.state = FIFO::state::empty;
 #ifdef RPCS3_PLATFORM_PS5
+					ps5_idle_look = performance_counters.FIFO_idle_timestamp;
 					ps5_publish_idle(true); // PS5SX3 TB19: rsx_busy (an empty-FIFO stretch begins)
 #endif
 				}
@@ -907,7 +952,8 @@ namespace rsx
 				{
 #ifdef RPCS3_PLATFORM_PS5
 					// Yield (upstream), a burst of PAUSE, or a short sleep once idle long enough: ps5.yml "RSX Idle" (ps5/platform/ps5_timing.h).
-					const u64 idle_us = get_system_time() - performance_counters.FIFO_idle_timestamp;
+					ps5_idle_look = get_system_time();
+					const u64 idle_us = ps5_idle_look - performance_counters.FIFO_idle_timestamp;
 
 					// TB13: once per idle stretch of 6 s or more, what the FIFO and the PPU threads look like (RSXThread.cpp).
 					if (idle_us >= 6'000'000 && ps5_empty_fifo_reported != performance_counters.FIFO_idle_timestamp) [[unlikely]]
@@ -916,6 +962,7 @@ namespace rsx
 						ps5_report_long_empty_fifo(idle_us);
 					}
 
+					ps5_idle_page_locks(performance_counters.FIFO_idle_timestamp, idle_us); // PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp
 					ps5_rsx_idle(idle_us);
 #else
 					std::this_thread::yield();
@@ -955,6 +1002,13 @@ namespace rsx
 						ps5_publish_idle(true); // PS5SX3 TB19: rsx_busy (a jump-to-self stretch begins)
 #endif
 					}
+#ifdef RPCS3_PLATFORM_PS5
+					else
+					{
+						// PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp
+						ps5_idle_page_locks(performance_counters.FIFO_idle_timestamp, get_system_time() - performance_counters.FIFO_idle_timestamp);
+					}
+#endif
 
 					performance_counters.state = FIFO::state::spinning;
 				}

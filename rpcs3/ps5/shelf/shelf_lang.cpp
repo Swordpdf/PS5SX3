@@ -426,7 +426,7 @@ namespace shelf
 		const lang_formats& to = formats(l);
 		std::vector<std::string_view> parts;
 
-		for (const char* lang_formats::*field : {&lang_formats::problem_licence, &lang_formats::start_firmware, &lang_formats::problem_licence_wrong})
+		for (const char* lang_formats::*field : {&lang_formats::problem_licence, &lang_formats::start_firmware, &lang_formats::problem_licence_wrong, &lang_formats::start_incomplete})
 		{
 			if (!parts_of(en.*field, english, parts) || parts.size() > 2)
 			{

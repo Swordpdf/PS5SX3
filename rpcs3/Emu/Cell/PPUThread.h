@@ -361,6 +361,12 @@ public:
 	} syscall_history;
 
 	static constexpr u32 syscall_history_max_size = 2048;
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): without "PPU Calling History" too, a thread keeps its last calls with their arguments and results (upstream: the
+	// last one, without arguments), and a fatal error's dump prints them: what a game that stops on a bad pointer asked for before, and what
+	// it got, is in neither its registers nor its call stack. 3.6 KB a thread, and a call writes 56 bytes instead of 24.
+	static constexpr u32 syscall_history_ps5_size = 64;
+#endif
 
 	struct hle_func_call_with_toc_info_t
 	{
@@ -388,6 +394,9 @@ public:
 	ppu_thread* next_cpu{}; // LV2 sleep queues' node link
 	ppu_thread* next_ppu{}; // LV2 PPU running queue's node link
 	bool ack_suspend = false;
+#ifdef RPCS3_PLATFORM_PS5
+	u64 ps5_ack_time = 0; // PS5SX3: when ack_suspend was set (lv2_obj::schedule_all)
+#endif
 
 	be_t<u64>* get_stack_arg(s32 i, u64 align = alignof(u64));
 	void exec_task();

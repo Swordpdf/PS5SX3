@@ -1,0 +1,9 @@
+# Sonic Generations (BLES01236, the European release). Shipped with the title: the launcher writes these into the game's custom configuration, with the
+# options chosen for the game over them; a configuration file you made yourself is never replaced.
+# PS5SX3 1.0: 12 of the 15 consoles that started this game (BLES01236, BLUS30612, NPUB30715) sent a crash "Unknown STOP code: 0x0" on an SPU
+# thread, and nobody played it longer than 557 s: the game's own job system stops itself (RPCS3 issue #13072). Its jobs depend on how long
+# a DMA transfer takes on a PS3, here it is there at once. With this option every other transfer waits a moment ("Delay each odd MFC
+# command" in RPCS3); RPCS3's config database sets it for BLES01236 since upstream PR #19873, whose new version of the option this build
+# has (in 1.0 the option stopped the SPU recompiler: three starts with it, no picture). Not run on a PS5 with it yet.
+Core:
+  MFC Commands Shuffling Limit: 1

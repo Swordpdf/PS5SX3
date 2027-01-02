@@ -972,6 +972,9 @@ static int read_layout(disc_service *s, const char *key_path, disc_layout *L) {
     memset(L, 0, sizeof(*L));
     uint8_t key[16];
     if (!read_disc_key(key_path, key)) {
+        char look[160];
+        disc_key_look(key_path, look, sizeof(look)); /* (version 32: 81 consoles had such a file with 1.0, and no log said what it was) */
+        hlog("the key file is not a key: %s", look);
         fail(s, "key_unreadable", key_path);
         return 0;
     }
@@ -1335,6 +1338,142 @@ static void key_names(const disc_service *s, const char *dir, char k[6][700]) {
     }
 }
 
+/* ---- Version 32: the disc's key under any name (AI-assisted) ----
+ * Key files are named after the game and its region where they come from ("Gran Turismo 5 (Europe) (En,Fr,...).dkey"), and people put all the
+ * keys they have in at once. A disc's key was only taken under its three names in the games folder, though: 83 consoles with PS5SX3 1.0 said
+ * "this disc needs its disc key" with more than 300 files in that folder. So every key file is tried, as the shelf does for a disc image
+ * (Loader/ISO_keys.h). The disc itself says which is its own: its EBOOT.BIN must come out as an executable (and read_layout checks the key once
+ * more on the disc's sectors). */
+enum { KEYS_AGAIN_MS = 10000, KEYS_LATER_MS = 60000, KEYS_EAGER_MS = 15 * 60000 }; /* looked through again this often; after 15 minutes: this */
+
+static int is_key_file(const char *name) {
+    static const char *const ext[] = {".dkey", ".key", ".dkey.txt", ".key.txt"}; /* (.txt: Windows hides it) */
+    const size_t len = strlen(name);
+    if (name[0] == '.') return 0; /* (a Mac's "._" files) */
+    for (size_t i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
+        const size_t e = strlen(ext[i]);
+        if (len > e && !strcasecmp(name + len - e, ext[i])) return 1;
+    }
+    return 0;
+}
+
+/* A folder of keys: "keys", "Dkey", "Disc Keys (TXT)". */
+static int named_after_keys(const char *name) {
+    for (; *name; name++)
+        if (!strncasecmp(name, "key", 3)) return 1;
+    return 0;
+}
+
+/* The key in `path` opens the disc: what EBOOT.BIN starts with comes out as an executable. (The sector's number is in the last 4 bytes of the
+ * IV alone, so the first 12 come out right without it.) */
+static int key_fits(const disc_service *s, const char *path) {
+    static const uint8_t iv[16];
+    uint8_t key[16], out[16];
+    aes_dec_t aes;
+    if (!s->exe_head_read || !read_disc_key(path, key)) return 0;
+    aes_dec_init(&aes, key);
+    aes_cbc_dec(&aes, iv, s->exe_head, out, sizeof(out));
+    return iso_plain_executable(out, sizeof(out));
+}
+
+static uint64_t mark_add(uint64_t h, const void *data, size_t n) {
+    for (const unsigned char *p = data; n--; p++) h = (h ^ *p) * 1099511628211ull;
+    return h;
+}
+
+/* A file as it is now, by its name, size and time (0: not there). */
+static uint64_t file_mark(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    const int64_t v[2] = {(int64_t)st.st_size, (int64_t)st.st_mtime};
+    return mark_add(mark_add(1469598103934665603ull, path, strlen(path)), v, sizeof(v)) | 1;
+}
+
+/* The files under the disc's own names as they are now, by what they hold too (0: none there). */
+static uint64_t named_mark(const disc_service *s) {
+    char k[6][700];
+    uint64_t sum = 0;
+    key_names(s, s->games_dir[0] ? s->games_dir : g_paths.games, k);
+    for (int i = 0; i < 6; i++) {
+        uint8_t b[64];
+        size_t n = 0;
+        const uint64_t mark = k[i][0] ? file_mark(k[i]) : 0;
+        if (mark) sum += mark_add(mark, b, read_small_file(k[i], b, sizeof(b), &n) ? n : 0) | 1;
+    }
+    return sum;
+}
+
+/* The key files of `dir`, and (`top`) of its folders named after keys: counted, and with `trying` tried until one fits (s->key_found). */
+typedef struct { uint64_t sum; unsigned files; } key_list;
+
+static int keys_in(disc_service *s, const char *dir, int top, int trying, key_list *l) {
+    DIR *d = opendir(dir);
+    const struct dirent *e;
+    int found = 0;
+    if (!d) return 0;
+    while (!found && !g_helper_stop && (e = readdir(d)) != NULL) {
+        char p[1200];
+        const int key = is_key_file(e->d_name);
+        if (e->d_name[0] == '.' || (!key && !(top && named_after_keys(e->d_name)))) continue;
+        if ((size_t)snprintf(p, sizeof(p), "%s/%s", dir, e->d_name) >= sizeof(p)) continue;
+        if (path_is_dir(p)) {
+            if (top) found = keys_in(s, p, 0, trying, l);
+        } else if (key) {
+            l->files++;
+            if (!trying) {
+                l->sum += file_mark(p);
+            } else if (key_fits(s, p)) {
+                snprintf(s->key_found, sizeof(s->key_found), "%s", p);
+                found = 1;
+            }
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+/* All the folders a key may be in: the games folder first, then the title's game folders, RPCS3's folder for keys, and the drives' tops. */
+static int keys_walk(disc_service *s, int trying, key_list *l) {
+    static char dir[HELPER_MAX_GAME_FOLDERS + 24][600]; /* (the disc service's thread alone looks here) */
+    const char *mnt = g_helper_mnt_dir ? g_helper_mnt_dir : "/mnt";
+    int n = 0, found = 0;
+    snprintf(dir[n++], 600, "%s", s->games_dir[0] ? s->games_dir : g_paths.games);
+    snprintf(dir[n++], 600, "%s", g_paths.games);
+    n += helper_game_folders(g_paths.folders_file, g_paths.root, dir + n, HELPER_MAX_GAME_FOLDERS);
+    snprintf(dir[n++], 600, "%s/data/redump", g_paths.root);
+    for (int i = 0; i < 8; i++) snprintf(dir[n++], 600, "%s/usb%d", mnt, i);
+    for (int i = 0; i < 10; i++) snprintf(dir[n++], 600, "%s/ext%d", mnt, i);
+    memset(l, 0, sizeof(*l));
+    for (int i = 0; i < n && !found; i++) {
+        int seen = 0;
+        for (int k = 0; k < i && !seen; k++) seen = !strcmp(dir[k], dir[i]);
+        if (!seen) found = keys_in(s, dir[i], 1, trying, l);
+    }
+    return found;
+}
+
+/* The disc's key under another name, or NULL. The files are read only when one is new or has changed since they were tried on this disc; how soon
+ * they are looked for again follows from how long the look took (a slow drive with thousands of files). */
+static const char *any_key(disc_service *s) {
+    if (!s->exe_head_read) return NULL;
+    if (s->key_found[0] && key_fits(s, s->key_found)) return s->key_found;
+    s->key_found[0] = 0;
+    key_list l;
+    const uint64_t t0 = plat_now_ms();
+    keys_walk(s, 0, &l);
+    const uint64_t now = plat_now_ms();
+    uint64_t wait = (now - t0) * 50;
+    const uint64_t least = now - s->keys_since_ms < KEYS_EAGER_MS ? KEYS_AGAIN_MS : KEYS_LATER_MS;
+    if (wait < least) wait = least;
+    s->keys_at_ms = now + wait;
+    if (!l.files || l.sum == s->keys_sum) return NULL;
+    s->keys_sum = l.sum;
+    const int found = keys_walk(s, 1, &l);
+    hlog("the disc's key under another name: %u key file(s) tried in %.1f s, %s%s", l.files, (double)(plat_now_ms() - now) / 1000.0,
+         found ? "this one opens the disc: " : "none of them opens the disc", found ? s->key_found : "");
+    return found ? s->key_found : NULL;
+}
+
 /* Version 11: the game is in `dir` already: its copy (done, or one that stopped), or its disc image. */
 static int game_in(const char *dir, const char *folder) {
     char p[900];
@@ -1584,8 +1723,12 @@ static void needs_key(disc_service *s) {
     s->st.launch[0] = 0;
     set_state(s, DS_NEEDS_KEY);
     s->phase = SV_WAIT_KEY;
-    hlog("the disc is encrypted and its key is not in the games folder: waiting for %s (or %s) in %s", s->st.key_name, s->st.key_alt, s->games_dir);
-    hnotify("PS5SX3: this PS3 disc needs its disc key. Put %s (or %s) in %s/", s->st.key_name, s->st.key_alt, s->games_dir);
+    hlog("the disc is encrypted and its key is not in the games folder: waiting for %s (or %s) in %s%s", s->st.key_name, s->st.key_alt, s->games_dir,
+         s->exe_head_read ? ", or for a key file under any name" : "");
+    if (s->exe_head_read) /* version 32 */
+        hnotify("PS5SX3: this PS3 disc needs its disc key (a .dkey file, any name): put it in %s/ or at the top of a USB drive", s->games_dir);
+    else
+        hnotify("PS5SX3: this PS3 disc needs its disc key. Put %s (or %s) in %s/", s->st.key_name, s->st.key_alt, s->games_dir);
 }
 
 /* TB18.1: a tree of ours removed (the finished copy a copy made again replaced): no link followed, nothing outside it touched. */
@@ -1854,6 +1997,14 @@ static void handle_disc_body(disc_service *s, int fresh) {
     s->choice = choice_now(s, &at);
     s->st.choice_at = s->choice != DISC_CHOICE_NONE ? at : 0;
     const int enc = disc_enc(s);
+    if (fresh) { /* version 32: another disc, or this one in again: every key file is new to it */
+        s->key_found[0] = 0;
+        s->keys_sum = 0;
+        s->keys_since_ms = plat_now_ms();
+    }
+    s->exe_head_read = enc > 0 && (s->table_only ? table_read((const iso_tree_t *)s->table, "PS3_GAME/USRDIR/EBOOT.BIN", s->exe_head, 16, &n) && n == 16 :
+                                                   disc_executable_head(s->root, s->exe_head));
+    s->st.key_any = s->exe_head_read;
     hlog("the disc's EBOOT.BIN: %s", enc > 0 ? "encrypted (the disc needs its key)" : enc == 0 ? "readable" : "not found");
     char launch[300] = "";
     const int fin = find_finished(s, enc, launch, sizeof(launch));
@@ -1918,6 +2069,14 @@ static void handle_disc_body(disc_service *s, int fresh) {
     snprintf(g.iso, sizeof(g.iso), "%s/%s.iso", games, s->st.folder);
     key_names(s, games, g.key);
     const char *key = find_key(&g);
+    if (enc > 0) { /* version 32: the key under one of its names, unless it is not the disc's and one that is lies there under any name */
+        s->named_mark = named_mark(s);
+        const char *fits = NULL;
+        for (int i = 0; i < 6 && !fits; i++)
+            if (g.key[i][0] && key_fits(s, g.key[i])) fits = g.key[i];
+        if (!fits) fits = any_key(s);
+        if (fits) key = fits;
+    }
 
     if (a == DA_DRIVE) {
         /* Version 12: played from the drive (an encrypted disc needs its key for that too) */
@@ -1955,6 +2114,8 @@ static void handle_disc_body(disc_service *s, int fresh) {
 static void handle_disc(disc_service *s, int fresh) {
     handle_disc_body(s, fresh);
     if (s->st.state == DS_COPYING || s->st.state == DS_DECRYPTING) s->phase = SV_DONE;
+    /* version 32: a file that is not the disc's key, or not a key, is not the end: the disc waits for another one */
+    if (s->st.state == DS_ERROR && !strncmp(s->st.error, "key_", 4) && s->exe_head_read) s->phase = SV_WAIT_KEY;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2125,12 +2286,14 @@ void disc_service_init(disc_service *s) {
     write_state(s, 1); /* (what a helper before this one wrote is over) */
 }
 
-/* An encrypted disc waits for its key: the key file put in the games folder (its three names). */
+/* An encrypted disc waits for its key: the key file put in the games folder (its three names). Version 32: a file there is taken once it stays
+ * the same from one look to the next (one that is still being sent over the network was read half written, and the disc then stayed stopped),
+ * and a key under any other name is looked for too, less often. */
 static unsigned wait_key(disc_service *s) {
-    char k[6][700];
-    key_names(s, s->games_dir[0] ? s->games_dir : g_paths.games, k);
-    int there = 0;
-    for (int i = 0; i < 6 && !there; i++) there = k[i][0] && path_exists(k[i]);
+    const uint64_t named = named_mark(s);
+    int there = named && named != s->named_mark && named == s->named_seen;
+    s->named_seen = named;
+    if (!there && s->exe_head_read && plat_now_ms() >= s->keys_at_ms) there = any_key(s) != NULL;
     if (there) {
         hlog("the disc key is there now");
         handle_disc(s, 0);

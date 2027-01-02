@@ -154,6 +154,11 @@ CellError lv2_event_queue::send(lv2_event event, bool* notified_thread, lv2_even
 		return CELL_ENOTCONN;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	const auto sender = cpu_thread::get_current();
+	ps5_notes.add(get_system_time(), sender ? sender->id : 0, std::get<1>(event), !pq && !sq && events.size() >= this->size + 0u);
+#endif
+
 	if (!pq && !sq)
 	{
 		if (events.size() < this->size + 0u)
@@ -867,3 +872,83 @@ error_code sys_event_port_send(u32 eport_id, u64 data1, u64 data2, u64 data3)
 
 	return CELL_OK;
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): the PPU threads that wait for an event without a time limit, with what came into their queues, and for the main
+// thread the memory its registers point to (ps5/platform/ps5_event_notes.h), for rsx::thread::ps5_report_long_empty_fifo.
+std::vector<std::string> sys_event_ps5_wait_lines()
+{
+	std::vector<std::string> lines;
+	u32 threads = 0;
+
+	idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu)
+	{
+		const char* const func = ppu.current_function;
+
+		if (!func || func != "sys_event_queue_receive"sv || ppu.syscall_args[2] || threads >= 12)
+		{
+			return;
+		}
+
+		const auto queue = idm::check_unlocked<lv2_obj, lv2_event_queue>(static_cast<u32>(ppu.syscall_args[0]));
+
+		if (!queue)
+		{
+			return;
+		}
+
+		// Tried only: this report must not wait for anything
+		std::unique_lock lock(queue->mutex, std::try_to_lock);
+
+		if (!lock)
+		{
+			return;
+		}
+
+		threads++;
+
+		bool in_line = false;
+
+		for (const ppu_thread* waiting = queue->pq; waiting; waiting = waiting->next_cpu)
+		{
+			in_line |= waiting == &ppu;
+		}
+
+		const u64 since = ppu.start_time;
+
+		lines.push_back(fmt::format("PS5:   %s at the event queue 0x%x for %.1f ms%s, %u of %u events in it: %s", ppu.get_name(), queue->id,
+			since ? static_cast<s64>(get_guest_system_time() - since) / 1000. : 0., in_line ? "" : " (an event has come for it, but it has not gone on)",
+			::size32(queue->events), +queue->size, queue->ps5_notes.text(get_system_time())));
+
+		if (id != ppu_thread::id_base)
+		{
+			return;
+		}
+
+		std::string line = "PS5:     its registers r14 to r31:";
+
+		for (u32 i = 14; i < 32; i++)
+		{
+			fmt::append(line, " %x", ppu.gpr[i]);
+		}
+
+		lines.push_back(std::move(line));
+
+		const auto readable = [](u32 addr, u32 size) { return vm::check_addr(addr, vm::page_readable, size); };
+
+		for (const u32 addr : ps5::objects_held(ppu.gpr, readable, [](u32 addr) -> u64 { return vm::read64(addr); }))
+		{
+			line = fmt::format("PS5:     memory at 0x%08x:", addr);
+
+			for (u32 i = 0; i < 8; i++)
+			{
+				fmt::append(line, " %08x", vm::read32(addr + i * 4));
+			}
+
+			lines.push_back(std::move(line));
+		}
+	});
+
+	return lines;
+}
+#endif

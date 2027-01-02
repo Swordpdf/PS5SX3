@@ -93,6 +93,7 @@ namespace ps5::spuprof
 {
 	void set_ir_dump(const std::string& path);
 }
+bool ps5_spu_ir_wanted(); // a path is set: only then is a program written out as text (upstream RPCS3 2aed37824)
 void ps5_spu_ir_dump(const std::string& text);
 
 // m35: ps5.yml "SPU Fast Returns" (true or false, the default). In RPCS3's Safe block size (the default) the code after an SPU call is a

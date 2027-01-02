@@ -417,9 +417,8 @@ namespace rsx
 	 * Returns <src_w, src_h, dst_w, dst_h>
 	 */
 	template <typename SurfaceType>
-	std::tuple<u16, u16, u16, u16> get_transferable_region(const SurfaceType* surface)
+	std::tuple<u16, u16, u16, u16> get_transferable_region(const SurfaceType* surface, const SurfaceType* src) // PS5SX3: src, see init_transfer
 	{
-		auto src = static_cast<const SurfaceType*>(surface->old_contents[0].source);
 		auto area1 = src->get_normalized_memory_area();
 		auto area2 = surface->get_normalized_memory_area();
 

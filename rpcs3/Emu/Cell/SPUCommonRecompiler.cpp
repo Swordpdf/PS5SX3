@@ -31,8 +31,13 @@
 #include "util/sysinfo.hpp"
 
 #ifdef RPCS3_PLATFORM_PS5
+#include "Crypto/unself.h"
+#include "Emu/VFS.h"
+#include "Loader/ELF.h"
 #include "ps5/filesystem/ps5_cache_full.h"
+#include "ps5/platform/ps5_spu_reach.h"
 #include "ps5/platform/ps5_title_quirks.h"
+#include "ps5/platform/ps5_spu_known_blocks.h"
 #include <chrono>
 #include <thread>
 #endif
@@ -837,6 +842,101 @@ extern void utilize_spu_data_segment(u32 vaddr, const void* ls_data_vaddr, u32 s
 	g_fxo->get<spu_cache>().precompile_funcs.push(std::move(obj));
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): for the games of ps5_spu_known_blocks.h, adds to `list`, what is built before the game starts, the blocks of an SPU
+// program that the building in spu_cache::initialize leaves out: those known from the game's logs, and all that comes in a function behind the block
+// at which the building gives it up.
+static void add_known_spu_blocks(std::deque<spu_program>& list, const spu_cache::precompile_data_t& program)
+{
+	const auto blocks = program.funcs.empty() ? std::span<const u32>{} : ps5::spu_known::blocks(Emu.GetTitleID(), program.funcs.front());
+
+	if (blocks.empty())
+	{
+		return;
+	}
+
+	const auto analyser = spu_recompiler_base::make_fast_llvm_recompiler();
+
+	// The program alone in local storage, as for the building
+	std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
+	const std::span<const u8> code{reinterpret_cast<const u8*>(ls.data()), SPU_LS_SIZE};
+
+	for (usz i = 0; i < program.inst_data.size(); i++)
+	{
+		ls[program.vaddr / 4 + i] = std::bit_cast<be_t<u32>>(program.inst_data[i]);
+	}
+
+	// The analyser writes about every block it sees, and sees these again when they are built
+	const logs::level level = spu_log.enabled.exchange(logs::level::fatal);
+
+	std::vector<bool> done(ls.size());
+	u32 behind = 0;
+	u32 known = 0;
+
+	for (usz i = 0; i < program.funcs.size(); i++)
+	{
+		const u32 end = i + 1 < program.funcs.size() ? program.funcs[i + 1] : SPU_LS_SIZE;
+
+		// The building makes a function's first block and goes on behind a call
+		bool given_up = false;
+
+		for (u32 addr = program.funcs[i]; addr < end && spu_thread::is_exec_code(addr, code, 0, true);)
+		{
+			spu_program block = analyser->analyse(ls.data(), addr);
+
+			if (block.data.empty())
+			{
+				break;
+			}
+
+			done[addr / 4] = true;
+			addr += ::size32(block.data) * 4;
+
+			if (given_up)
+			{
+				list.push_back(std::move(block));
+				behind++;
+			}
+
+			const auto last = g_spu_itype.decode(ls[addr / 4 - 1]);
+
+			if (last != spu_itype::BRSL && last != spu_itype::BRASL && last != spu_itype::BISL && last != spu_itype::SYNC)
+			{
+				given_up = true;
+
+				// What is jumped to begins behind the padding
+				while (addr < end && (ls[addr / 4] == 0x200000u || (ls[addr / 4] & 0xffffff80) == 0x40200000u))
+				{
+					addr += 4;
+				}
+			}
+		}
+	}
+
+	for (const u32 entry : blocks)
+	{
+		const u32 addr = ps5::spu_known::address(entry);
+		const u32 size = ps5::spu_known::size(entry);
+		const auto last = g_spu_itype.decode(ls[addr / 4 + size - 1]);
+
+		// Of the other program or release: no jump or call where the block would end
+		if (done[addr / 4] || (!(last & spu_itype::branch) && last != spu_itype::SYNC) || !spu_thread::is_exec_code(addr, code, 0, true))
+		{
+			continue;
+		}
+
+		if (spu_program block = analyser->analyse(ls.data(), addr); block.data.size() == size)
+		{
+			list.push_back(std::move(block));
+			known++;
+		}
+	}
+
+	spu_log.enabled = level;
+	spu_log.success("PS5: of the SPU program with its first function at 0x%05x %u blocks known from logs and %u more are built before the game starts", program.funcs.front(), known, behind);
+}
+#endif
+
 // For SPU cache validity check
 static u16 calculate_crc16(const uchar* data, usz length)
 {
@@ -969,6 +1069,93 @@ void spu_cache::add(const spu_program& func)
 #endif
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted): adds the SPU programs in a firmware library's SPU images to `list`, as the game will run them (SPU Block Size Safe: a
+// program ends where the code calls or jumps away). They are found by following the code: from every function that is called, on to what a
+// program calls or jumps to outside itself, and to where a call comes back.
+static void add_firmware_spu_programs(std::deque<spu_program>& list, const std::string& path)
+{
+	const ppu_prx_object library{decrypt_self(fs::file{path})};
+	const auto analyser = spu_recompiler_base::make_fast_llvm_recompiler();
+
+	for (const auto& seg : library.progs)
+	{
+		const std::string_view bytes{reinterpret_cast<const char*>(seg.bin.data()), seg.bin.size()};
+
+		for (usz at = bytes.find("\177ELF"sv); at != umax; at = bytes.find("\177ELF"sv, at + 4))
+		{
+			const spu_exec_object image{fs::file{seg.bin.data() + at, seg.bin.size() - at}};
+
+			if (image != elf_error::ok)
+			{
+				continue;
+			}
+
+			std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
+			const std::span<const u8> code{reinterpret_cast<const u8*>(ls.data()), SPU_LS_SIZE};
+
+			for (const auto& prog : image.progs)
+			{
+				if (prog.p_type == 1u /* LOAD */ && prog.p_vaddr < SPU_LS_SIZE && prog.bin.size() <= SPU_LS_SIZE - prog.p_vaddr)
+				{
+					std::memcpy(reinterpret_cast<u8*>(ls.data()) + prog.p_vaddr, prog.bin.data(), prog.bin.size());
+				}
+			}
+
+			std::vector<u32> entries;
+			std::vector<bool> known(ls.size());
+
+			const auto add = [&](u32 addr)
+			{
+				if (addr < SPU_LS_SIZE && !known[addr / 4] && spu_thread::is_exec_code(addr, code, 0, true))
+				{
+					known[addr / 4] = true;
+					entries.push_back(addr);
+				}
+			};
+
+			add(image.header.e_entry);
+
+			for (const u32 addr : spu_thread::discover_functions(0, code, true, umax))
+			{
+				add(addr);
+			}
+
+			for (usz i = 0; i < entries.size(); i++)
+			{
+				const u32 entry = entries[i];
+				spu_program program = analyser->analyse(ls.data(), entry);
+				const u32 end = entry + ::size32(program.data) * 4;
+
+				for (u32 pos = entry; pos < end; pos += 4)
+				{
+					const spu_opcode_t op{ls[pos / 4]};
+					const auto type = g_spu_itype.decode(op.opcode);
+
+					for (const u32 target : op_branch_targets(pos, op))
+					{
+						if (target < entry || target >= end)
+						{
+							add(target);
+						}
+					}
+
+					if (type == spu_itype::BRSL || type == spu_itype::BRASL || type == spu_itype::BISL || type == spu_itype::SYNC || type == spu_itype::STOP)
+					{
+						add(pos + 4);
+					}
+				}
+
+				if (!program.data.empty())
+				{
+					list.push_back(std::move(program));
+				}
+			}
+		}
+	}
+}
+#endif
+
 void spu_cache::initialize(bool build_existing_cache)
 {
 	jit_write_guard jit_guard;
@@ -1028,10 +1215,28 @@ void spu_cache::initialize(bool build_existing_cache)
 
 	const bool spu_precompilation_enabled = func_list.empty() && g_cfg.core.spu_cache && g_cfg.core.llvm_precompilation;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): for a game whose first film cannot wait for it (ps5_title_quirks.h, film_decoder_ahead), the firmware's MPEG-2
+	// decoder is built with the game's own SPU code, at the first start.
+	if (spu_precompilation_enabled && build_existing_cache && ps5::quirks::film_decoder_ahead(Emu.GetTitleID()) &&
+		g_cfg.core.libraries_control.get_set().count("libvdec.sprx:lle") && g_cfg.core.spu_block_size == spu_block_size_type::safe)
+	{
+		add_firmware_spu_programs(func_list, vfs::get("/dev_flash/sys/external/libsmvd2.sprx"));
+		spu_log.always()("PS5: %u SPU programs of the firmware's film decoder are built before the game starts", func_list.size());
+	}
+#endif
+
 	if (spu_precompilation_enabled)
 	{
 		// What compiles in this case goes straight to disk
 		g_fxo->get<spu_cache>() = std::move(cache);
+
+#ifdef RPCS3_PLATFORM_PS5
+		for (const auto& sec : data_list)
+		{
+			add_known_spu_blocks(func_list, sec);
+		}
+#endif
 	}
 	else if (!build_existing_cache)
 	{
@@ -1265,10 +1470,12 @@ void spu_cache::initialize(bool build_existing_cache)
 				if (func_i < passed_count + sec.funcs.size())
 				{
 					const usz func_idx = func_i - passed_count;
+					const usz next_idx = func_idx + 1;
 					sec_addr = sec.vaddr;
 					func_addr = ::at32(sec.funcs, func_idx);
 					inst_data = { sec.inst_data.data(), sec.inst_data.size() };
-					next_func = sec.funcs.size() >= func_idx ? ::narrow<u32>(sec_addr + inst_data.size() * 4) : sec.funcs[func_idx];
+					const u32 sec_end = ::narrow<u32>(sec_addr + inst_data.size() * 4);
+					next_func = next_idx >= sec.funcs.size() ? sec_end : std::min<u32>(sec.funcs[next_idx], sec_end);
 					break;
 				}
 
@@ -2344,6 +2551,11 @@ spu_recompiler_base::~spu_recompiler_base()
 {
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5 (AI-assisted): new programs whose first code another SPU thread had just written (spu_fast::compile), for the line in dispatch()
+static atomic_t<u32> s_ps5_first_code_shared = 0;
+#endif
+
 void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 {
 	// If code verification failed from a patched patchpoint, clear it with a dispatcher jump
@@ -2421,6 +2633,9 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 #if defined(__APPLE__)
 	pthread_jit_write_protect_np(false);
 #endif
+#ifdef RPCS3_PLATFORM_PS5
+	const auto ps5_since = std::chrono::steady_clock::now();
+#endif
 	auto program = spu.jit->analyse(spu._ptr<u32>(0), spu.pc);
 #ifdef ARCH_ARM64
 	const auto func = compile_spu_llvm_with_retry(spu.jit, program);
@@ -2433,6 +2648,22 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 		spu_log.fatal("[0x%05x] Compilation failed.", spu.pc);
 		return;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): what it costs the SPU threads that a game uses programs for the first time: a line at every 64th, and at each that took 10 ms
+	{
+		static atomic_t<u64> s_programs{}, s_us{};
+
+		const u64 us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - ps5_since).count();
+		const u64 all_us = s_us.add_fetch(us);
+		const u64 programs = ++s_programs;
+
+		if (us >= 10'000 || programs % 64 == 0)
+		{
+			spu_log.notice("PS5: the SPU program at 0x%05x is new and held its thread for %u us before it ran (%u new ones, %u ms so far; %u took the code another thread had just written)", spu.pc, us, programs, all_us / 1000, s_ps5_first_code_shared.load());
+		}
+	}
+#endif
 
 	// Diagnostic
 	if (g_cfg.core.spu_block_size == spu_block_size_type::giga)
@@ -4197,6 +4428,14 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 		// Check unreachable blocks
 		limit = std::min<u32>(limit, lsa + initial_size * 4);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): one walk forward from the entry point (ps5_spu_reach.h) instead of one back from every block, which took most of
+		// a second for the large programs of GTA IV and Midnight Club, each time one was entered at a new address: the game stood still meanwhile.
+		limit = ps5::spu_reach::first_unreachable_block(m_preds, entry_point, limit, m_bits, [&](u32 addr)
+		{
+			return ::at32(result.data, (addr - lsa) / 4) != 0 && !m_targets.count(addr);
+		});
+#else
 		for (auto& pair : m_preds)
 		{
 			bool reachable = false;
@@ -4274,6 +4513,7 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 				limit = pair.first;
 			}
 		}
+#endif
 
 		result.data.resize((limit - lsa) / 4);
 
@@ -4446,6 +4686,16 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 			}
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): the program's code is complete here. The rest (register use, functions, the search for loops and atomic patterns) is for LLVM
+	// alone, and the LLVM worker does it for itself. The SPU thread did it as well when a game used a program for the first time, and threw it away: God of
+	// War III stood still for 21 s while one SPU thread did it for some 60 programs.
+	if (m_code_only && !g_cfg.core.spu_debug && m_preds.count(entry_point))
+	{
+		return result;
+	}
+#endif
 
 	// Fill block info
 	for (auto& pred : m_preds)
@@ -9398,6 +9648,19 @@ struct spu_llvm_worker
 
 	void operator()()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// After 1.0 (AI-assisted): low priority, as the workers that fill the cache at a game's boot (SPU Worker, above) and upstream's shader workers
+		// (9dd8e64) have it. The console runs threads by strict priority without time slices: a thread is not interrupted by another of the same
+		// priority. With "SPU Placement: Spread" each SPU thread has one CPU, and the compile workers may use every CPU ("Worker": 0x1fff), so an
+		// SPU thread that slept a moment can find a worker on its CPU and has to wait for it while the other SPUs go on with their job.
+		// God of War: Ascension 01.00, first starts, at the first 3D picture: its five SPUs start the picture's MLAA job within 3.3 ms of each
+		// other in all 44 starts that went on, and in 18 of the 41 that froze there; in the other 23 one of them came 3.3 to 38.7 ms late. With a
+		// full SPU cache (nothing to compile) none of 87 starts froze. (No log names the thread that had the CPU: SPUThread.cpp's ps5_look_late
+		// says from now on when an SPU comes late.) An SPU or PPU thread that wakes now takes its CPU at once, and the worker goes on when it
+		// sleeps, or on a free CPU: 10 or more of the 13 are busy in 0.2 % of 1.0's sessions.
+		thread_ctrl::scoped_priority low_prio(-1);
+#endif
+
 		// SPU LLVM Recompiler instance
 		std::unique_ptr<spu_recompiler_base> compiler;
 
@@ -9420,7 +9683,17 @@ struct spu_llvm_worker
 
 			if (set_relax_flag)
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5 (AI-assisted): the last worker with work writes what spu_cache::add() still holds. It only wrote with a later program,
+				// so when a game froze or crashed right after new programs, exactly those were not in the file: the next start built them at the
+				// same moment again and stopped there again (Warhawk: the same 40 programs in each of a console's 4 starts).
+				if (--spu_thread::g_spu_work_count == 0 && !registered)
+				{
+					g_fxo->get<spu_cache>().flush();
+				}
+#else
 				spu_thread::g_spu_work_count--;
+#endif
 				set_relax_flag = false;
 			}
 
@@ -9616,6 +9889,12 @@ struct spu_llvm
 		u32 compile_pending = 0;
 		std::vector<u8> notify_compile(worker_count);
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): no worker of the last game is left. One that died in the middle of a compile never took itself off this count,
+		// and everything that waits for the compiles' end (sys_ppu_thread_join, sys_memory_free, the RSX's label) waited its longest from then on.
+		spu_thread::g_spu_work_count = 0;
+#endif
+
 		m_workers = make_single<named_thread_group<spu_llvm_worker>>("SPUW.", worker_count);
 		auto workers_ptr = m_workers.load();
 		auto& workers = *workers_ptr;
@@ -9748,6 +10027,13 @@ using spu_llvm_thread = named_thread<spu_llvm>;
 
 struct spu_fast : public spu_recompiler_base
 {
+#ifdef RPCS3_PLATFORM_PS5
+	spu_fast()
+	{
+		m_code_only = true; // compile() uses nothing but the program's code
+	}
+#endif
+
 	virtual void init() override
 	{
 		if (!m_spurt)
@@ -9768,6 +10054,21 @@ struct spu_fast : public spu_recompiler_base
 		{
 			return nullptr;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): SPU threads with the same job meet its new programs at the same moment. Each then wrote its own copy of the code below, 32 bytes of
+		// executable memory for each instruction (over 20 MB in the first minutes of Midnight Club: Los Angeles). The first thread writes it, the others wait for that.
+		if (!add_loc->compiled && add_loc->first_run_writer.exchange(true))
+		{
+			// (a few milliseconds at the most; if nothing comes for 20 ms they write their own copy, as before)
+			for (u32 i = 0; i < 20 && !add_loc->compiled; i++)
+			{
+				add_loc->compiled.wait(nullptr, atomic_wait_timeout{1'000'000});
+			}
+
+			s_ps5_first_code_shared += add_loc->compiled ? 1 : 0;
+		}
+#endif
 
 		if (add_loc->compiled)
 		{

@@ -47,9 +47,18 @@ namespace ps5::latency
 	void add_limiter_wait_us(std::uint64_t us);
 	std::uint64_t take_limiter_wait_us();
 
+	// PS5SX3 (AI-assisted): the presents one of the game's frames brings with frame generation, at most. At 60 Hz the generated frame and the game's.
+	// Above 90 Hz the generated one is shown for two refreshes at 30 fps (VKPresent.cpp, `repeats`), or the multiplier's (ps5.yml "Frame Generation
+	// Multiplier") two or three generated ones for one refresh each.
+	inline std::uint32_t most_presents(double display_hz, std::uint32_t multiplier)
+	{
+		return display_hz <= 90.0 ? 2 : std::max<std::uint32_t>(multiplier, 3);
+	}
+
 	// The count of images to ask for. `min_count` and `max_count` are the surface's (max 0: no limit), `fifo` whether the present mode
-	// is FIFO, `framegen` whether frame generation presents, `setting` ps5.yml's Swapchain Images (0: automatic).
-	inline std::uint32_t choose_swapchain_images(std::uint32_t min_count, std::uint32_t max_count, bool fifo, bool framegen, std::uint32_t setting)
+	// is FIFO, `framegen` whether frame generation presents, `setting` ps5.yml's Swapchain Images (0: automatic), `presents` most_presents().
+	inline std::uint32_t choose_swapchain_images(std::uint32_t min_count, std::uint32_t max_count, bool fifo, bool framegen, std::uint32_t setting,
+		std::uint32_t presents = 2)
 	{
 		std::uint32_t want;
 
@@ -66,7 +75,10 @@ namespace ps5::latency
 		{
 			// TB11.1: frame generation too. With RPCS3's 4 the queue stayed full (TB11 reports: every present waited a refresh for an
 			// image, 429 of 429 in 10 s), 3 refreshes of lag after the frame; 3 keep one on screen, one queued and one drawn.
-			want = std::max<std::uint32_t>(min_count, 3);
+			// PS5SX3 (AI-assisted): 3 are one for each of two presents and the one on screen. At three presents a frame (30 fps on a 120 Hz display) the
+			// game's own frame found none: the RSX thread waited for the GPU and then for the next refresh, 8 to 15 ms of every frame in 1.0's
+			// reports (2 at 60 Hz), so the two worked in turns instead of at once, and a game that dipped once could stay at 20 fps.
+			want = std::max<std::uint32_t>(min_count, presents + 1);
 		}
 		else
 		{
@@ -82,6 +94,20 @@ namespace ps5::latency
 		}
 
 		return want;
+	}
+
+	// PS5SX3 (AI-assisted): the refreshes a generated frame may be shown for on a display above 90 Hz: one of the `images` is on screen and one is for the
+	// game's own frame. With 4 images a third one (below 21 fps) would make the RSX thread wait for the display at every frame again.
+	inline std::uint32_t most_repeats(std::uint32_t images)
+	{
+		return images > 4 ? 3 : 2;
+	}
+
+	// PS5SX3 (AI-assisted): whether the FIFO queue empties by itself: the game's frame takes more `refreshes` than it brings presents. A present that waits
+	// for an image then waits for the GPU, not for a queue that stays full.
+	inline bool queue_drains(double refreshes, std::uint32_t presents)
+	{
+		return refreshes - static_cast<double>(presents) >= 0.5;
 	}
 
 	// The renderer's frames in flight (VKGSRender's frame contexts: frames recorded and submitted, not yet known drawn) for a swapchain of
@@ -132,6 +158,39 @@ namespace ps5::latency
 		return {wait_us, std::max(time, target_us) + needed_us};
 	}
 
+	// (AI-assisted) The frame limiter's sleep, in slices of 1 ms between which the RSX thread answers the threads that wait for it. With Write
+	// Color Buffers a game's thread that touches a colour buffer waits until the RSX thread has handed the picture's work to the GPU; the RSX
+	// thread slept to the flip's time first, up to a whole frame, and the game with it: FIFA Street lost 8 % of its sound at 60 fps with the
+	// limits Auto and 60 (reports of 1.0), next to nothing with PS3 Native, whose flip waits without a sleep. `sleep` takes microseconds (false:
+	// the thread has to stop), `serve` does what others wait for; not in the last millisecond, so that the flip keeps its time. Returns how long
+	// it slept, without the time `serve` took.
+	template <typename Now, typename Sleep, typename Serve>
+	std::uint64_t limiter_sleep(std::uint64_t wait_us, Now now, Sleep sleep, Serve serve)
+	{
+		const std::uint64_t start = now();
+		const std::uint64_t end = start + wait_us;
+		std::uint64_t served_us = 0;
+
+		for (std::uint64_t t = start; t < end;)
+		{
+			if (!sleep(std::min<std::uint64_t>(end - t, 1000)))
+			{
+				break;
+			}
+
+			t = now();
+
+			if (t + 1000 < end)
+			{
+				serve();
+				served_us += now() - t;
+				t = now();
+			}
+		}
+
+		return wait_us - std::min(wait_us, served_us);
+	}
+
 	// PS5SX3 TB18: frame generation's hold over a flip at a frame limit of PS3 Native that waits for its vblank (RSXThread.cpp), in whole
 	// vblanks. At a vblank the flip goes when the hold's time (`target_us`) is at most 1 ms away (RPCS3's limiter's margin); otherwise it waits
 	// for the next vblank. So the flip goes at the first vblank at or after the hold's time, never between two vblanks: a sleep there took its
@@ -148,6 +207,17 @@ namespace ps5::latency
 	inline std::uint64_t hold_next_target(std::uint64_t now_us, std::uint64_t target_us, double rate, std::uint64_t credit_us)
 	{
 		return std::max<std::uint64_t>(target_us, now_us > credit_us ? now_us - credit_us : 0) + static_cast<std::uint64_t>(1000000 / rate);
+	}
+
+	// PS5SX3 (AI-assisted, 2026-12-31): whether the in-game menu, a dialog or a message has to be presented by itself (RPCS3's "native UI" flip,
+	// VKGSRender::do_local_task). Each frame the game shows has them in it already, so only when the game has shown none for 50 ms. RPCS3 asks for
+	// one 16.6 ms after the last present of any kind; a game's flip did not end that wish, so with the menu open the same picture was presented
+	// again right after most of the game's frames, and that present waits up to a refresh for a free image. The graphics thread then stood still
+	// at the start of a command buffer the game had filled, for long enough that a game with two buffers filled the other one as well and set PUT
+	// back to that very start: GET == PUT, "empty", for good (Spider-Man: Web of Shadows, Spider-Man 3, Kung Fu Panda).
+	inline bool ui_needs_present(std::uint64_t now_us, std::uint64_t last_game_frame_us)
+	{
+		return now_us >= last_game_frame_us + 50'000;
 	}
 
 	// RPCS3's vblank period in microseconds (its vblank thread, RSXThread.cpp: 1000000, or 1001000 with Vblank NTSC Fixup, over the rate).

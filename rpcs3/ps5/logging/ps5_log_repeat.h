@@ -4,7 +4,8 @@
 // filled up to its size cap with them and the part of the session after that (the gameplay) was never written. So a line of one call site
 // (one channel and level, one format string: the key is their addresses, no text is compared) is written at most per_second times a second;
 // the rest of that second is dropped, and the first line of that call site in a later second is preceded by one line that says how many were
-// dropped ("12345 more of: <format> (rate-limited)"). Fatal and error lines (and "always" ones) are never limited: the caller does not ask.
+// dropped ("12345 more of: <format> (rate-limited)"). Error lines have a higher limit (errors_per_second); fatal and "always" ones are never
+// limited: the caller does not ask.
 //
 // Cheap on the hot path: a fixed table of slots found by a hash of the key, a few relaxed atomics, no lock, no allocation. A key whose slots
 // are all taken by other keys is never limited. The counts are what all threads logged together.
@@ -21,6 +22,7 @@
 namespace ps5::logrepeat
 {
 	constexpr std::uint32_t per_second = 200; // lines of one call site written in one second
+	constexpr std::uint32_t errors_per_second = 1000; // the same for error lines: more than one thread could write while each went to klog too
 	constexpr std::size_t slot_count = 1024;  // call sites tracked at once (a power of two)
 	constexpr std::size_t probe_count = 8;    // slots a key may take, from its hash on
 
@@ -82,8 +84,8 @@ namespace ps5::logrepeat
 		}
 
 	public:
-		// key: the call site (never 0); second: the time in whole seconds (any monotonic count).
-		verdict admit(std::uintptr_t key, std::uint64_t second)
+		// key: the call site (never 0); second: the time in whole seconds (any monotonic count); limit: the lines kept in one second.
+		verdict admit(std::uintptr_t key, std::uint64_t second, std::uint32_t limit = per_second)
 		{
 			slot* const s = key ? find(key) : nullptr;
 
@@ -104,7 +106,7 @@ namespace ps5::logrepeat
 			}
 
 			// (over the limit: counted no more, so that the count never runs into the second's bits)
-			if ((w & count_mask) >= per_second)
+			if ((w & count_mask) >= limit)
 			{
 				s->dropped.fetch_add(1, std::memory_order_relaxed);
 				return {false, 0};
@@ -112,7 +114,7 @@ namespace ps5::logrepeat
 
 			const std::uint64_t counted = (s->window.fetch_add(1, std::memory_order_relaxed) & count_mask) + 1;
 
-			if (counted <= per_second)
+			if (counted <= limit)
 			{
 				return {};
 			}

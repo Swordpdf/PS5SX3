@@ -7,6 +7,8 @@
 
 #ifdef RPCS3_PLATFORM_PS5
 #include "Emu/System.h"
+#include "Emu/system_progress.hpp"
+#include "Emu/Cell/SPUThread.h"
 #include "ps5/platform/ps5_title_quirks.h"
 #include "ps5/video/ps5_rsx_memory.h"
 #endif
@@ -17,6 +19,15 @@ namespace rsx
 {
 	namespace nv406e
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): whether a part of the running game is being compiled: SPU programs it has not run before (spu_llvm_worker,
+		// SPUCommonRecompiler.cpp), or a PPU module it has just loaded.
+		static bool ps5_compiling_game_code()
+		{
+			return spu_thread::g_spu_work_count || g_progr_pdone < g_progr_ptotal;
+		}
+#endif
+
 		void set_reference(context* ctx, u32 /*reg*/, u32 arg)
 		{
 			RSX(ctx)->sync();
@@ -59,6 +70,11 @@ namespace rsx
 
 			RSX(ctx)->last_sema_cmd = RSX(ctx)->fifo_ctrl->get_pos() - 4;
 			RSX(ctx)->last_sema_addr = addr;
+#ifdef RPCS3_PLATFORM_PS5
+			RSX(ctx)->ps5_sema_wanted = arg; // PS5SX3 (AI-assisted, 2026-12-31): for ps5_report_fifo_error (RSXThread.cpp)
+			RSX(ctx)->ps5_sema_found = sema;
+			RSX(ctx)->ps5_sema_tsc = utils::get_tsc();
+#endif
 
 			// Upstream RPCS3 #19606 no longer flushes the FIFO here (flush_fifo: GET = the execution position, and the read-ahead
 			// dropped): in the Atomic FIFO modes GET stays at the end of the block read, which some games wait for (GET == PUT) before
@@ -119,6 +135,14 @@ namespace rsx
 			u32 value_changes = 0;
 			const u64 wait_began = start;
 #ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5 (AI-assisted): an SPU program the game has not run before runs in RPCS3's slow first stage (spu_fast) until LLVM has built
+			// it, so the first job that uses many of them can take seconds before it writes the label. The RSX gave up after RPCS3's 1 s, went on
+			// without the job's work, and the game stood still for good (Warhawk, LittleBigPlanet 2 and 3: the FIFO ran dry 6 to 24 ms after the
+			// time-out). So in these games (ps5_title_quirks.h, waits_for_compiler) the time-out leaves the wait alone while the game's code is being compiled and for 3 s after that, up to 30 s in all
+			// (the longest Driver Recovery Timeout there is). A label that does not come although nothing is being compiled is given up as before.
+			constexpr u64 c_after_compile_us = 3'000'000;
+			constexpr u64 c_longest_wait_us = 30'000'000;
+			u64 compiled_at = 0; // when this wait last saw a compile
 			ps5::rsxmem::g_counters.rsx_idle_since_us.store(start, std::memory_order_relaxed); // PS5SX3 TB19: rsx_busy (the wait is idle)
 #endif
 
@@ -157,7 +181,16 @@ namespace rsx
 
 					last_check_val = current;
 
+#ifdef RPCS3_PLATFORM_PS5
+					if (ps5_compiling_game_code() && ps5::quirks::waits_for_compiler(Emu.GetTitleID()))
+					{
+						compiled_at = current;
+					}
+
+					if ((current - start) > tdr && ((current - compiled_at) > c_after_compile_us || (current - start) > c_longest_wait_us))
+#else
 					if ((current - start) > tdr)
+#endif
 					{
 						// If longer than driver timeout force exit
 						rsx_log.error("nv406e::semaphore_acquire has timed out. semaphore_address=0x%X, expected 0x%X, value 0x%X (0x%X at the start, %u change(s) while waiting), "
@@ -176,14 +209,35 @@ namespace rsx
 				}
 
 				RSX(ctx)->on_semaphore_acquire_wait();
+#ifdef RPCS3_PLATFORM_PS5
+				RSX(ctx)->ps5_idle_page_locks(wait_began, get_system_time() - wait_began); // PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp
+#endif
 
 				// Wait until the value changes or until 100us pass.
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 (AI-assisted): changes from the value this pass has compared. Read once more here, it could already be the one the RSX
+				// waits for, and the RSX slept the 100 us through all the same.
+				if (last_value != arg)
+				{
+					utils::spin_on_cacheline_once(atomic_sema, RsxSemaphore(last_value), 100);
+				}
+#else
 				utils::spin_on_cacheline_once(atomic_sema, sema, 100);
+#endif
 			}
 
 			RSX(ctx)->fifo_wake_delay();
 			RSX(ctx)->performance_counters.idle_time += (get_system_time() - start);
 #ifdef RPCS3_PLATFORM_PS5
+			RSX(ctx)->ps5_idle_look = last_check_val;
+
+			// (at most one line a second: each needs a wait longer than the time-out)
+			if (const u64 waited = get_system_time() - start; compiled_at && sema == arg && waited > static_cast<u64>(g_cfg.video.driver_recovery_timeout))
+			{
+				rsx_log.warning("PS5: the label at 0x%X got its value 0x%X after %u ms, while the game's code was being compiled (the time-out is %u ms)",
+					addr, arg, static_cast<u32>(waited / 1000), static_cast<u32>(g_cfg.video.driver_recovery_timeout / 1000));
+			}
+
 			RSX(ctx)->ps5_publish_idle(false); // PS5SX3 TB19
 #endif
 		}

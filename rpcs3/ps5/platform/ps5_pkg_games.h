@@ -12,9 +12,12 @@
 
 #pragma once
 
+#include <algorithm>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ps5::pkg::games_folder
@@ -138,5 +141,48 @@ namespace ps5::pkg::games_folder
 		}
 
 		return std::string(name.substr(prefix.size()));
+	}
+
+	// Where the files of a package belong that names folders outside its own, for the log: the first three folders of each, those with the most
+	// files first ("dev_hdd0/game/BLES00000 (812 files), dev_hdd0/plugins (2 files)"). `files` are the names as the package has them, without
+	// its folders. The log is how it can be seen what such packages hold, and whether more of them could be installed. (AI-assisted)
+	inline std::string places_of(const std::vector<std::string>& files, size_t most = 6)
+	{
+		std::map<std::string, size_t> count;
+
+		for (std::string_view name : files)
+		{
+			while (name.starts_with("../") || name.starts_with('/'))
+			{
+				name.remove_prefix(name.front() == '/' ? 1 : 3);
+			}
+
+			size_t end = 0;
+
+			for (int depth = 0; depth < 3; depth++)
+			{
+				const size_t slash = name.find('/', end ? end + 1 : 0);
+
+				if (slash == std::string_view::npos)
+				{
+					break;
+				}
+
+				end = slash;
+			}
+
+			count[std::string(name.substr(0, end))]++;
+		}
+
+		std::vector<std::pair<std::string, size_t>> places(count.begin(), count.end());
+		std::stable_sort(places.begin(), places.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		std::string out;
+
+		for (size_t i = 0; i < places.size() && i < most; i++)
+		{
+			out += (i ? ", " : "") + (places[i].first.empty() ? std::string("its own folder") : places[i].first) + " (" + std::to_string(places[i].second) + " files)";
+		}
+
+		return places.size() > most ? out + ", and " + std::to_string(places.size() - most) + " more" : out;
 	}
 }

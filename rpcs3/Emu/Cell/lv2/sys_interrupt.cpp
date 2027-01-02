@@ -9,6 +9,10 @@
 #include "Emu/Cell/SPUThread.h"
 #include "Emu/Cell/PPUOpcodes.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "sys_memory.h"
+#endif
+
 LOG_CHANNEL(sys_interrupt);
 
 lv2_int_tag::lv2_int_tag() noexcept
@@ -217,6 +221,16 @@ error_code _sys_interrupt_thread_disestablish(ppu_thread& ppu, u32 ih, vm::ptr<u
 
 			// It is detached from IDM now so join must be done explicitly now
 			*thread = thread_state::finished;
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: a video decoder's thread, ended by cellVdecClose. It has not gone through ppu_thread_exit, so nobody gave its stack back, and
+			// with every video the game had 16 KiB less. Resident Evil 0 plays hundreds of short ones: at the 459th nothing was left for the next
+			// decoder's thread, and the game ended, after two hours. (AI-assisted)
+			if (thread->is_interrupt_thread && vm::dealloc(thread->stack_addr, vm::stack))
+			{
+				g_fxo->get<lv2_memory_container>().free(thread->stack_size);
+			}
+#endif
 			return CELL_OK;
 		}
 

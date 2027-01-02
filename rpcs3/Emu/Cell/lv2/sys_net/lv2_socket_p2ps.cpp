@@ -314,6 +314,69 @@ void lv2_socket_p2ps::save(utils::serial& ar)
 	ar(status, max_backlog, backlog, op_port, op_vport, op_addr, data_beg_seq, received_data, cur_seq);
 }
 
+// PS5SX3: the socket of an accepted connection is registered under this class's own type (import_existing in handle_listening takes it from its
+// argument), so a savestate has it as save() above writes it, without the socket type that lv2_socket::save puts in front. It was read with the
+// inherited lv2_socket::load, which wants that type: everything came 4 bytes too late, and a failed check in lv2_socket_native closed the title
+// (1.0: LittleBigPlanet 01.01 and 01.18, whose level runs on a host inside the game that the game itself connects to).
+std::function<void(void*)> lv2_socket_p2ps::load(utils::serial& ar)
+{
+	auto sock_p2ps = make_shared<lv2_socket_p2ps>(ar, SYS_NET_SOCK_STREAM_P2P);
+
+	// Its vport is the listening socket's
+	sock_p2ps->restore_port(false);
+
+	const shared_ptr<lv2_socket> sock_lv2 = std::move(sock_p2ps);
+
+	return [ptr = sock_lv2](void* storage) { *static_cast<atomic_ptr<lv2_socket>*>(storage) = ptr; };
+}
+
+// PS5SX3: puts a socket out of a savestate back on its port and into the port's tables, where bind, connect and handle_listening had put it:
+// without that it has nothing to send with, and no packet finds it. Both ends of a connection inside the game come out of the same state, so it
+// goes on where it was; with another console it goes on or ends (RST) as that side decides. No thread runs yet (g_fxo starts them last).
+void lv2_socket_p2ps::restore_port(bool reserve_vport)
+{
+	if (!vport)
+	{
+		// Never bound or connected
+		return;
+	}
+
+	if (status == p2ps_stream_status::stream_handshaking)
+	{
+		// The packet that opens the connection is not in the state and would never be sent again: as after too many retries
+		status = p2ps_stream_status::stream_disconnected;
+	}
+
+	auto& nc = g_fxo->get<p2p_context>();
+	std::lock_guard list_lock(nc.list_p2p_ports_mutex);
+
+	nc.create_p2p_port(port);
+	auto& pport = ::at32(nc.list_p2p_ports, port);
+
+	std::lock_guard vport_lock(pport.bound_p2p_vports_mutex);
+	std::lock_guard lock(mutex);
+
+	native_socket = pport.p2p_socket;
+
+	if (reserve_vport)
+	{
+		pport.bound_p2ps_vports[vport].insert(lv2_id);
+	}
+
+	if (status == p2ps_stream_status::stream_connected)
+	{
+		pport.bound_p2p_streams[op_addr | (static_cast<u64>(vport) << 32) | (static_cast<u64>(op_vport) << 48)] = lv2_id;
+	}
+
+	// How much of it can be read is not in the state (counted as send_ack in handle_connected does)
+	for (auto it = received_data.find(data_beg_seq); it != received_data.end() && !it->second.empty(); it = received_data.find(data_beg_seq + data_available))
+	{
+		data_available += it->second.size();
+	}
+
+	sys_net.notice("[P2PS] Restored socket %d: status=%d, port=%d, vport=%d, op_vport=%d, next to send=%d, next expected=%d, to be read=%d", lv2_id, static_cast<u8>(status), port, vport, op_vport, cur_seq, data_beg_seq + data_available, data_available);
+}
+
 void lv2_socket_p2ps::signal_pending_events()
 {
 	const bs_t<lv2_socket::poll_t> pending = get_pending_events();
@@ -453,7 +516,11 @@ bool lv2_socket_p2ps::handle_connected(p2ps_encapsulated_tcp* tcp_header, u8* da
 
 bool lv2_socket_p2ps::handle_listening(p2ps_encapsulated_tcp* tcp_header, [[maybe_unused]] u8* data, ::sockaddr_storage* op_addr)
 {
+#ifdef RPCS3_PLATFORM_PS5
+	std::unique_lock lock(mutex); // (PS5SX3: let go of below while the new socket gets its id)
+#else
 	std::lock_guard lock(mutex);
+#endif
 
 	if (status != p2ps_stream_status::stream_listening)
 	{
@@ -495,7 +562,19 @@ bool lv2_socket_p2ps::handle_listening(p2ps_encapsulated_tcp* tcp_header, [[mayb
 		const u64 new_cur_seq      = send_hdr.seq + 1;
 		const u64 new_data_beg_seq = send_hdr.ack;
 		auto sock_lv2 = make_shared<lv2_socket_p2ps>(native_socket, port, vport, new_op_addr, new_op_port, new_op_vport, new_cur_seq, new_data_beg_seq, so_nbio);
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the id manager's lock is never waited for with this socket locked. Everywhere else in sys_net it is the other way round: first
+		// the id manager's lock, then a socket's (network_clear_queue of a select() or poll() that ran out, for one). LittleBigPlanet 1.00-1.20
+		// connects to its own host thread about 33 ms after that thread starts, just as the thread's first select() of 33 ms runs out: each then
+		// waited for the lock the other one held and the picture stood still for good (25 reports of 1.0). Nothing here can change meanwhile: only
+		// the P2P thread comes here, and it still holds the locks of the port list and of its bound sockets, which bind(), connect() and close()
+		// need. accept() can only make the backlog shorter, and the new socket gets there further down. (AI-assisted)
+		lock.unlock();
 		const s32 new_sock_id      = idm::import_existing<lv2_socket>(sock_lv2);
+		lock.lock();
+#else
+		const s32 new_sock_id      = idm::import_existing<lv2_socket>(sock_lv2);
+#endif
 		sock_lv2->set_lv2_id(new_sock_id);
 		const u64 key_connected = (reinterpret_cast<struct sockaddr_in*>(op_addr)->sin_addr.s_addr) | (static_cast<u64>(tcp_header->src_port) << 48) | (static_cast<u64>(tcp_header->dst_port) << 32);
 

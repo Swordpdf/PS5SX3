@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <set>
 #endif
 
 namespace vk
@@ -278,6 +280,134 @@ namespace vk
 
 		return dropped;
 	}
+
+	// PS5SX3 (AI-assisted), VKRenderTargets.h. In 1.0's sessions of God of War: Ascension the render targets grew from 2.1 to 5.9 GB within seven
+	// seconds and were back at 2.6 four seconds later, while the PS3's own count of them stayed under 0.7 GB, and nothing in the log said what
+	// the rest was: targets nobody uses any more, replaced ones that something still reads from, or pictures the GPU is not done with.
+	void surface_cache::ps5_note_growth()
+	{
+		constexpr u32 c_frames = 32;
+
+		static std::array<u64, c_frames> s_frame_tags{}; // the shared tag at the last frame ends: a target with an older one was not used since
+		static u64 s_frame = 0;
+		static u64 s_low = 0, s_low_ms = 0; // the least since the last line
+		static u32 s_lines = 0;
+
+		const u64 old_tag = std::exchange(s_frame_tags[s_frame++ % c_frames], rsx::get_shared_tag());
+		const u64 usage = vmm_get_application_pool_usage(VMM_ALLOCATION_POOL_SURFACE_CACHE);
+		const u64 now = ps5_surface_budget::now_ms();
+
+		if (usage <= s_low || !s_low_ms)
+		{
+			s_low = usage;
+			s_low_ms = now;
+			return;
+		}
+
+		if (usage < s_low + (1024ull << 20) || s_lines >= 60)
+		{
+			return;
+		}
+
+		enum { in_place, bound, idle, free_to_go, read_from, held, resolved, all_sums };
+		static constexpr const char* c_names[all_sums] = { "at their addresses", "of these bound", "of these not used for 32 frames", "replaced and free to go",
+			"replaced but still to be read from", "replaced but held by the texture cache", "resolved pictures" };
+
+		std::array<std::pair<u32, u64>, all_sums> sums{};
+		std::map<std::array<u32, 3>, std::pair<u32, u64>> kinds; // width, height, format
+		std::set<const vk::image*> sources;                      // what other targets still have to read from
+
+		const auto add = [](std::pair<u32, u64>& sum, const vk::image& surface)
+		{
+			sum.first++;
+			sum.second += surface.memory ? surface.memory->size() : 0;
+		};
+
+		const auto look_at = [&](const vk::render_target& surface)
+		{
+			add(kinds[{ surface.width(), surface.height(), static_cast<u32>(surface.format()) }], surface);
+			if (surface.resolve_surface) add(sums[resolved], *surface.resolve_surface);
+			for (const auto& part : surface.old_contents) sources.insert(part.source);
+		};
+
+		const auto gather = [&](auto& list, const utils::address_range32& range)
+		{
+			for (auto it = list.begin_range(range); it != list.end(); ++it)
+			{
+				const vk::render_target& surface = *it->second;
+				look_at(surface);
+				add(sums[in_place], surface);
+				if (surface.is_bound) add(sums[bound], surface);
+				if (surface.last_rw_access_tag < old_tag) add(sums[idle], surface);
+			}
+		};
+
+		gather(m_render_targets_storage, m_render_targets_memory_range);
+		gather(m_depth_stencil_storage, m_depth_stencil_memory_range);
+
+		for (const auto& surface : invalidated_resources)
+		{
+			look_at(*surface);
+		}
+
+		for (const auto& surface : invalidated_resources)
+		{
+			add(sums[!surface->has_refs() ? free_to_go : sources.contains(surface.get()) ? read_from : held], *surface);
+		}
+
+		std::string text;
+		u64 rest = usage;
+
+		for (u32 i = 0; i < all_sums; i++)
+		{
+			fmt::append(text, "%u %s %lluM, ", sums[i].first, c_names[i], sums[i].second >> 20);
+			rest -= i == bound || i == idle ? 0 : std::min(rest, sums[i].second);
+		}
+
+		fmt::append(text, "given up but not freed yet %lluM; by the PS3's count %lluM; most of it", rest >> 20, m_active_memory_used >> 20);
+
+		for (int n = 0; n < 4 && !kinds.empty(); n++)
+		{
+			const auto most = std::max_element(kinds.begin(), kinds.end(), FN(x.second.second < y.second.second));
+			fmt::append(text, "%s %u of %ux%u format %u %lluM", n ? "," : "", most->second.first, most->first[0], most->first[1], most->first[2], most->second.second >> 20);
+			kinds.erase(most);
+		}
+
+		ps5::log::info("RSX", "render targets grew from %lluM to %lluM in %.1f s: %s", static_cast<unsigned long long>(s_low >> 20), static_cast<unsigned long long>(usage >> 20),
+			(now - s_low_ms) / 1000., text.c_str());
+
+		s_low = usage;
+		s_low_ms = now;
+		s_lines++;
+	}
+
+
+	// PS5SX3 (AI-assisted), VKRenderTargets.h. The resource manager keeps a disposed target until the GPU is done with it, as in ps5_evict_unused.
+	u64 surface_cache::ps5_release_replaced(vk::render_target* surface)
+	{
+		if (surface->is_bound || surface->has_refs() || !surface->old_contents.empty())
+		{
+			return 0;
+		}
+
+		const auto found = std::find_if(invalidated_resources.begin(), invalidated_resources.end(), FN(x.get() == surface));
+
+		if (found == invalidated_resources.end())
+		{
+			return 0;
+		}
+
+		u64 bytes = surface->memory ? surface->memory->size() : 0;
+
+		if (surface->resolve_surface && surface->resolve_surface->memory)
+		{
+			bytes += surface->resolve_surface->memory->size();
+		}
+
+		vk::get_resource_manager()->dispose(*found);
+		invalidated_resources.erase(found);
+		return bytes;
+	}
 #endif
 
 	bool surface_cache::can_collapse_surface(const std::unique_ptr<vk::render_target>& surface, rsx::problem_severity severity)
@@ -314,6 +444,37 @@ namespace vk
 
 	bool surface_cache::handle_memory_pressure(vk::command_buffer& cmd, rsx::problem_severity severity)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the resolve images below are destroyed by the hard sync that follows. An allocation can fail in the middle of a draw's
+		// texture lookup or copy, which holds pointers to the resolve images of its targets: it went on with deleted images and crashed right after
+		// "Renderer ran out of video memory but successfully recovered". What the operation in progress has touched keeps its resolve image.
+		std::vector<const vk::render_target*> ps5_in_use;
+
+		if (severity >= rsx::problem_severity::fatal)
+		{
+			const auto gather = [&](auto& list, const utils::address_range32& range)
+			{
+				for (auto it = list.begin_range(range); it != list.end(); ++it)
+				{
+					const auto& rtt = it->second;
+
+					if (rtt->resolve_surface && std::max(rtt->last_rw_access_tag, rtt->ps5_barrier_tag) >= ps5_operation_tag)
+					{
+						ps5_in_use.push_back(rtt.get());
+					}
+				}
+			};
+
+			gather(m_render_targets_storage, m_render_targets_memory_range);
+			gather(m_depth_stencil_storage, m_depth_stencil_memory_range);
+		}
+
+		const auto ps5_is_in_use = [&](const std::unique_ptr<vk::render_target>& rtt)
+		{
+			return std::find(ps5_in_use.begin(), ps5_in_use.end(), rtt.get()) != ps5_in_use.end();
+		};
+#endif
+
 		bool any_released = rsx::surface_store<surface_cache_traits>::handle_memory_pressure(cmd, severity);
 
 		if (severity >= rsx::problem_severity::fatal)
@@ -329,6 +490,12 @@ namespace vk
 				for (auto it = list.begin_range(range); it != list.end(); ++it)
 				{
 					auto& rtt = it->second;
+#ifdef RPCS3_PLATFORM_PS5
+					if (ps5_is_in_use(rtt))
+					{
+						continue;
+					}
+#endif
 					if (!rtt->spill_request_tag || rtt->spill_request_tag < rtt->last_rw_access_tag)
 					{
 						// We're not going to be spilling into system RAM. If a MSAA resolve target exists, remove it to save memory.
@@ -365,7 +532,7 @@ namespace vk
 				}
 
 #ifdef RPCS3_PLATFORM_PS5
-				if (surface->has_refs())
+				if (surface->has_refs() || ps5_is_in_use(surface))
 				{
 					// PS5SX3 TB16: no spill on the PS5 (ps5_surface_budget above): its copy would need more of the same memory. Another target
 					// still reads from this one; trim_invalidated_resources (severe and fatal) collapses that read, and trim() frees it after.
@@ -1264,6 +1431,10 @@ namespace vk
 			return;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		ps5_barrier_tag = rsx::g_rsx_shared_tag.load();
+#endif
+
 		const bool is_depth = is_depth_surface();
 		const bool read_buffers_config = is_depth ? !!g_cfg.video.read_depth_buffer : !!g_cfg.video.read_color_buffers;
 		const bool should_read_buffers = (state_flags & rsx::surface_state_flags::force_data_load) || read_buffers_config;
@@ -1343,6 +1514,18 @@ namespace vk
 		vk::image* target_image = (samples() > 1) ? get_resolve_target_safe(cmd) : this;
 		vk::blitter hw_blitter;
 		const auto dst_bpp = get_bpp();
+
+		// Resolve sources whose pending inheritance would advance their tag, so the sort below sees final tags.
+		for (auto& section : old_contents)
+		{
+			auto src_texture = static_cast<vk::render_target*>(section.source);
+			if (!src_texture->has_newer_old_contents<vk::render_target>())
+			{
+				continue;
+			}
+
+			src_texture->memory_barrier(cmd, rsx::surface_access::transfer_read);
+		}
 
 		unsigned first = prepare_rw_barrier_for_transfer(this);
 		const bool accept_all = (last_use_tag && test());

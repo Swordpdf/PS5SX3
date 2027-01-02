@@ -1,0 +1,12 @@
+# Armored Core: Verdict Day (NPUB31245). Shipped with the title: the launcher writes these into the game's custom configuration, with the options
+# chosen for the game over them. Armored Core V is BLUS30516 and BLES01440, Verdict Day BLUS31194, BLES01898, BLJM61014 and NPUB31245 (RPCS3's
+# issues #13546, #14183 and #19621, the PS5SX3 reports): every one gets the same file.
+# PS5SX3 (AI-assisted, 2026-12-31): these games keep their sounds in a small memory area of their own, which a thread clears of the old ones.
+# Files read much faster than on a PS3 fill it before that: on the way back from the first mission the game stops itself ("[Dantelion2 Panic]",
+# MOFmodCallback.cpp(800), then a write to 0x0). Verdict Day in the reports of 1.0: all 7 runs with more than five minutes of play ended so
+# (5 consoles, 642 to 1,617 s after the start). RPCS3's answer is the reading speed of a PS3's hard disk (#19593: its tester then saw no
+# crash and no missing sound in either game).
+# Required ("# required"): without it the game ends after its first mission. It goes over the person's ps5.yml and over a configuration file
+# of their own too (shelf_merge.h).
+VFS:
+  Emulate HDD Read Speed: true  # required

@@ -29,11 +29,17 @@
 #include "util/asm.hpp"
 #include "util/cctype.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_cache_full.h"
+#endif
+
 LOG_CHANNEL(sceNpTrophy);
 
 #ifdef RPCS3_PLATFORM_PS5
 // RPCS3-PS5: the launcher shows each game's trophies, and learns here which sets a game has (ps5/platform/ps5_trophies.h).
 void ps5_trophy_set_registered(const std::string& title_id, const std::string& set_name);
+
+extern void lv2_sleep(u64 timeout, ppu_thread* ppu = nullptr);
 #endif
 
 TrophyNotificationBase::~TrophyNotificationBase()
@@ -646,14 +652,21 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 		return SCE_NP_TROPHY_ERROR_PROCESSING_ABORTED;
 	}
 
-	// PS5SX3: from here to lv2_obj::sleep() below the thread only does host work (the trophy pack written to dev_hdd0 and the old copy
+	// PS5SX3: from here to the events below the thread only does host work (the trophy pack written to dev_hdd0 and the old copy
 	// removed, TROPUSR.DAT read, the RPCN sync) and reads no guest memory. Without cpu_flag::wait it stays a running PPU thread for
 	// vm::writer_lock, whose last loop waits for every such thread to set the flag: every SPU PUTLLC and every allocation waits for this
 	// install. On a console with slow storage that took 14-18 s (12-16 s of it the install) and the game flipped no frame (TB6 hang.log:
 	// God of War: Ascension BCES01741, BCUS98232 and BCJS37008 on 3 consoles, Skate 3, BCES01893; SPU threads in writer_lock's wait loop,
 	// TrophyUtil::TrophyUnlock in TRPLoader::Install -> fs::remove_all). On consoles where the install is fast it took 2.3-3.1 s, no stall.
 	// The flag is cleared by the check_state() that follows the HLE call.
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): sleep() sets the flag and also gives the thread's turn to the game's other PPU threads. With the flag alone it kept
+	// its turn, and the thread that draws waited for one: in 7 of 1.0's freeze reports (7 consoles) for 8 to 34 s, while a set was read from a
+	// slow disc, written or compared with RPCN (Gran Turismo 6, Skate 3, Asura's Wrath, Drakengard 3, LittleBigPlanet 2).
+	lv2_obj::sleep(ppu);
+#else
 	ppu.state += cpu_flag::wait;
+#endif
 
 	std::unique_lock lock2(trophy_manager.mtx);
 
@@ -754,9 +767,29 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 
 	if (!installed_same && !trp.Install(trophyPath))
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the storage is full (1.0 ended the game here: Asura's Wrath, Silent Hill: Downpour). A set installed before is still whole, for
+		// Install() puts the new one in its place last, and is used; without one the game gets the error a PS3 has for it. (AI-assisted)
+		const bool full = fs::g_tls_error == fs::error::nospace;
+#endif
 		sceNpTrophy.error("sceNpTrophyRegisterContext(): Failed to install trophy context '%s' (%s)", trophyPath, fs::g_tls_error);
-		on_error();
-		return SCE_NP_TROPHY_ERROR_ILLEGAL_UPDATE;
+#ifdef RPCS3_PLATFORM_PS5
+		if (full && fs::is_file(install_dir + "/TROPCONF.SFM"))
+		{
+			installed_same = true; // (and is not marked as installed from this pack)
+		}
+		else if (full)
+		{
+			ps5::cachefull::tell_player("this game's trophies were not installed", install_dir);
+			on_error();
+			return SCE_NP_TROPHY_ERROR_INSUFFICIENT_DISK_SPACE;
+		}
+		else
+#endif
+		{
+			on_error();
+			return SCE_NP_TROPHY_ERROR_ILLEGAL_UPDATE;
+		}
 	}
 
 #ifdef RPCS3_PLATFORM_PS5
@@ -770,7 +803,16 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 	const std::string trophyUsrPath = trophyPath + "/TROPUSR.DAT";
 	const std::string trophyConfPath = trophyPath + "/TROPCONF.SFM";
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (!tropusr->Load(trophyUsrPath, trophyConfPath).success)
+	{
+		// PS5SX3: a new set's progress file did not fit: the set is complete in memory, and the next trophy writes the file again (AI-assisted)
+		ensure(fs::g_tls_error == fs::error::nospace && tropusr->GetTrophiesCount());
+		ps5::cachefull::tell_player("this game's trophies cannot be saved", trophyUsrPath);
+	}
+#else
 	ensure(tropusr->Load(trophyUsrPath, trophyConfPath).success);
+#endif
 
 #ifdef RPCS3_PLATFORM_PS5
 	ps5_trophy_set_registered(Emu.GetTitleID(), ctxt->trp_name);
@@ -864,7 +906,15 @@ error_code sceNpTrophyRegisterContext(ppu_thread& ppu, u32 context, u32 handle, 
 
 					// Minimum register trophy time 2 seconds globally.
 					const u64 until_min = current + (2'000'000 / total_events);
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5 (AI-assisted): one cellSysutilCheckCallback call takes all events that wait. With three older ones untaken the game has not
+					// called it for 0.2 s, and some games cannot before this function returns: Ratchet & Clank: A Crack in Time calls it from this
+					// very thread. The 50 ms more for each event then only make the start longer, with a picture that stands still (A Crack in Time:
+					// 74 events, 3.5 s; it stood here in 9 of 1.0's freeze reports, 9 consoles). The events stay in the queue.
+					const u64 until_max = until_min + (*queued > 3 ? 0 : 50'000);
+#else
 					const u64 until_max = until_min + 50'000;
+#endif
 
 					// If too much time passes just send the rest of the events anyway
 					for (u32 old_value = *queued; current < (old_value ? until_max : until_min);
@@ -905,6 +955,15 @@ error_code sceNpTrophyGetRequiredDiskSpace(u32 context, u32 handle, vm::ptr<u64>
 	{
 		return SCE_NP_TROPHY_ERROR_NOT_SUPPORTED;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): give the CPU away here, as sceNpDrmIsAvailable does for its question to the console's system software.
+	// Telltale's games start a thread of higher priority for this call alone. Since sys_ppu_thread_start lets such a thread run first until it
+	// blocks (5 ms at most), a call without any pause let it end before its creator went on, and the creator then waited for ever for its end,
+	// at the first picture. Version 1.0: 23 reports of 18 consoles (Back to the Future, Jurassic Park, CSI: Fatal Conspiracy, The Walking Dead,
+	// Minecraft: Story Mode). All 25 starts in which the thread was done within those 5 ms stood still, all 48 others went on.
+	lv2_sleep(5'000);
+#endif
 
 	auto& trophy_manager = g_fxo->get<sce_np_trophy_manager>();
 

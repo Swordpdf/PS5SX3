@@ -61,6 +61,10 @@ namespace program_hash_util
 			bool has_pack_instructions;
 			bool has_branch_instructions;
 			bool is_nop_shader;           // Does this affect Z-pass testing???
+
+#ifdef RPCS3_PLATFORM_PS5
+			u16 referenced_inputs_mask;   // See get_referenced_inputs_mask
+#endif
 		};
 
 		/**
@@ -74,6 +78,28 @@ namespace program_hash_util
 		static fragment_program_metadata analyse_fragment_program(const void* ptr);
 
 		static usz get_fragment_program_ucode_hash(const RSXFragmentProgram &program);
+
+#ifdef RPCS3_PLATFORM_PS5
+		/**
+		* returns the input attributes an instruction, or a whole program, can read (bit N: OPDEST::src_attr_reg_num N, so 1 and 2 are the
+		* colors and 4 to 13 are TEX0 to TEX9)
+		*/
+		static u16 get_referenced_inputs_mask(v128 inst);
+
+		static u16 get_referenced_inputs_mask(const RSXFragmentProgram& program);
+
+		/**
+		* PS5SX3: clears the state of the inputs a program does not read, so that it does not tell two programs apart (AI-assisted).
+		*
+		* A fragment program is found again by its microcode and its state. The state holds the TEX_COORD_CONTROL and point sprite bits of all
+		* ten texture coordinates and the two-sided lighting switch, but the PS3's binding code sets TEX_COORD_CONTROL only for the coordinates
+		* the program reads (as PSL1GHT's rsxLoadFragmentProgramLocation does); the others keep what an earlier program left there. The
+		* decompiler asks for these bits only when it translates a read of that coordinate (FragmentProgramDecompiler::GetSRC), and for the
+		* two-sided lighting only when COL0 or COL1 is read. So other leftovers gave the very same shader once more: decompiled and compiled
+		* again on the graphics thread, and its objects missing until the "new" pipeline was there.
+		*/
+		static void clear_unreferenced_input_state(RSXFragmentProgram& program, u16 referenced_inputs_mask);
+#endif
 	};
 
 	struct fragment_program_storage_hash
@@ -397,6 +423,20 @@ public:
 		}
 
 		rsx_log.notice("Add program (vp id = %d, fp id = %d)", vertex_program.id, fragment_program.id);
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (allow_notification && !already_existing_fragment_program)
+		{
+			// PS5SX3: all that makes this fragment program another one than those before it (fragment_program_compare). If the driver knows its
+			// shader already ("compiled" follows within a millisecond), the lines with the same microcode show which state told them apart for
+			// nothing (AI-assisted).
+			const auto& textures = fragment_shader.texture_state;
+			rsx_log.notice("New fragment program (fp id = %d): ucode=%016llx, ctrl=0x%x, texcoords=0x%x, two_sided=%d, targets=%u, textures=0x%x/0x%x/0x%x/0x%x",
+				fragment_program.id, program_hash_util::fragment_program_utils::get_fragment_program_ucode_hash(fragment_shader), fragment_shader.ctrl,
+				fragment_shader.texcoord_control_mask, fragment_shader.two_sided_lighting, fragment_shader.mrt_buffers_count, textures.texture_dimensions,
+				textures.shadow_textures, textures.redirected_textures, textures.multisampled_textures);
+		}
+#endif
 
 		std::function<pipeline_type* (pipeline_storage_type&)> callback;
 

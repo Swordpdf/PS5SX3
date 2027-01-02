@@ -8,6 +8,10 @@
 #include "Emu/System.h"
 #include "Crypto/utils.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/filesystem/ps5_drive_wait.h"
+#endif
+
 #include <chrono>
 #include <codecvt>
 #include <algorithm>
@@ -33,6 +37,9 @@ namespace
 	{
 		static std::atomic<u32> s_failures = 0;
 		bool told = false;
+#ifdef RPCS3_PLATFORM_PS5
+		std::optional<ps5::drivewait::notice> wait;
+#endif
 
 		const auto keep_waiting = [&]
 		{
@@ -40,6 +47,21 @@ namespace
 			{
 				return false; // (the shelf looks into images too, and a game that is stopped does not wait for its drive)
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): not in the pad's thread, which loads the game's icon for the menu: no button would do anything any more.
+			if (!ps5::drivewait::g_hooks.may_wait())
+			{
+				return false;
+			}
+
+			if (!wait)
+			{
+				wait.emplace();
+			}
+
+			wait->tick(path);
+#endif
 
 			if (!std::exchange(told, true))
 			{
@@ -52,6 +74,13 @@ namespace
 		return image.read(offset, buffer, size, keep_waiting, [&](const iso_hostread::failure& f)
 		{
 			const u32 n = ++s_failures;
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (f.retried && !f.retry_err)
+			{
+				ps5::drivewait::notice::back();
+			}
+#endif
 
 			if (n <= 16 || n % 256 == 0 || told)
 			{
@@ -79,7 +108,11 @@ namespace
 			if (const int fd = file.get_handle(); fd >= 0)
 			{
 				file.release_handle(); // the descriptor is the image's now
+#ifdef RPCS3_PLATFORM_PS5
+				image.emplace(fd, path, ps5::drivewait::c_away);
+#else
 				image.emplace(fd, path);
+#endif
 			}
 #endif
 		}
@@ -943,6 +976,32 @@ bool iso_file_decryption::init(const std::string& path, iso_archive* archive)
 	// Ensure the region count is a proper value
 	if (region_count < 1 || region_count > 127) // It's non-PS3ISO
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// An image made of a PS3 game's folder with an ordinary tool has no region table (its first sectors are empty), and nothing in it is
+		// encrypted: it reads as it is. (1.0: images with the serials of 36 PS3 games in their names on 62 consoles, taken for no game; on eleven
+		// of these consoles the same game ran later from a folder.) Any other is another console's: what is at its top says whose. (AI-assisted)
+		if (archive && archive->retrieve("PS3_GAME/PARAM.SFO"))
+		{
+			iso_log.warning("init: no region table (region_count=%lu), and a PS3 game in it: read as it is: '%s'", region_count, path);
+			return true;
+		}
+
+		if (archive)
+		{
+			std::string top;
+
+			for (u32 i = 0; const auto& child : archive->root().children)
+			{
+				if (child && child->metadata.name != "." && child->metadata.name != ".." && i++ < 6)
+				{
+					top += (top.empty() ? "" : ", ") + child->metadata.name;
+				}
+			}
+
+			iso_log.error("init: no PS3 disc's image (region_count=%lu; at its top: %s): '%s'", region_count, top, path);
+			return false;
+		}
+#endif
 		iso_log.error("init: Failed to read region information (region_count=%lu): '%s'", region_count, path);
 		return false;
 	}
@@ -1449,7 +1508,8 @@ static std::optional<iso_fs_metadata> iso_read_directory_entry(fs::file& entry, 
 		file_name.erase(file_name.end() - 2, file_name.end());
 	}
 
-	if (file_name.size() > 1 && file_name.ends_with("."))
+	// Strip the trailing dot of ISO9660 names without extension ("NAME."), but keep the parent directory record ("..")
+	if (file_name.size() > 1 && file_name != ".." && file_name.ends_with("."))
 	{
 		file_name.pop_back();
 	}
@@ -1594,7 +1654,23 @@ iso_archive::iso_archive(const std::string& path)
 
 	if (!is_iso_file(*file))
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// What it is instead, for the log: its first bytes and those at 32 KiB ("BEA01": an image with a UDF file system alone). Images named
+		// after two PS3 games are among them (1.0: twelve consoles). (AI-assisted)
+		std::array<u8, 8> first{};
+		std::array<u8, 8> volume{};
+
+		if (*file)
+		{
+			file->read_at(0, first.data(), first.size());
+			file->read_at(ISO_DESCRIPTORS_OFFSET, volume.data(), volume.size());
+		}
+
+		iso_log.error("iso_archive: Failed to recognize ISO file: '%s' (%llu bytes; it starts with %s, at 32 KiB with %s)", path, *file ? file->size() : 0,
+			fmt::buf_to_hexstring(first.data(), first.size()), fmt::buf_to_hexstring(volume.data(), volume.size()));
+#else
 		iso_log.error("iso_archive: Failed to recognize ISO file: '%s'", path);
+#endif
 		invalidate();
 		return;
 	}

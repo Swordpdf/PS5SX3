@@ -18,8 +18,15 @@ namespace ps5::firmware
 	// The firmware version a PUP holds ("4.92"), or empty when it is not a usable PUP (`error` says why).
 	std::string pup_version(const std::string& path, std::string* error = nullptr);
 
+	// What an unusable PUP looks like, for the log: its size, and how much of it holds nothing but zeros. A copy that never finished (a drive pulled
+	// out too early) has the right size and ends in zeros; a damaged download does not. Reads the whole file. (AI-assisted)
+	std::string look_of(const std::string& path);
+
 	// The installed firmware's version, or empty.
 	std::string installed_version();
+
+	// The name its PUP gave the installed firmware when it is a modified one ("4.93.2 HFW"; installed_version() is "4.93" then), or empty. (AI-assisted)
+	std::string modified_name();
 
 	struct install_options
 	{
@@ -40,6 +47,9 @@ namespace ps5::firmware
 
 	// <root>/PS3UPDAT.PUP.install-started
 	std::string pup_guard_path();
+
+	// The version a PUP names, read from its header and file table alone (its 200 MB are not checked), or empty. (AI-assisted)
+	std::string pup_version_unchecked(const std::string& path);
 
 	// ---- the firmware's libraries (the launcher's per-game "Firmware libraries") ----
 	//

@@ -158,7 +158,7 @@ typedef struct lg_report_info
 {
 	char end[48];        // ok, crash, hang, no-start, killed, no-logs (and "+note")
 	char end_line[300];  // the line that says so
-	char cause[160];     // for crash and hang: what kind (game-fault, emulation-fatal, console-memory, stall ...), or ""
+	char cause[160];     // for crash and hang: what kind (game-fault, emulation-fatal, console-memory, stall ...); message; compiler; or ""
 	char game[200];      // the last game of the session ("BLES01807 Grand Theft Auto V"), or ""
 	char build[200];
 	int games;           // game sessions in the run

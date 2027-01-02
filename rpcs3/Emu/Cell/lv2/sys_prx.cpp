@@ -268,6 +268,18 @@ static error_code prx_load_module(const std::string& vpath, u64 flags, vm::ptr<s
 		return hle_load();
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): from here on the file is read, decrypted, linked and, if it is new, compiled: 0.05 s to minutes. The thread gives
+	// its place to the others meanwhile, as in sys_fs_open(). It kept it before, and when a third thread was woken this one was asked to make room
+	// for it (ack_suspend) and could not answer before the end of the load: until then the scheduler woke no thread at all, and the interrupt
+	// thread and the flip thread missed the RSX's events. Test Drive Unlimited 2 stood still for good after that (two flips handled at once: the
+	// second signal went to a thread that had not come back to its wait yet). On a PS3 the others run on during a load.
+	if (ppu_thread* const ppu = cpu_thread::get_current<ppu_thread>())
+	{
+		lv2_obj::sleep(*ppu);
+	}
+#endif
+
 	if (!src)
 	{
 		auto [fs_error, ppath, path0, lv2_file, type] = lv2_file::open(vpath, 0, 0);
@@ -328,14 +340,20 @@ static error_code prx_load_module(const std::string& vpath, u64 flags, vm::ptr<s
 
 fs::file make_file_view(fs::file&& file, u64 offset, u64 size);
 
+#ifdef RPCS3_PLATFORM_PS5
+fs::file ps5_open_saved_module(std::string_view vpath, std::string local_path); // sys_fs.cpp
+#endif
+
 std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 {
 	[[maybe_unused]] const s32 version = GET_SERIALIZATION_VERSION(lv2_prx_overlay);
 
-	const std::string path = vfs::get(ar.pop<std::string>());
+	const std::string vpath = ar.pop<std::string>();
+	const std::string path = vfs::get(vpath);
 	const s64 offset{ar};
 	const u32 state{ar};
 	const u32 hle_data{ar};
+	const bool stop_disabled = version >= 3 ? ar.pop<bool>() : false;
 
 	usz seg_count = 0;
 	ar.deserialize_vle<9>(seg_count);
@@ -362,13 +380,26 @@ std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 
 		ar(loaded_flags, external_flags);
 
-		fs::file file{path.substr(0, path.size() - (offset ? fmt::format("_x%x", offset).size() : 0))};
+		const usz suffix = offset ? fmt::format("_x%x", offset).size() : 0;
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: X-Men Origins: Wolverine's spujobs.sprx has another case on the console, Need for Speed The Run's own module is an SDATA file
+		fs::file file = ps5_open_saved_module(vpath.substr(0, vpath.size() - suffix), path.substr(0, path.size() - suffix));
+#else
+		fs::file file{path.substr(0, path.size() - suffix)};
+#endif
 
 		if (file)
 		{
 			u128 klic = g_fxo->get<loaded_npdrm_keys>().last_key();
 			file = make_file_view(std::move(file), offset, umax);
 			prx = ppu_load_prx(ppu_prx_object{decrypt_self(std::move(file), reinterpret_cast<u8*>(&klic))}, false, path, offset, &ar);
+
+			if (!prx)
+			{
+				fmt::throw_exception("lv2_prx::load(): ppu_load_prx() failed. (vpath='%s', offset=0x%x)", vpath, offset);
+			}
+
 			prx->m_loaded_flags = std::move(loaded_flags);
 			prx->m_external_loaded_flags = std::move(external_flags);
 
@@ -376,11 +407,10 @@ std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 			{
 				prx->restore_exports();
 			}
-
-			ensure(prx);
 		}
 		else
 		{
+			sys_prx.error("lv2_prx::load(): Failed to find file. (vpath='%s', offset=0x%x)", vpath, offset);
 			ensure(g_cfg.savestate.state_inspection_mode.get());
 
 			hle_load();
@@ -400,6 +430,7 @@ std::function<void(void*)> lv2_prx::load(utils::serial& ar)
 	}
 
 	prx->state = state;
+	prx->stop_disabled = stop_disabled;
 
 	return [prx](void* storage)
 	{
@@ -413,7 +444,7 @@ void lv2_prx::save(utils::serial& ar)
 
 	const std::string vpath = vfs::retrieve(path);
 
-	ar(vpath, offset, state, hle_data);
+	ar(vpath, offset, state, hle_data, stop_disabled);
 
 	// Save segments count
 	ar.serialize_vle(segs.size());
@@ -498,6 +529,10 @@ static error_code prx_load_module_list(ppu_thread& ppu, s32 count, vm::cpptr<cha
 	for (s32 i = 0; i < count; ++i)
 	{
 		const auto result = prx_load_module(path_list[i].get_ptr(), flags, pOpt);
+
+#ifdef RPCS3_PLATFORM_PS5
+		ppu.check_state(); // its turn back before it writes to the game's memory (prx_load_module() gave it away)
+#endif
 
 		if (result < 0)
 		{
@@ -682,8 +717,8 @@ error_code _sys_prx_stop_module(ppu_thread& ppu, u32 id, u64 flags, vm::ptr<sys_
 		}
 
 		ppu.check_state();
-		pOpt->entry.set(prx->stop ? prx->stop.addr() : ~0ull);
-		set_entry2(prx->epilogue ? prx->epilogue.addr() : ~0ull);
+		pOpt->entry.set(prx->stop && !prx->stop_disabled ? prx->stop.addr() : ~0ull);
+		set_entry2(prx->epilogue && !prx->stop_disabled ? prx->epilogue.addr() : ~0ull);
 		return CELL_OK;
 	}
 	case 2:
@@ -728,14 +763,14 @@ error_code _sys_prx_stop_module(ppu_thread& ppu, u32 id, u64 flags, vm::ptr<sys_
 		if (pOpt->cmd == 4u)
 		{
 			ppu.check_state();
-			pOpt->entry.set(prx->stop ? prx->stop.addr() : ~0ull);
-			set_entry2(prx->epilogue ? prx->epilogue.addr() : ~0ull);
+			pOpt->entry.set(prx->stop && !prx->stop_disabled ? prx->stop.addr() : ~0ull);
+			set_entry2(prx->epilogue && !prx->stop_disabled ? prx->epilogue.addr() : ~0ull);
 		}
 		else
 		{
 			// Disables stop function execution (but the real value can be read through _sys_prx_get_module_info)
-			sys_prx.todo("_sys_prx_stop_module(): cmd is 8 (stop function = *0x%x)", prx->stop);
-			//prx->stop = vm::null;
+			sys_prx.notice("_sys_prx_stop_module(): cmd is 8 (stop function = *0x%x)", prx->stop);
+			prx->stop_disabled = true;
 		}
 
 		return CELL_OK;

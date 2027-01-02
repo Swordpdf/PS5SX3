@@ -8,6 +8,7 @@
 #include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_sce.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -542,6 +543,7 @@ namespace ps5::paths::detail
 		places.drive_wait_ms = 3 * 1000; // (TB15: the pointer's drive, while the console mounts it)
 		struct stat st{};
 		places.game_tile = ::stat(c_game_tile_marker, &st) == 0; // (PS5SX3 game tiles: /app0 is there from the first instruction on)
+		places.disc_tile = ::stat("/app0/ps5sx3-disc-tile.txt", &st) == 0;
 		return places;
 	}
 
@@ -566,6 +568,24 @@ namespace ps5::paths::detail
 		}
 
 		return {};
+	}
+
+	bool runs_elsewhere(const root_places& places)
+	{
+		const size_t slash = places.legacy_root.rfind('/');
+
+		if (places.game_tile || !is_file(places.app_dir + "/eboot.bin") || slash == std::string::npos || slash == 0 || !is_dir(places.legacy_root.substr(0, slash)))
+		{
+			return false;
+		}
+
+		// A tile's eboot.bin is a copy by design. A disc's is made of the PS5SX3 in the usual folder when there is one, and the update goes there.
+		if (places.disc_tile)
+		{
+			return std::none_of(places.title_dirs.begin(), places.title_dirs.end(), [](const std::string& dir) { return is_file(dir + "/eboot.bin"); });
+		}
+
+		return find_title_folder(places.app_dir, places.title_dirs).empty();
 	}
 
 	pointer read_pointer(const std::string& file)

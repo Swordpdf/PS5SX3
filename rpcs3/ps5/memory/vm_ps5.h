@@ -63,6 +63,11 @@ namespace ps5::mem
 	// memory asks before each slab it takes (ps5/filesystem/ps5_memory_cache.h, "System Cache Memory Floor MB").
 	std::uint64_t free_direct_bytes();
 
+	// PS5SX3 (AI-assisted): the largest free block of direct memory at this moment, in bytes. A large GPU buffer takes one block of its whole size,
+	// however much free_direct_bytes() finds in smaller ones. The kernel is asked every time, and with most of the memory in use its answer has
+	// taken up to 4 ms: not a question for every frame.
+	std::uint64_t largest_free_direct_block();
+
 	// PS5SX3 TB8: memory of the system cache's own (ps5/filesystem/ps5_memory_cache.h), a slab at a time: an address range of the arenas
 	// committed in one piece (one allocation of direct memory, zeroed, as memory_commit() makes it), or null when the console refuses (the
 	// refusal is logged as any other, and the title goes on, where memory_commit() would end it). give_cache_slab() releases the range: its

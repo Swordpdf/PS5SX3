@@ -105,6 +105,9 @@ namespace vk
 			bool portability = false;
 			bool provoking_vertex_last = false;
 			bool shader_draw_parameters = false;
+#ifdef RPCS3_PLATFORM_PS5
+			bool ps5_buffer_marker = false; // ps5/video/ps5_chip_pieces.h
+#endif
 		} optional_features_support;
 
 		friend class render_device;

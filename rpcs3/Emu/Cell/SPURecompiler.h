@@ -22,8 +22,9 @@ class spu_cache
 	// the console slows the title's writes down, made under add()'s lock: during the SPU precompilation (Gran Turismo 6: ~57,000 programs
 	// in ~500 s, ~114 a second, on 16 workers) every worker waited for it, and in a game each new block's compile thread did. They are
 	// now collected here and appended in one write of up to 512 KiB, at the latest a second after the oldest one (at the next add()),
-	// at the end of the precompilation, and when the cache is replaced or destroyed (a title killed in between loses at most that much:
-	// those blocks compile again at the next start, as for a cache file that is not there).
+	// when the SPU LLVM workers run out of work (spu_llvm_worker), at the end of the precompilation, and when the cache is replaced or
+	// destroyed (a title killed in between loses at most that much: those blocks compile again at the next start, as for a cache file
+	// that is not there).
 	std::vector<u8> m_pending;
 	u64 m_pending_since = 0; // steady clock, ms
 
@@ -40,7 +41,7 @@ public:
 #ifdef RPCS3_PLATFORM_PS5
 	spu_cache& operator=(spu_cache&&) noexcept; // appends what this one still holds first
 
-	// Appends what add() collected (the end of the precompilation).
+	// Appends what add() collected (the end of the precompilation, and of each burst of new programs in the game).
 	void flush();
 #else
 	spu_cache& operator=(spu_cache&&) noexcept = default;
@@ -112,10 +113,22 @@ public:
 	atomic_t<u8> cached = false;
 	atomic_t<u8> logged = false;
 
+	enum class llvm_build_state : u32
+	{
+		pending,
+		building,
+		built,
+	};
+
+	atomic_t<llvm_build_state> llvm_state = llvm_build_state::pending;
+
 #ifdef RPCS3_PLATFORM_PS5
 	// RPCS3-PS5 (m35): the program's entry chunk, which its main function jumps to once the code is verified. A return into the
 	// program can go straight here (SPULLVMRecompiler.cpp, "fast returns").
 	atomic_t<spu_function_t> entry_chunk = nullptr;
+
+	// RPCS3-PS5 (AI-assisted): an SPU thread writes, or has written, the first-run code of this program (spu_fast::compile)
+	atomic_t<u8> first_run_writer = false;
 #endif
 
 	spu_item(spu_program&& data)
@@ -888,6 +901,11 @@ protected:
 	std::map<u32, pattern_info> m_patterns;
 
 	void add_pattern(inst_attr attr, u32 start, u64 info, std::shared_ptr<void> info_ptr = nullptr);
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): analyse() returns as soon as it has the program's code (spu_fast)
+	bool m_code_only = false;
+#endif
 
 private:
 	// For private use

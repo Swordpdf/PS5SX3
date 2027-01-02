@@ -12,8 +12,10 @@
 #include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_own_files.h"
 #include "ps5/platform/ps5_trophies.h"
 #include "ps5/platform/ps5_hangwatch.h"
+#include "ps5/platform/ps5_pkg.h"
 #include "ps5/platform/ps5_sessionlog.h"
 #include "ps5/platform/ps5_stop_rules.h"
 #include "ps5/shelf/shelf_merge.h"
@@ -498,7 +500,7 @@ namespace ps5::platform
 				ps5::log::info("GAME", "the run that stopped had a fatal error (%s): a run that boots next starts without it", fatal.c_str());
 			}
 		};
-		g_emu_callbacks.on_ready = []() {};
+		g_emu_callbacks.on_ready = []() { ps5::ownfiles::g_watch.start(!Emu.DeserialManager()); }; // (AI-assisted)
 
 		// PS5SX3 TB13: RPCS3's stop watchdog calls this when the emulation threads have not all stopped about 10 s after they were signalled
 		// (`seconds`: 25 when something asked it to wait longer). It was a fatal error that ended the title; most of those threads were slow,
@@ -742,14 +744,22 @@ namespace ps5::platform
 				static_cast<u32>(pkgs.size()), notices.start().c_str());
 			ps5::platform::notify(notices.start());
 
+			// What of the disc's extras stayed out because it did not install (below), and whether the disc has a game without them: an install disc
+			// (High Velocity Bowling) is nothing but its packages.
+			const bool own_game = fs::is_file(vfs::get("/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN"));
+			usz left_out = 0;
+
 			for (usz i = 0; i < pkgs.size(); i++)
 			{
 				// PS5SX3 TB25: an extra of the disc (PS3_EXTRA/Dnnn/DATA000.PKG: a demo, a trailer, a theme; never the game's own data, which is in
 				// PS3_GAME/INSDIR and PKGDIR) that does not start like a package at all is left out, and the game starts, as RPCS3's own frontend
 				// leaves out a package that is not valid at a disc's first start (pkg_install_dialog). TB24.1: God of War: Ascension images whose
 				// PS3_EXTRA was not decrypted (or blanked) ended every start with "Not a PKG file!", then "Game install failed" (4 reports). One that
-				// does not read, or fails later, still ends the start (install_pkg).
-				if (const std::string& pkg = pkgs[i]; pkg.ends_with("/DATA000.PKG") && fs::get_parent_dir(pkg, 2).ends_with("/PS3_EXTRA"))
+				// does not read still ends the start (install_pkg).
+				const std::string& pkg = pkgs[i];
+				const bool extra = pkg.ends_with("/DATA000.PKG") && fs::get_parent_dir(pkg, 2).ends_with("/PS3_EXTRA");
+
+				if (extra)
 				{
 					fs::file f(pkg);
 					unsigned char magic[4]{};
@@ -764,14 +774,38 @@ namespace ps5::platform
 
 				const ps5::install::disc_install_notices::scope part(notices, i);
 
-				if (!rpcs3::utils::install_pkg(pkgs[i], from_optical_drive))
+				if (!rpcs3::utils::install_pkg(pkg, from_optical_drive))
 				{
+					// (AI-assisted) An extra that reads as a package of another title (a demo, a theme) and does not install stays out as well, and the
+					// game starts: on a PC the player unticks it in the installer's window, here every start ended with it for good. Minecraft (BLES01976)
+					// had all of its data in, and the 2 KB "INSTALLER" of a PC tool next to it, whose files lie outside any game's folder, was refused at
+					// each start (5 reports, 3 consoles); God of War: Ascension did not start for want of room for other games' demos (10.5 GB). The
+					// title's own update or DLC still ends the start: without it the player would miss something and not know why.
+					if (extra && own_game)
+					{
+						if (const ps5::pkg::info about = ps5::pkg::read_info(pkg); about.valid && about.title_id != Emu.GetTitleID())
+						{
+							ps5::log::warning("PKG", "%s: left out: it did not install (the lines above say why), and %s '%s' \"%s\" is not part of %s: the "
+								"game starts without it", pkg.c_str(), about.kind.c_str(), about.title_id.c_str(), about.title.c_str(), label.c_str());
+							ps5::pkg::empty_partials([]() { return false; }); // what it had written goes now: the room is for the next one and the game
+							left_out++;
+							continue;
+						}
+					}
+
 					return false;
 				}
 			}
 
 			ps5::log::info("PKG", "%s: the disc's own data is in after %.0f s", label.c_str(), notices.seconds());
 			ps5::platform::notify(notices.done());
+
+			if (left_out)
+			{
+				ps5::platform::notify(fmt::format("RPCS3: %s: %u extra(s) of the disc (demos, themes) could not be installed. The game starts without them", label,
+					static_cast<u32>(left_out)));
+			}
+
 			return true;
 		};
 

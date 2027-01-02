@@ -1383,6 +1383,34 @@ static atomic_t<u64> s_max_allowed_yield_tsc = 0;
 static u64 s_last_yield_tsc = 0;
 atomic_t<u32> g_lv2_preempts_taken = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): how long the scheduler waits for the answer of a thread in a system call or library function (us), and since
+// when lv2_obj::g_pending has not been 0 (under g_mutex). See lv2_obj::schedule_all.
+static constexpr u64 c_ps5_long_call = 20'000;
+static u64 s_ps5_pending_since = 0;
+
+// Names each function the scheduler goes on without once in the log (under g_mutex): each one named should call lv2_obj::sleep() itself
+static void ps5_note_long_call(const ppu_thread& ppu, const char* func)
+{
+	static std::array<const char*, 32> s_known{};
+
+	for (const char*& known : s_known)
+	{
+		if (known == func)
+		{
+			return;
+		}
+
+		if (!known)
+		{
+			known = func;
+			ppu_log.warning("PS5: %s has been in %s for 20 ms or longer and kept its turn: the game's other threads go on without it", ppu.get_name(), func);
+			return;
+		}
+	}
+}
+#endif
+
 namespace cpu_counter
 {
 	void remove(cpu_thread*) noexcept;
@@ -1848,6 +1876,14 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
 			ppu_log.trace("suspend(): %s", target->id);
 			target->ack_suspend = true;
 			g_pending++;
+#ifdef RPCS3_PLATFORM_PS5
+			target->ps5_ack_time = get_system_time();
+
+			if (g_pending == 1)
+			{
+				s_ps5_pending_since = target->ps5_ack_time;
+			}
+#endif
 			ensure(!target->state.test_and_set(cpu_flag::suspend));
 
 			if (is_paused(target->state - cpu_flag::suspend))
@@ -1916,7 +1952,30 @@ void lv2_obj::schedule_all(u64 current_time)
 {
 	auto it = std::find(g_to_notify, std::end(g_to_notify), std::add_pointer_t<const void>{});
 
-	if (!g_pending && g_scheduler_ready)
+	u32 pending = g_pending;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): a thread that has to make room for others (ack_suspend) answers when it next looks at its flags: at once in
+	// the game's own code, but in a system call or a library function not before its end. Where such a function waited without giving its turn away
+	// (lv2_obj::sleep), no thread at all was woken for as long as it took, and the game stood still: a module that is compiled while the game runs,
+	// a message window, the trophies, the clan server, the sign-in to RPCN. Version 1.0: 125 freeze reports of 85 consoles. So after 20 ms a thread
+	// that is still in a call is not waited for any longer. It runs none of the game's code there, and at the end of the call it stops and answers.
+	// If nobody else is left who comes here, the VBlank thread does (ps5_check_long_calls).
+	if (const u64 since = pending ? get_system_time() - c_ps5_long_call : 0; pending && s_ps5_pending_since <= since)
+	{
+		for (auto ppu = +g_ppu; ppu; ppu = ppu->next_ppu)
+		{
+			if (const char* const func = ppu->current_function; func && ppu->ack_suspend && ppu->ps5_ack_time <= since)
+			{
+				pending--;
+				vm::temporary_unlock_other(*ppu);
+				ps5_note_long_call(*ppu, func);
+			}
+		}
+	}
+#endif
+
+	if (!pending && g_scheduler_ready)
 	{
 		auto target = +g_ppu;
 
@@ -1925,6 +1984,15 @@ void lv2_obj::schedule_all(u64 current_time)
 		{
 			if (target->state & cpu_flag::suspend)
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				if (target->ack_suspend)
+				{
+					// Still in its call (see above), and not woken before it has answered: it could be asked again until then, and two questions with
+					// one answer would leave g_pending above 0 for good
+					continue;
+				}
+#endif
+
 				ppu_log.trace("schedule(): %s", target->id);
 
 				// Remove yield if it was sleeping until now
@@ -2349,6 +2417,29 @@ ppu_thread* lv2_obj::get_running_ppu(u32 index)
 }
 
 #ifdef RPCS3_PLATFORM_PS5
+s32 lv2_obj::ps5_threads_without_turn()
+{
+	// Not waited for: the one who asks looks at a game that stands still, maybe because of this very mutex
+	if (!g_mutex.try_lock_shared())
+	{
+		return -1;
+	}
+
+	s32 count = 0;
+
+	for (auto target = atomic_storage<ppu_thread*>::load(g_ppu); target; target = atomic_storage<ppu_thread*>::load(target->next_ppu))
+	{
+		// A thread that was asked for its turn and has not answered yet (ack_suspend) still has it
+		if (target->state & cpu_flag::suspend && !target->ack_suspend)
+		{
+			count++;
+		}
+	}
+
+	g_mutex.unlock_shared();
+	return count;
+}
+
 u32 lv2_obj::ps5_run_queue(u32* ids, u32 max)
 {
 	// Under the scheduler's mutex (shared): a thread cannot leave the queue and be destroyed while it is read
@@ -2362,6 +2453,24 @@ u32 lv2_obj::ps5_run_queue(u32* ids, u32 max)
 	}
 
 	return count;
+}
+
+// PS5SX3 (AI-assisted, 2026-12-31): while the scheduler waits for a thread in a long call, nobody may be left who would have it look again: the
+// game's other threads all wait for their turn, and the events of the VBLANK wait for a thread. So the VBlank thread itself does.
+void lv2_obj::ps5_check_long_calls()
+{
+	// Read without the mutex, which is not needed as long as every thread answers in time: a wrong look is put right at the next VBLANK
+	if (!atomic_storage<u32>::load(g_pending) || get_system_time() - atomic_storage<u64>::load(s_ps5_pending_since) < c_ps5_long_call)
+	{
+		return;
+	}
+
+	{
+		std::lock_guard lock(g_mutex);
+		schedule_all();
+	}
+
+	notify_all();
 }
 #endif
 

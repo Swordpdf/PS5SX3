@@ -6,6 +6,8 @@
 #include "util/v128.hpp"
 #include "util/simd.hpp"
 
+#include <numeric>
+
 #if defined(ARCH_X64)
 #include "BufferUtils_avx512.h"
 #endif
@@ -67,6 +69,10 @@
 
 const v128 s_bswap_u32_mask = v128::from32(0x00010203, 0x04050607, 0x08090a0b, 0x0c0d0e0f);
 const v128 s_bswap_u16_mask = v128::from32(0x02030001, 0x06070405, 0x0a0b0809, 0x0e0f0c0d);
+
+#if defined(ARCH_X64)
+#include "BufferUtils_compact.h"
+#endif
 
 namespace utils
 {
@@ -454,7 +460,7 @@ namespace
 #if defined(ARCH_X64)
 	const upload_untouched_skip_restart_dispatch s_avx512_upload_untouched_skip_restart_dispatch =
 	{
-		upload_untouched_skip_restart<u16>,
+		upload_swapped_avx2_skip_restart<u16>,
 		upload_u32_swapped_avx3_skip_restart,
 	};
 
@@ -476,6 +482,16 @@ namespace
 		if (utils::has_avx512())
 		{
 			return s_avx512_upload_untouched_skip_restart_dispatch;
+		}
+
+		if (s_use_avx2)
+		{
+			static const upload_untouched_skip_restart_dispatch s_avx2 =
+			{
+				upload_swapped_avx2_skip_restart<u16>,
+				upload_swapped_avx2_skip_restart<u32>,
+			};
+			return s_avx2;
 		}
 #endif
 		return s_generic_upload_untouched_skip_restart_dispatch;
@@ -695,13 +711,25 @@ u32 get_index_type_size(rsx::index_array_type type)
 	fmt::throw_exception("Wrong index type");
 }
 
-void write_index_array_for_non_indexed_non_native_primitive_to_buffer(char* dst, rsx::primitive_type draw_mode, unsigned count)
+u32 get_emulated_index_size(u32 vertex_count)
 {
-	auto typedDst = reinterpret_cast<u16*>(dst);
+	return vertex_count > 0xffff ? sizeof(u32) : sizeof(u16);
+}
+
+template <typename T>
+static void write_emulated_index_array(T* typedDst, rsx::primitive_type draw_mode, unsigned count)
+{
 	switch (draw_mode)
 	{
 	case rsx::primitive_type::line_loop:
-		iota16(typedDst, count);
+		if constexpr (sizeof(T) == sizeof(u16))
+		{
+			iota16(typedDst, count);
+		}
+		else
+		{
+			std::iota(typedDst, typedDst + count, T{0});
+		}
 		typedDst[count] = 0;
 		return;
 	case rsx::primitive_type::triangle_fan:
@@ -736,6 +764,19 @@ void write_index_array_for_non_indexed_non_native_primitive_to_buffer(char* dst,
 	}
 
 	fmt::throw_exception("Tried to load invalid primitive type");
+}
+
+void write_index_array_for_non_indexed_non_native_primitive_to_buffer(char* dst, rsx::primitive_type draw_mode, unsigned count)
+{
+	// PS5SX3: only draws with more vertices than 16 bits can number get 32-bit indices, the others are written as before.
+	// Upstream RPCS3 b8f85a9 (#19686: Flower's distant grass, about 200,000 vertices in one draw) uses 32 bits for all. (AI-assisted)
+	if (get_emulated_index_size(count) == sizeof(u32))
+	{
+		write_emulated_index_array(reinterpret_cast<u32*>(dst), draw_mode, count);
+		return;
+	}
+
+	write_emulated_index_array(reinterpret_cast<u16*>(dst), draw_mode, count);
 }
 
 

@@ -5,6 +5,7 @@
 #include "util/asm.hpp"
 
 #include "Emu/Cell/PPUThread.h"
+#include "Emu/Cell/timers.hpp"
 #include "Crypto/unedat.h"
 #include "Emu/system_config.h"
 #include "Emu/VFS.h"
@@ -29,9 +30,27 @@ LOG_CHANNEL(sys_fs);
 #include "ps5/filesystem/ps5_case_fallback.h"
 #include "ps5/filesystem/ps5_plain_sdata.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/ps5_own_files.h"
 #include "ps5/platform/ps5_fdlimit.h"
 #include "ps5/filesystem/ps5_pooled_file.h"
 #include "ps5/platform/ps5_gowa_debug.h"
+#include "ps5/platform/ps5_platform.h"
+
+// PS5SX3: what a read that waits for its drive needs from the emulator (ps5_drive_wait.h)
+[[maybe_unused]] static const bool s_drive_wait_hooks = []
+{
+	ps5::drivewait::g_hooks =
+	{
+		.stopping = [] { return Emu.IsStopped(); },
+		.may_wait = []
+		{
+			const cpu_thread* const cpu = cpu_thread::get_current();
+			return (cpu && cpu->get_class() == thread_class::ppu) || !(Emu.IsRunning() || Emu.IsPaused());
+		},
+		.tell = [](const char* text) { ps5::platform::notify(text); },
+	};
+	return true;
+}();
 
 // The PS5's setting for collecting a game's small writes to a file (ps5_platform.cpp): the buffer's size in bytes, 0 = off.
 extern u64 ps5_write_buffer_bytes();
@@ -149,6 +168,19 @@ namespace
 		return plain_size;
 	}
 
+	// PS5SX3 (AI-assisted, 2026-12-31): whether `vpath` (host path `local_path`) is one of the running game's own files while they are watched
+	// (ps5/platform/ps5_own_files.h): its disc's when the disc is a folder, not an image or the drive ("/vfsv0_..."), or the installed game's when
+	// there is no disc.
+	bool ps5_own_file(std::string_view vpath, std::string_view local_path)
+	{
+		if (!ps5::ownfiles::g_watch.on() || local_path.starts_with("/vfsv0_"))
+		{
+			return false;
+		}
+
+		return vpath.starts_with("/dev_bdvd/") || (Emu.GetDir().starts_with("/dev_hdd0/game/") && vpath.starts_with(Emu.GetDir()) && vfs::get("/dev_bdvd/").empty());
+	}
+
 	// PS5SX3 TB15: after a miss (ENOENT) on a game's read path, the host path of the file whose name differs only in case, or empty
 	// (ps5/filesystem/ps5_case_fallback.h). Never for a file being created. Each file is logged once.
 	std::string ps5_case_fallback(std::string_view vpath, const std::string& local_path)
@@ -224,6 +256,11 @@ namespace
 				ps5::log::warning("VFS", "case fallback: %s matches more than one name at %s: left as not found", std::string(vpath).c_str(), r.path.c_str());
 			}
 
+			if (ps5_own_file(vpath, local_path))
+			{
+				ps5::ownfiles::g_watch.missed(vpath);
+			}
+
 			return {};
 		}
 
@@ -265,6 +302,26 @@ std::string ps5_sdata_check(const std::string& local_path)
 	return fmt::format("%s: %u bytes; %s; reads %u bytes, %u in all, starting \"%s\"", local_path, raw_size,
 		!wrapped ? "not SDATA, read as it is" : ps5::sdata::named_npdrm(local_path) ? "SDATA, decrypted for this check (a game's plain open gets it as it is)" :
 		"SDATA, read decrypted", file.size(), total, text);
+}
+
+// PS5SX3: the file of a module or overlay of a saved state, found and read as lv2_file::open() did when the game loaded it: its name may differ
+// in case (TB15), and an SDATA file is read decrypted (m78). lv2_file::open() itself needs the mount table, which a state restores after them.
+fs::file ps5_open_saved_module(std::string_view vpath, std::string local_path)
+{
+	fs::file file(local_path);
+
+	if (!file)
+	{
+		local_path = ps5_case_fallback(vpath, local_path);
+
+		if (local_path.empty() || !file.open(local_path))
+		{
+			return {};
+		}
+	}
+
+	ps5_read_plain_sdata(vpath, local_path, file);
+	return file;
 }
 #endif
 
@@ -566,6 +623,10 @@ namespace
 				return;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			const fs::cache_writes full_storage_is_not_fatal; // (PS5SX3: the modes are then kept for this run only)
+#endif
+
 			if (m_journal.write(lines.data(), lines.size()) != lines.size())
 			{
 				m_journal_failed = true;
@@ -590,6 +651,26 @@ void lv2_fs_forget_mode(const std::string& local_path)
 	lv2_fs_marked_modes::get().unlink(local_path);
 }
 #endif
+
+struct hdd_read_state
+{
+	shared_mutex mutex;
+	u64 busy_until = 0;
+
+	struct cached_block
+	{
+		std::string path;
+		u64 offset = 0;
+		u64 age = 0;
+	};
+
+	std::array<cached_block, 96> cache;
+	std::array<cached_block, 24> lookup_cache;
+	u64 age = 0;
+	std::string last_path;
+	u64 last_end_offset = 0;
+	u64 last_end_time = 0;
+};
 
 template<>
 void fmt_class_string<lv2_file_type>::format(std::string& out, u64 arg)
@@ -1137,6 +1218,139 @@ lv2_fs_object::lv2_fs_object(utils::serial& ar, bool)
 {
 }
 
+u64 lv2_file::schedule_read(u64 size, u64 start, u64 offset) const
+{
+	if (!size || start == umax)
+	{
+		return 0;
+	}
+
+	// Measured on a stock PS3 HDD
+	constexpr u64 transfer_rate = 63'000 * 1024;
+	constexpr u64 block_size = 0x10000;
+	constexpr u64 read_ahead_size = 0x100000;
+	u64 duration = 70 + size * 1'000'000 / transfer_rate;
+	auto& hdd = g_fxo->get<hdd_read_state>();
+	std::lock_guard lock(hdd.mutex);
+	bool cached = true;
+
+	if (type == lv2_file_type::regular)
+	{
+		const bool hdd0 = mp == &g_mp_sys_dev_hdd0;
+		std::span<hdd_read_state::cached_block> cache(hdd.cache.data() + (hdd0 ? 0 : 32), hdd0 ? 32 : 64);
+		std::span<hdd_read_state::cached_block> lookup_cache(hdd.lookup_cache);
+		const u64 first = offset & ~(block_size - 1);
+		const u64 last = (offset + size - 1) & ~(block_size - 1);
+		const u64 count = (last - first) / block_size + 1;
+		u64 first_missing = umax;
+
+		const auto find_block = [&](std::span<hdd_read_state::cached_block> entries, u64 block)
+		{
+			return std::find_if(entries.begin(), entries.end(), [&](const auto& entry)
+			{
+				return entry.age && entry.offset == block && entry.path == real_path;
+			});
+		};
+
+		const auto cache_block = [&](std::span<hdd_read_state::cached_block> entries, u64 block)
+		{
+			auto it = find_block(entries, block);
+			if (it == entries.end())
+			{
+				it = std::min_element(entries.begin(), entries.end(), [](const auto& a, const auto& b)
+				{
+					return a.age < b.age;
+				});
+				it->path = real_path;
+				it->offset = block;
+			}
+			it->age = ++hdd.age;
+		};
+
+		for (u64 i = 0; i < count; i++)
+		{
+			const u64 block = first + i * block_size;
+			if (find_block(cache, block) == cache.end())
+			{
+				if (first_missing == umax)
+				{
+					first_missing = std::max(block, offset);
+				}
+
+				// UFS needs indirect blocks to locate data beyond the first 12 blocks
+				if (hdd0 && block >= 12 * 0x4000)
+				{
+					std::array<u64, 3> missing{};
+					u64 missing_count = 0;
+					u64 index = (block / 0x4000 - 12) / 2048;
+					for (u64 level = 1; level <= missing.size(); level++)
+					{
+						const u64 key = (1ull << 63) | (index << 2) | level;
+						if (find_block(lookup_cache, key) != lookup_cache.end())
+						{
+							cache_block(lookup_cache, key);
+							break;
+						}
+						missing[missing_count++] = key;
+						if (!index)
+						{
+							break;
+						}
+						index = (index - 1) / 2048;
+					}
+					while (missing_count)
+					{
+						cache_block(lookup_cache, missing[--missing_count]);
+						duration += 11'111;
+					}
+				}
+				if (hdd0)
+				{
+					cache_block(lookup_cache, block);
+				}
+			}
+			cache_block(cache, block);
+		}
+
+		cached = first_missing == umax;
+
+		if (!cached)
+		{
+			u64 seek = hdd0 ? 13'000 : 10'000;
+			if (hdd.last_path == real_path && first_missing >= hdd.last_end_offset && first_missing - hdd.last_end_offset < read_ahead_size)
+			{
+				const u64 skipped = (first_missing - hdd.last_end_offset) * 1'000'000 / transfer_rate;
+				const u64 idle = start > hdd.last_end_time ? start - hdd.last_end_time : 0;
+				seek = skipped > idle ? skipped - idle : 0;
+			}
+			duration += seek;
+		}
+	}
+
+	const u64 end = std::max(hdd.busy_until, start) + duration;
+	hdd.busy_until = end;
+	if (!cached)
+	{
+		hdd.last_path = real_path;
+		hdd.last_end_offset = offset + size;
+		hdd.last_end_time = end;
+	}
+	return end;
+}
+
+void lv2_file::wait_read(ppu_thread& ppu, u64 end)
+{
+	if (!end)
+	{
+		return;
+	}
+
+	if (const u64 now = get_guest_system_time(); end > now)
+	{
+		lv2_obj::wait_timeout(end - now, &ppu);
+	}
+}
+
 u64 lv2_file::op_read(const fs::file& file, vm::ptr<void> buf, u64 size, u64 opt_pos)
 {
 	if (u64 region = buf.addr() >> 28, region_end = (buf.addr() + size) >> 28;
@@ -1335,7 +1549,7 @@ void lv2_file::save(utils::serial& ar)
 
 		ar(stats);
 
-		const usz old_end = ar.pad_from_end(stats.size);
+		u8* const contents = ar.pad_from_end(stats.size);
 
 #ifdef RPCS3_PLATFORM_PS5
 		fs::file& source = write_only && reopened ? reopened : file;
@@ -1345,23 +1559,23 @@ void lv2_file::save(utils::serial& ar)
 			// The file is gone (or another one has its name): what this descriptor wrote can no longer be read by anyone, the game
 			// included (it cannot read a write-only descriptor). Its size is kept, with zeros for the contents.
 			sys_fs.warning("PS5: '%s' is write-only and its file is gone: kept in the state as 0x%x zero bytes", name.data(), stats.size);
-			std::memset(&ar.data[old_end], 0, stats.size);
+			std::memset(contents, 0, stats.size);
 		}
 		else if (write_only)
 		{
 			sys_fs.warning("PS5: '%s' is write-only: its contents for the state are read from '%s' opened again for reading", name.data(), real_path);
 		}
 
-		if (usz read_size = write_only && !reopened ? stats.size : source.read_at(0, &ar.data[old_end], stats.size); read_size != stats.size)
+		if (usz read_size = write_only && !reopened ? stats.size : source.read_at(0, contents, stats.size); read_size != stats.size)
 #else
-		if (usz read_size = file.read_at(0, &ar.data[old_end], stats.size); read_size != stats.size)
+		if (usz read_size = file.read_at(0, contents, stats.size); read_size != stats.size)
 #endif
 		{
 			ensure(read_size < stats.size);
 			sys_fs.error("Read less than expected! (new-size=0x%x)", read_size);
+			ar.trunc(stats.size - read_size);
 			stats.size = read_size;
-			ar.data.resize(old_end + stats.size);
-			write_to_ptr<fs::stat_t>(ar.data, patch_stats_pos, stats);
+			ar.patch_raw_data(patch_stats_pos, &stats, sizeof(stats));
 		}
 	}
 
@@ -1538,10 +1752,19 @@ std::pair<CellError, std::string> translate_to_str(vm::cptr<char> ptr, bool is_p
 		return {CELL_EFAULT, std::move(path)};
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): vm::read_string reads on to the end of the page, so a longer path passed the check for exactly this length. The PS3
+	// refuses it: a game that goes down into the same folder again and again ends there, and not at the end of its stack. The log gets both ends of the path.
+	if (path.size() >= max_length)
+	{
+		return {CELL_ENAMETOOLONG, path.substr(0, 160) + " ... " + path.substr(path.size() - 60)};
+	}
+#else
 	if (path.size() == max_length)
 	{
 		return {CELL_ENAMETOOLONG, {}};
 	}
+#endif
 
 	if (is_path && !path.starts_with("/"sv))
 	{
@@ -1738,6 +1961,12 @@ lv2_file::open_raw_result_t lv2_file::open_raw(const std::string& local_path, s3
 				}
 
 				errno = e; // for the message below
+			}
+
+			if (error == fs::error::nospace)
+			{
+				// PS5SX3: a new file on a full storage: as in sys_fs_truncate (1.0: Batman: Arkham Origins ended here) (AI-assisted)
+				return {CELL_ENOSPC};
 			}
 #endif
 
@@ -1980,6 +2209,11 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 		{
 			ps5::gowa_debug::on_fs_open(ppu, vpath, id, flags);
 		}
+
+		if (ps5_own_file(vpath, real))
+		{
+			ps5::ownfiles::g_watch.opened(vpath);
+		}
 #endif
 
 		return CELL_OK;
@@ -2066,6 +2300,9 @@ error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, v
 		return CELL_EIO;
 	}
 
+	const u64 read_start = (g_cfg.vfs.emulate_hdd_speed && (file->mp == &g_mp_sys_dev_hdd0 || file->mp == &g_mp_sys_dev_hdd1))
+		? get_guest_system_time() : umax;
+	const u64 read_offset = read_start != umax ? file->file.pos() : 0;
 	const u64 read_bytes = file->op_read(buf, nbytes);
 	const bool failure = !read_bytes && file->file.pos() < file->file.size();
 
@@ -2075,7 +2312,9 @@ error_code sys_fs_read(ppu_thread& ppu, u32 fd, vm::ptr<void> buf, u64 nbytes, v
 	ps5_prof_stage(ppu, 4);
 #endif
 
+	const u64 read_end = file->schedule_read(read_bytes, read_start, read_offset);
 	lock.unlock();
+	lv2_file::wait_read(ppu, read_end);
 	ppu.check_state();
 #ifdef RPCS3_PLATFORM_PS5
 	ps5_prof_fs(0, nbytes, read_bytes, ps5_t0, ps5_t1, ps5_t2, ps5_t3);
@@ -2818,6 +3057,13 @@ error_code sys_fs_mkdir(ppu_thread& ppu, vm::cptr<char> path, s32 mode)
 				return { CELL_ENOTDIR, path };
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (error == fs::error::nospace)
+			{
+				return {CELL_ENOSPC, path}; // PS5SX3: as in sys_fs_truncate
+			}
+#endif
+
 			fmt::throw_exception("unknown error %s", error);
 		}
 		}
@@ -2889,6 +3135,13 @@ error_code sys_fs_rename(ppu_thread& ppu, vm::cptr<char> from, vm::cptr<char> to
 			{
 				return {CELL_ENOTDIR, from};
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (error == fs::error::nospace)
+			{
+				return {CELL_ENOSPC, to}; // PS5SX3: as in sys_fs_truncate
+			}
+#endif
 
 			fmt::throw_exception("unknown error %s", error);
 		}
@@ -3160,6 +3413,8 @@ error_code sys_fs_fcntl(ppu_thread& ppu, u32 fd, u32 op, vm::ptr<void> _arg, u32
 			file->file.seek(op_pos);
 		}
 
+		const u64 op_start = (op == 0x8000000a && g_cfg.vfs.emulate_hdd_speed && (file->mp == &g_mp_sys_dev_hdd0 || file->mp == &g_mp_sys_dev_hdd1))
+			? get_guest_system_time() : umax;
 		const u64 done_size = op == 0x8000000a
 			? file->op_read(arg->buf, arg->size, op_pos)
 			: file->op_write(arg->buf, arg->size);
@@ -3169,6 +3424,12 @@ error_code sys_fs_fcntl(ppu_thread& ppu, u32 fd, u32 op, vm::ptr<void> _arg, u32
 		if (op == 0x8000000b)
 		{
 			ensure(old_pos == file->file.seek(old_pos));
+		}
+		else
+		{
+			const u64 read_end = file->schedule_read(done_size, op_start, op_pos);
+			rlock.unlock();
+			lv2_file::wait_read(ppu, read_end);
 		}
 
 		(op == 0x8000000a ? &file->reads_total : &file->writes_total)->fetch_add(done_size);

@@ -34,6 +34,13 @@
 #define RPCS3_TAIL (2u << 20)     // ... its end ...
 #define RPCS3_WHOLE (3u << 20)    // ... (or all of it when it is this small), and a summary of what is between
 #define SUMMARY_LINES 300
+#define FATAL_WINDOWS 3             // the places in the part between with a fatal line, whole: at most so many, ...
+#define FATAL_BEFORE (96ll << 10)   // ... from so much before the first fatal line of a place ...
+#define FATAL_AFTER (16ll << 10)    // ... to so much after its last, ...
+#define FATAL_WINDOW (256ll << 10)  // ... each at most this long
+#define CONFIG_BLOCKS 4             // the configurations in the part between: at most so many, the last ones, ...
+#define CONFIG_BLOCK (32ll << 10)   // ... each at most this long (1.0: 8 KB)
+#define MESSAGE_LINES 8             // the lines after a fatal line of boot.log that belong to its message
 #define HANG_CAP (512u << 10)
 
 static const char* const k_session_header = "==== RPCS3-PS5 session ====";
@@ -192,6 +199,68 @@ static size_t ipv6_len(const char* p, const char* end, const char* start)
 	return colons >= 2 && len >= 3 && (double_colon || colons >= 5 || (colons >= 3 && letters)) ? len : 0;
 }
 
+static int hex_value(char c)
+{
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+// The secret as a crash dump prints memory: hex digits in words with a space between them, 16 bytes to a line that begins with its offset
+// ("[0x10] "). Returns the length of the text from p that spells the secret, or its first 4 bytes and more where the dump ends in the middle
+// of it; 0: it does not. (AI-assisted)
+static size_t hex_secret_len(const char* p, const char* end, const char* secret, size_t secret_len)
+{
+	const char* q = p;
+	const char* last = p;
+	size_t i = 0;
+
+	while (i < secret_len)
+	{
+		if (end - q >= 2 && hex_value(q[0]) >= 0 && hex_value(q[1]) >= 0)
+		{
+			if (hex_value(q[0]) * 16 + hex_value(q[1]) != (unsigned char)secret[i])
+			{
+				return 0;
+			}
+
+			last = q += 2;
+			i++;
+			continue;
+		}
+
+		if (!i || q == end)
+		{
+			break;
+		}
+
+		if (*q == ' ')
+		{
+			q++;
+			continue;
+		}
+
+		// The next line of the same dump
+		if (*q == '\n' && end - q > 3 && q[1] == '[' && q[2] == '0' && q[3] == 'x')
+		{
+			const char* s = q + 4;
+
+			while (s < end && s - q < 12 && is_hex(*s))
+			{
+				s++;
+			}
+
+			if (s < end && *s == ']')
+			{
+				q = s + 1;
+				continue;
+			}
+		}
+
+		break;
+	}
+
+	return i == secret_len || i >= 4 ? (size_t)(last - p) : 0;
+}
+
 void lg_redact(lg_buf* b, const char* const* secrets, int count)
 {
 	if (!b->len)
@@ -216,6 +285,10 @@ void lg_redact(lg_buf* b, const char* const* secrets, int count)
 			if (sl >= 4 && (size_t)(end - p) >= sl && *p == secrets[i][0] && memcmp(p, secrets[i], sl) == 0)
 			{
 				n = sl;
+				with = "<hidden>";
+			}
+			else if (sl >= 4 && is_hex(*p) && (n = hex_secret_len(p, end, secrets[i], sl)))
+			{
 				with = "<hidden>";
 			}
 		}
@@ -429,6 +502,142 @@ void lg_log_summary(const char* path, long long from, long long to, lg_buf* out)
 	free(table);
 }
 
+// The start of one of RPCS3's log records, "·F 0:01:02.345678 ...": its level, or 0 for a line that belongs to the record before.
+static char record_level(const char* line, size_t len)
+{
+	return len > 3 && (unsigned char)line[0] == 0xC2 && (unsigned char)line[1] == 0xB7 ? line[2] : 0;
+}
+
+typedef struct
+{
+	long long from, to;
+} log_place;
+
+static void add_log_place(FILE* f, log_place place, const char* what, lg_buf* out)
+{
+	char line[4096];
+	fseek(f, (long)(place.from > 0 ? place.from - 1 : 0), SEEK_SET);
+	int starts = place.from <= 0 || fgetc(f) == '\n'; // a place that starts inside a line starts with the next one
+	lg_buf_printf(out, "[... of the bytes left out, the %lld %s: ...]\n", place.to - place.from, what);
+
+	for (long long at = place.from; at < place.to && fgets(line, sizeof(line), f);)
+	{
+		const size_t len = strlen(line);
+
+		if (starts)
+		{
+			lg_buf_add(out, line, len);
+		}
+
+		starts |= len && line[len - 1] == '\n';
+		at += (long long)len;
+	}
+
+	if (out->len && out->p[out->len - 1] != '\n')
+	{
+		lg_buf_str(out, "\n");
+	}
+}
+
+// The places in the part of RPCS3.log that is left out which say why a game failed (AI-assisted):
+//   - of a run that crashed, what RPCS3 writes around its fatal line: before it the thread's registers, call stack, last calls and code (11 to
+//     21 KB for a PPU thread, about 54 KB for the RSX, 52 KB for a group of SPU threads; 112 of 117 dumps of 1.0 begin at most 82 KB before
+//     the fatal line, and the main thread's last calls, at their start, add up to 7 KB), after it the other threads' fatal lines. A player
+//     who starts another game after the crash pushes all of it out of the log's end: 312 of the 1,831 crash reports of 1.0 with a fatal
+//     line had lost it. The first FATAL_WINDOWS of them;
+//   - the configuration each game started with ("Used configuration:"), which is written once at its start: a run's second game has it here
+//     when the log is long (in a sample of 70 bad reports of 1.0, 11 did not have the last game's, 3 not the failed game's). The last
+//     CONFIG_BLOCKS of them.
+// A dump can also begin in this part and have its fatal line in the log's end: so much is looked through for fatal lines as well.
+static void middle_places(const char* path, long long from, long long to, int crashed, lg_buf* out)
+{
+	log_place w[FATAL_WINDOWS], c[CONFIG_BLOCKS];
+	int count = 0, full = !crashed, configs = 0, in_config = 0;
+	FILE* f = fopen(path, "rb");
+
+	if (!f)
+	{
+		return;
+	}
+
+	fseek(f, (long)from, SEEK_SET);
+	char line[4096];
+	int starts = from <= 0; // `line` is the start of a line (a longer one comes in pieces, the first one may start before `from`)
+
+	for (long long at = from; at < to + (full ? 0 : FATAL_BEFORE) && fgets(line, sizeof(line), f);)
+	{
+		const size_t len = strlen(line);
+		const char level = starts ? record_level(line, len) : 0;
+
+		if (level && in_config)
+		{
+			in_config = 0;
+			c[(configs - 1) % CONFIG_BLOCKS].to = at < to ? at : to;
+		}
+
+		if (level && at < to && strstr(line, "SYS: Used configuration:"))
+		{
+			in_config = 1;
+			c[configs % CONFIG_BLOCKS].from = at;
+			c[configs++ % CONFIG_BLOCKS].to = to;
+		}
+
+		if (level == 'F' && !full)
+		{
+			const int same_place = count && at - FATAL_BEFORE <= w[count - 1].to;
+
+			if (same_place && at + FATAL_AFTER - w[count - 1].from <= FATAL_WINDOW)
+			{
+				w[count - 1].to = at + FATAL_AFTER;
+			}
+			else if (count == FATAL_WINDOWS && at >= w[count - 1].to)
+			{
+				full = 1;
+			}
+			else if (!count || at >= w[count - 1].to)
+			{
+				const long long least = count ? w[count - 1].to : from;
+				const long long first = at - FATAL_BEFORE > least ? at - FATAL_BEFORE : least;
+
+				if (first < to)
+				{
+					w[count].from = first;
+					w[count++].to = at + FATAL_AFTER;
+				}
+			}
+		}
+
+		starts = len && line[len - 1] == '\n';
+		at += (long long)len;
+	}
+
+	// In the order of the log; a configuration inside one of the places around a fatal line is there already
+	for (int i = 0, k = configs > CONFIG_BLOCKS ? configs - CONFIG_BLOCKS : 0; i < count || k < configs;)
+	{
+		log_place config = k < configs ? c[k % CONFIG_BLOCKS] : (log_place){to, to};
+
+		if (i < count && w[i].from <= config.from)
+		{
+			log_place fatal = w[i++];
+			fatal.to = fatal.to < to ? fatal.to : to;
+			add_log_place(f, fatal, "around a fatal line", out);
+
+			while (k < configs && c[k % CONFIG_BLOCKS].to <= fatal.to)
+			{
+				k++;
+			}
+
+			continue;
+		}
+
+		config.to = config.to - config.from > CONFIG_BLOCK ? config.from + CONFIG_BLOCK : config.to;
+		add_log_place(f, config, "with the configuration a game started with", out);
+		k++;
+	}
+
+	fclose(f);
+}
+
 // ---- the run's part of boot.log
 
 typedef struct slice
@@ -570,14 +779,24 @@ static void last_line_with(const lg_buf* b, const char* needle, char* out, size_
 // Why a run that ended in "crash" or "hang" did: the kind of the first fatal line, so that the reports can be sorted into what is
 // the game's (it used memory that is not there), what RPCS3 does not implement, what the console refused, and what is a missing
 // file of the tester's. "crash" alone says none of that. Only the report's header carries it ("Cause:"); "Ended:" stays as it was.
-static void classify_cause(const lg_buf* b, const char* end, char* out, size_t size)
+static void classify_cause(const lg_buf* b, const lg_buf* hang, const char* end, char* out, size_t size)
 {
 	out[0] = 0;
 
 	if (!strcmp(end, "hang"))
 	{
+		// RPCS3-PS5 (AI-assisted): in 382 of 1.0's 1,751 reports of stopped frames they had come again before the run ended.
+		const char* last = NULL;
+
+		for (const char* p = hang->p; p && (p = lg_find_line(p, (size_t)(hang->p + hang->len - p), "no frame flipped for")); p++)
+		{
+			last = p;
+		}
+
+		const int again = last && lg_find_line(last, (size_t)(hang->p + hang->len - last), "frames again (");
 		snprintf(out, size, contains(b, "leaving the title (status 0)") ?
-			"stall: frames stopped for a while, and the run then ended normally" :
+			"stall: frames stopped for a while, and the run then ended normally" : again ?
+			"stall: frames stopped for a while and came again before the run was closed from the console or killed" :
 			"hang: frames stopped, and the run did not end normally (closed from the console or killed)");
 		return;
 	}
@@ -654,6 +873,30 @@ static void value_after(const lg_buf* b, const char* key, const char* stops, cha
 
 	memcpy(out, at, n);
 	out[n] = 0;
+}
+
+// RPCS3-PS5 (AI-assisted): what the run still waited for when it ended: the rest of the last line with `begins`, or "" when a line with `ends`,
+// the game's start in place or another game's follows it.
+static void waited_at_end(const lg_buf* b, const char* begins, const char* ends, char* out, size_t size)
+{
+	const char* last = NULL;
+	out[0] = 0;
+
+	for (const char* p = b->p; p && (p = lg_find_line(p, (size_t)(b->p + b->len - p), begins)); p++)
+	{
+		last = p;
+	}
+
+	if (last)
+	{
+		const size_t at = (size_t)(last - b->p);
+		const lg_buf from = {.p = b->p + at, .len = b->len - at};
+
+		if (!contains(&from, ends) && !contains(&from, "[GAME] the game started again in place") && !contains(&from, " booted: "))
+		{
+			value_after(&from, begins, "", out, size);
+		}
+	}
 }
 
 // The console's exact firmware ("14.42"): the title's own line of this session, else the last one of the PS5SX3 Helper's log. "" when
@@ -1011,7 +1254,31 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 	if (boot.found)
 	{
-		classify_cause(b, end, info->cause, sizeof(info->cause));
+		classify_cause(b, &hang, end, info->cause, sizeof(info->cause));
+	}
+
+	if (boot.found && rank < 2)
+	{
+		// RPCS3-PS5 (AI-assisted): the player saw a picture that stood still, or none yet, and left (ps5_hangwatch.cpp: no freeze)
+		char waited[100];
+		waited_at_end(b, "[HANG] the game waits for RPCS3's compiler ", "[HANG] RPCS3's compiler is waited for no more", waited, sizeof(waited));
+
+		if (waited[0])
+		{
+			snprintf(info->cause, sizeof(info->cause), "compiler: closed while the game waited for RPCS3's compiler %.*s", (int)strcspn(waited, ":"), waited);
+		}
+	}
+
+	if (boot.found && rank != 2 && rank != 4)
+	{
+		// RPCS3-PS5 (AI-assisted): a message of the game that nobody answered (cellMsgDialog.cpp) says more than that the frames stopped
+		char message[140];
+		waited_at_end(b, "[GAME] the game waits for a button: ", "[GAME] the game's message is closed", message, sizeof(message));
+
+		if (message[0])
+		{
+			snprintf(info->cause, sizeof(info->cause), "message: waiting for a button: %.128s", message);
+		}
 	}
 
 	snprintf(info->end, sizeof(info->end), "%s%s", end, note && note[0] ? "+note" : "");
@@ -1080,8 +1347,10 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 	// ---- the sections
 	{
-		// Every crash and fatal line of the run first (the boot.log part below may be cut).
+		// Every crash and fatal line of the run first (the boot.log part below may be cut), with the rest of its message: the lines after
+		// it without a tag of their own ("(in file ...RSXFIFO.cpp:935[:6], in function ...)": which check failed; AI-assisted).
 		lg_buf crash = {0};
+		int rest = 0;
 
 		for (const char* p = b->p; p && p < b->p + b->len;)
 		{
@@ -1090,7 +1359,17 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 			if (lg_find_line(p, ll, "[RPCS3-PS5][CRASH]") || lg_find_line(p, ll, "][FATAL]"))
 			{
+				rest = MESSAGE_LINES;
 				lg_buf_printf(&crash, "%.*s\n", (int)(ll > 1000 ? 1000 : ll), p);
+			}
+			else if (rest && ll && strncmp(p, "[RPCS3-PS5]", 11) && strncmp(p, "====", 4))
+			{
+				rest--;
+				lg_buf_printf(&crash, "%.*s\n", (int)(ll > 1000 ? 1000 : ll), p);
+			}
+			else
+			{
+				rest = 0;
 			}
 
 			if (crash.len > (256u << 10))
@@ -1180,6 +1459,8 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 			lg_buf_add(&text, part.p, head_len);
 			lg_buf_printf(&text, "\n[... %lld bytes left out; what they hold, summarised: ...]\n", rpcs3_size - (long long)(RPCS3_HEAD + RPCS3_TAIL));
 			lg_log_summary(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, &text);
+
+			middle_places(rpcs3_path, RPCS3_HEAD, rpcs3_size - RPCS3_TAIL, !strcmp(end, "crash"), &text);
 			lg_buf_str(&text, "[... the end of the log: ...]\n");
 
 			if (cut)
@@ -1245,7 +1526,7 @@ int lg_report_build(const lg_run* run, int shelf_skipped, const char* tester, co
 
 	lg_buf_printf(out, "Logs: %s\n", names.p ? names.p : "");
 	lg_buf_free(&names);
-	lg_buf_str(out, "IP and MAC addresses in this report are replaced with x.x.x.x and x:x:x:x; config/rpcn.yml is never included and its values are hidden.\n");
+	lg_buf_str(out, "IP and MAC addresses in this report are replaced with x.x.x.x and x:x:x:x; config/rpcn.yml is never included and its values are hidden, in memory dumps too.\n");
 	lg_buf_add(out, body.p, body.len);
 	lg_buf_free(&body);
 	lg_buf_str(out, "\n===== end of the report =====\n");

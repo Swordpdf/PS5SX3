@@ -691,13 +691,12 @@ public:
 	u32 mfc_barrier = -1;
 	u32 mfc_fence = -1;
 
-	// Timestamp of the first postponed command (transfers shuffling related)
-	u64 mfc_last_timestamp = 0;
-
 	// MFC proxy command data
 	spu_mfc_cmd mfc_prxy_cmd{};
 	shared_mutex mfc_prxy_mtx;
 	atomic_t<u32> mfc_prxy_mask = 0;
+
+	u64 mfc_queued_ops_timeout = 0;
 
 	// Tracks writes to MFC proxy command data
 	union
@@ -839,6 +838,9 @@ public:
 
 	bool in_cpu_work = false;
 	bool allow_interrupts_in_cpu_work = false;
+#ifdef RPCS3_PLATFORM_PS5
+	bool is_outside_interpreter = false; // PS5SX3 (AI-assisted, 2026-12-31): cpu_task() itself is in check_state(), see cpu_work()
+#endif
 	u8 cpu_work_iteration_count = 0;
 
 	std::array<v128, 0x4000> stack_mirror; // Return address information
@@ -872,6 +874,9 @@ public:
 	void do_putlluc(const spu_mfc_cmd& args);
 	bool do_putllc(const spu_mfc_cmd& args);
 	bool do_mfc(bool can_escape = true, bool must_finish = true);
+	void finish_postponed_mfc(bool is_polling = false);
+	void rearm_mfc_work();
+	void interrupt_before_wait();
 	u32 get_mfc_completed() const;
 
 	bool process_mfc_cmd();

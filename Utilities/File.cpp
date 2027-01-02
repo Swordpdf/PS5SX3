@@ -2253,7 +2253,12 @@ bool fs::rename(const std::string& from, const std::string& to, bool overwrite)
 
 		if ((overwrite || (!ps5::entry::stat_of(to, st) && errno == ENOENT)) && remote->rename(from, to))
 		{
-			return true;
+			// PS5SX3: not done while the title still sees `from` (as with the folders above): a helper that worked on another folder had renamed
+			// a file of its own there (ps5/filesystem/ps5_install_writer.cpp, right_root()). The title's own rename() then does it. (AI-assisted)
+			if (!ps5::entry::stat_of(from, st))
+			{
+				return true;
+			}
 		}
 	}
 #endif
@@ -3787,6 +3792,10 @@ bool fs::pending_file::open(std::string_view path)
 		return false;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	m_full_before = cache_writes::hit_count();
+#endif
+
 	do
 	{
 		m_path = fs::generate_neighboring_path(path, 0);
@@ -3833,6 +3842,15 @@ bool fs::pending_file::commit(bool overwrite)
 	if (file)
 	{
 		file.sync();
+	}
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: a full storage refused a write since the file was opened: it is not whole, and the one it was to replace stays (AI-assisted)
+	if (cache_writes::hit_count() != m_full_before)
+	{
+		fs::g_tls_error = fs::error::nospace;
+		return false;
 	}
 #endif
 

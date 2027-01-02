@@ -105,7 +105,20 @@ namespace rsx
 				return;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): to_vector() throws when the read fails. The menu loads the game's icon in the pad thread, also from a
+			// disc image or the disc in the drive: when that could not be read any more (its USB drive gone), opening the menu ended the pad thread, and
+			// no button did anything after that. Without its icon the menu opens as for a game that has none.
+			std::vector<u8> bytes;
+
+			if (!f.read(bytes, f.size(), true, 0))
+			{
+				rsx_log.error("Image resource file `%s' could not be read (%s)", filename, fs::g_tls_error);
+				return;
+			}
+#else
 			const std::vector<u8> bytes = f.to_vector<u8>();
+#endif
 			load_data(bytes, grayscaled);
 		}
 

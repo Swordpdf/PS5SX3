@@ -3,6 +3,9 @@
 #include "VKRenderPass.h"
 #include "vkutils/buffer_object.h"
 #include "VKPipelineCompiler.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_chip_pieces.h"
+#endif
 
 #define VK_MAX_COMPUTE_TASKS 8192   // Max number of jobs per frame
 
@@ -144,6 +147,9 @@ namespace vk
 		}
 
 		load_program(cmd);
+#ifdef RPCS3_PLATFORM_PS5
+		ps5::chip::g_recorder.job(static_cast<VkCommandBuffer>(cmd));
+#endif
 		vkCmdDispatch(cmd, invocations_x, invocations_y, invocations_z);
 	}
 

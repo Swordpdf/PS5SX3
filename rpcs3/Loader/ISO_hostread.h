@@ -12,6 +12,7 @@
 
 #ifndef _WIN32
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -120,7 +121,8 @@ namespace iso_hostread
 	class image
 	{
 	public:
-		// Takes `fd`, open for reading on `path`. `most`: how long a read waits for the drive.
+		// Takes `fd`, open for reading on `path`. `most`: how long a read waits for the drive; 30 s of it at the most while the path opens and only the
+		// reading fails.
 		image(int fd, std::string path, std::chrono::milliseconds most = std::chrono::seconds(30))
 			: m_path(std::move(path))
 			, m_most(most)
@@ -128,42 +130,69 @@ namespace iso_hostread
 		{
 		}
 
-		// As read() above. `keep_waiting()` is asked before every pause while the drive is away: false ends the read there.
+		// As read() above. `keep_waiting()` is asked before every pause while the drive is away, and before waiting for another thread that waits: false
+		// ends the read there.
 		template <typename KeepWaiting, typename Report>
 		std::uint64_t read(std::uint64_t offset, void* buffer, std::uint64_t size, KeepWaiting&& keep_waiting, Report&& report)
 		{
 			std::shared_ptr<const descriptor> used = current();
 			failure f;
-			std::uint64_t done = iso_hostread::read(used->fd, {}, offset, buffer, size, [&](const failure& first) { f = first; });
+			std::uint64_t done = 0;
 
-			if (!f.err)
+			if (used->fd >= 0)
 			{
-				return done;
+				done = iso_hostread::read(used->fd, {}, offset, buffer, size, [&](const failure& first) { f = first; });
+
+				if (!f.err)
+				{
+					return done;
+				}
 			}
+			else
+			{
+				f = {.err = ENXIO, .offset = offset, .size = size}; // (closed below: its drive is away)
+			}
+
+			// The descriptor that failed; a thread that waits does not keep it open
+			std::weak_ptr<const descriptor> dead = std::exchange(used, nullptr);
 
 			{
 				// One thread opens the image again, and waits for its drive; the others wait for what it finds
-				std::lock_guard lock(m_reopening);
+				std::unique_lock lock(m_reopening, std::try_to_lock);
+
+				if (!lock)
+				{
+					if (!keep_waiting())
+					{
+						f.retry_err = EBUSY; // (not tried: another thread is at it)
+						report(f);
+						return done;
+					}
+
+					lock.lock();
+				}
+
 				const auto start = std::chrono::steady_clock::now();
+				auto back = start; // when the path began to open again
+				bool opened = true;
 
 				for (unsigned tries = 0;; tries++)
 				{
-					if (current() == used)
+					if (used = current(); used->fd < 0 || used == dead.lock())
 					{
+						// The failed one is closed also when the path does not open: the PS5 may not put a drive back in its place while a file of it is
+						// open (a guess; it answers nothing any more in any case)
 						const int fd = ::open(m_path.c_str(), O_RDONLY | O_CLOEXEC);
 						f.retried = fd >= 0;
 						f.retry_err = fd >= 0 ? 0 : errno;
-
-						if (fd >= 0)
-						{
-							std::lock_guard change(m_mutex);
-							m_current = std::make_shared<descriptor>(fd);
-						}
+						used = std::make_shared<descriptor>(fd);
+						std::shared_ptr<const descriptor> old; // (closed after the lock)
+						std::lock_guard change(m_mutex);
+						old = std::exchange(m_current, used);
 					}
 
-					if (std::shared_ptr<const descriptor> fresh = current(); fresh != used)
+					if (used->fd >= 0)
 					{
-						used = std::move(fresh);
 						f.retried = true;
 						f.retry_err = 0;
 						done += iso_hostread::read(used->fd, {}, offset + done, static_cast<unsigned char*>(buffer) + done, size - done,
@@ -176,17 +205,26 @@ namespace iso_hostread
 						}
 					}
 
+					dead = std::exchange(used, nullptr);
+
 					// Away: the path does not open, or it does and the device still answers as one that is gone. Any other error is the answer. A
 					// wait that was for nothing (the drive was taken out, or it does not read there) is not made again until the image reads.
 					const bool away = !f.retried || f.retry_err == EIO || f.retry_err == ENXIO || f.retry_err == ENODEV;
-					const auto waited = std::chrono::steady_clock::now() - start;
+					const auto now = std::chrono::steady_clock::now();
+
+					if (f.retried && !opened)
+					{
+						back = now;
+					}
+
+					opened = f.retried;
 
 					if (!away || m_gave_up || !keep_waiting())
 					{
 						break;
 					}
 
-					if (waited >= m_most)
+					if (opened ? now - back >= std::min<std::chrono::milliseconds>(m_most, std::chrono::seconds(30)) : now - start >= m_most)
 					{
 						m_gave_up = true;
 						break;
@@ -203,7 +241,7 @@ namespace iso_hostread
 		}
 
 	private:
-		// Closed when the last read on it ends
+		// Closed when the last read on it ends. -1: the path did not open at the last try
 		struct descriptor
 		{
 			const int fd;
@@ -215,7 +253,10 @@ namespace iso_hostread
 
 			~descriptor()
 			{
-				::close(fd);
+				if (fd >= 0)
+				{
+					::close(fd);
+				}
 			}
 
 			descriptor(const descriptor&) = delete;

@@ -24,6 +24,9 @@
 
 #include "Emu/RSX/GSRender.h"
 #include "Emu/RSX/Host/RSXDMAWriter.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_scale_change.h"
+#endif
 #include <functional>
 #include <initializer_list>
 
@@ -228,9 +231,18 @@ private:
 	u64 m_ps5_oom_log_ms = 0;       // when the last line about them was logged (steady clock, ms)
 	bool ps5_oom_round_begin();
 	void ps5_oom_round_end(u64 vk_bytes_before);
+	u32 m_ps5_relief_depth = 0;     // (AI-assisted) rounds of on_vram_exhausted running inside one another
 
 	// ps5sx3-tod-rsx "RSX Fast Paths: vring" (VKVertexBuffers.cpp): at a frame's first draw, the attribute ring grown for vkeep's entries.
 	void ps5_vring_check();
+
+	// PS5SX3 (AI-assisted), VKVertexBuffers.cpp: before a draw's vertices are copied. When the attribute ring is full and the console is short of
+	// memory (ps5::rsxfast::vring_may_grow), the GPU is waited for and the ring used again, instead of growing.
+	void ps5_attrib_ring_room(usz bytes);
+
+	// PS5SX3 (AI-assisted): a Resolution Scale picked in the in-game menu is applied once it has rested (VKPresent.cpp, ps5/video/ps5_scale_change.h).
+	ps5::scale_change::rest_timer<rsx::surface_scaling_config_t> m_ps5_scale_rest;
+	void ps5_sync_resolution_scale(const rsx::surface_scaling_config_t& wanted);
 #endif
 
 	//Vertex layout
@@ -270,6 +282,9 @@ private:
 
 	void begin_render_pass();
 	void close_render_pass();
+#ifdef RPCS3_PLATFORM_PS5
+	void ps5_chip_draw(); // VKDraw.cpp
+#endif
 	VkRenderPass get_render_pass();
 	void invalidate_render_pass();
 
@@ -327,6 +342,12 @@ public:
 
 	// Misc
 	bool is_current_program_interpreted() const override;
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): how far the graphics chip is with the command buffers it was given, for the hang watch (VKCommandStream.cpp)
+	ps5::gueststate::chip_work ps5_drawing_work() { return m_primary_cb_list.ps5_look(); }
+	ps5::gueststate::chip_work ps5_copying_work() { return m_secondary_cb_list.ps5_look(); }
+#endif
 
 protected:
 	void clear_surface(u32 mask) override;

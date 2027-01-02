@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <pthread.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -25,6 +26,10 @@ struct ps5_thread_stacks_counts
 };
 
 void ps5_thread_stacks_get_counts(struct ps5_thread_stacks_counts* counts);
+
+// Calls hook on the maker's thread after every thread it makes, libraries' threads included (null: none, the start). The thread may be
+// running or have ended by then.
+void ps5_thread_stacks_set_made_hook(void (*hook)(pthread_t thread));
 
 #ifdef __cplusplus
 }

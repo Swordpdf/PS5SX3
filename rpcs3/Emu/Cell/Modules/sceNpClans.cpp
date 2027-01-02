@@ -170,6 +170,12 @@ error_code sceNpClansDestroyRequest(SceNpClansRequestHandle handle)
 
 	auto& clans_manager = g_fxo->get<sce_np_clans_manager>();
 
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (AI-assisted): this closes the request's connection, which took up to 75 s in PlayStation Home, and the thread kept its turn: in 11
+	// of 1.0's freeze reports (4 consoles) other threads of the game waited for it. So it sleeps, as in the requests below.
+	lv2_obj::sleep(*cpu_thread::get_current<ppu_thread>());
+#endif
+
 	const SceNpClansError res = clans_manager.client->destroy_request(handle);
 	if (res != SCE_NP_CLANS_SUCCESS)
 	{
@@ -189,6 +195,11 @@ error_code sceNpClansAbortRequest(SceNpClansRequestHandle handle)
 	}
 
 	auto& clans_manager = g_fxo->get<sce_np_clans_manager>();
+
+#ifdef RPCS3_PLATFORM_PS5
+	lv2_obj::sleep(*cpu_thread::get_current<ppu_thread>()); // see sceNpClansDestroyRequest (AI-assisted)
+#endif
+
 	clans_manager.client->destroy_request(handle);
 
 	return CELL_OK;

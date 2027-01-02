@@ -11,6 +11,10 @@
 #include "Utilities/mutex.h"
 #include "util/asm.hpp"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_guest_state_text.h"
+#endif
+
 #include <optional>
 #include <thread>
 
@@ -107,6 +111,17 @@ namespace vk
 			return !is_pending;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): poke()'s answer without what poke() does: that one also reports the buffer's event as completed, and everything
+		// disposed of up to it is deleted, on another thread. In a flip that can be the picture about to be shown (VKPresent.cpp:
+		// upload_image_simple hands it over at once), when frame generation has submitted pictures of its own since.
+		bool ps5_finished()
+		{
+			reader_lock lock(guard_mutex);
+			return !is_pending || (m_submit_fence->flushed && vkGetFenceStatus(pool->get_owner(), m_submit_fence->handle) == VK_SUCCESS);
+		}
+#endif
+
 		VkResult wait(u64 timeout = 0ull)
 		{
 			reader_lock lock(guard_mutex);
@@ -143,6 +158,30 @@ namespace vk
 
 			m_submit_fence->wait_flush();
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): how far the graphics chip is with it, for the hang watch (ps5_guest_state.h). From any thread; changes nothing.
+		ps5::gueststate::buffer_state ps5_state()
+		{
+			using state = ps5::gueststate::buffer_state;
+
+			if (!guard_mutex.try_lock_shared())
+			{
+				return state::unused; // it is being marked as finished
+			}
+
+			state result = state::unused;
+
+			if (is_pending)
+			{
+				result = !m_submit_fence->flushed ? state::not_given :
+					vkGetFenceStatus(pool->get_owner(), m_submit_fence->handle) == VK_SUCCESS ? state::finished : state::unfinished;
+			}
+
+			guard_mutex.unlock_shared();
+			return result;
+		}
+#endif
 	};
 
 	struct occlusion_data
@@ -299,6 +338,9 @@ namespace vk
 			{
 				cb.create(pool);
 				cb.access_hint = access;
+#ifdef RPCS3_PLATFORM_PS5
+				cb.ps5_is_drawing = access == vk::command_buffer::access_type_hint::flush_only;
+#endif
 			}
 		}
 
@@ -343,5 +385,14 @@ namespace vk
 		{
 			return &m_cb_list[m_current_index % Count];
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): as command_buffer_chunk::ps5_state, of all of them.
+		ps5::gueststate::chip_work ps5_look()
+		{
+			const u32 newest = m_current_index;
+			return ps5::gueststate::look_at_buffers(Count, [&](u32 i) { return m_cb_list[(newest - i) % Count].ps5_state(); });
+		}
+#endif
 	};
 }

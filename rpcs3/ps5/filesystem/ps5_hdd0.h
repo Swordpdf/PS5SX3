@@ -397,6 +397,22 @@ namespace ps5::hdd0
 
 	tree_size measure(const std::string& folder);
 
+	// PS5SX3 (AI-assisted, 2026-12-31): the sizes the shelf shows, in one look at each entry (measure() is a move's: two walks, and a list of all
+	// files): the bytes and files under a folder and, of those, under a folder in it, `part`. Links are not followed. What cannot be read is
+	// counted, the first one named, and the walk goes on. `go_on` is asked before each entry and may wait; false ends the walk there.
+	struct folder_sum
+	{
+		uint64_t bytes = 0;
+		uint64_t files = 0;
+		uint64_t part_bytes = 0;
+		uint64_t part_files = 0;
+		bool part_there = false; // the walk went through `part` (not when it is a link, or not in the folder)
+		uint64_t unreadable = 0;
+		std::string problem;
+	};
+
+	folder_sum sum_folder(const std::string& folder, const std::string& part = {}, const std::function<bool()>& go_on = {});
+
 	// "12.3 GB" (for the log).
 	std::string size_text(uint64_t bytes);
 }

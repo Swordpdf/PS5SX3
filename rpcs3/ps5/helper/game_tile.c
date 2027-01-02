@@ -27,6 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "sys_calls.h"
+
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
@@ -784,7 +786,8 @@ static int w_copy_exec(const gt_job *j, const char *src, const char *dst, char *
  * is there: EEXIST, and the careful way), its kind from readdir (lstat only when it does not say): one call a file where helper 23 made
  * five (lstat twice, unlink, link, rename: 2110 files took most of a build's 24-55 s on TB18 consoles). Else (a refresh, in place): linked
  * to <name>.gtl and renamed in. A file that does not link is copied (<name>.gtc, renamed in) and the first errno is kept for the log. */
-static int w_link_tree(gt_job *j, const char *from, const char *to, int depth, int fresh) {
+/* Version 32: `own` as in disc_tile.c's mirror: what is not PS5SX3's own is linked or left out, never copied. */
+static int w_link_tree(gt_job *j, const char *from, const char *to, int depth, int own, int fresh) {
     DIR *d = opendir(from);
     if (!d) return 1;
     int failed = 0;
@@ -807,6 +810,14 @@ static int w_link_tree(gt_job *j, const char *from, const char *to, int depth, i
             if (lstat(a, &st) != 0) continue;
             kind = S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 0;
         }
+        if (depth == 0) {
+            if (!st.st_ino && lstat(a, &st) != 0) continue;
+            own = helper_title_part(nm, kind == 1, (long long)st.st_size);
+            if (!own && stat(to, &sb) == 0 && sb.st_dev != st.st_dev) { /* another drive: nothing links */
+                hlog("game tile: %s: %s/%s is not PS5SX3's: left out of the tile", j->id, from, nm);
+                continue;
+            }
+        }
         if (kind == 1) {
             if (depth >= 4) continue;
             if (!fresh && lstat(b, &sb) == 0 && !S_ISDIR(sb.st_mode)) {
@@ -814,7 +825,7 @@ static int w_link_tree(gt_job *j, const char *from, const char *to, int depth, i
                 continue;
             }
             mkdir_open(b);
-            failed += w_link_tree(j, a, b, depth + 1, fresh);
+            failed += w_link_tree(j, a, b, depth + 1, own, fresh);
             continue;
         }
         if (kind != 2) continue;
@@ -822,6 +833,7 @@ static int w_link_tree(gt_job *j, const char *from, const char *to, int depth, i
         if (fresh) {
             if (link(a, b) == 0) continue;
             if (errno != EEXIST) {
+                if (!own) continue;
                 if (!j->link_err) j->link_err = errno ? errno : -1;
                 snprintf(tmp, sizeof(tmp), "%s.gtc", b);
                 if (w_copy(j, a, tmp, 0666) == 0 && rename(tmp, b) == 0) {
@@ -849,6 +861,7 @@ static int w_link_tree(gt_job *j, const char *from, const char *to, int depth, i
             failed++;
             continue;
         }
+        if (!own) continue;
         if (!j->link_err) j->link_err = errno ? errno : -1;
         snprintf(tmp, sizeof(tmp), "%s.gtc", b);
         if (w_copy(j, a, tmp, 0666) == 0 && rename(tmp, b) == 0) {
@@ -1157,7 +1170,7 @@ static int w_stage(gt_job *j) {
     if (w_exec_files(j, "") != 0) rc = w_stop(j) ? w_stop_rc(j) : GJR_FAIL;
     if (rc == GJR_OK) {
         const uint64_t t1 = mono_ms();
-        j->missed = w_link_tree(j, j->title_dir, j->dir, 0, 1);
+        j->missed = w_link_tree(j, j->title_dir, j->dir, 0, 1, 1);
         j->ms_links = mono_ms() - t1;
         if (w_stop(j)) rc = w_stop_rc(j);
     }
@@ -1297,7 +1310,7 @@ static int w_build(gt_job *j) {
     if (w_exec_files(j, "") != 0) return w_stop(j) ? w_stop_rc(j) : GJR_FAIL;
     if (w_stop(j)) return w_stop_rc(j);
     const uint64_t t1 = mono_ms();
-    j->missed = w_link_tree(j, j->title_dir, j->dir, 0, 1);
+    j->missed = w_link_tree(j, j->title_dir, j->dir, 0, 1, 1);
     j->ms_links = mono_ms() - t1;
     if (w_stop(j)) return w_stop_rc(j);
     {
@@ -1368,7 +1381,7 @@ static int w_refresh(gt_job *j) {
         w_gone_gtn(j);
         return rc;
     }
-    j->missed = w_link_tree(j, j->title_dir, j->dir, 0, 0);
+    j->missed = w_link_tree(j, j->title_dir, j->dir, 0, 1, 0);
     if (w_stop(j)) { /* (its PS5SX3 started, the helper leaves, the console goes quiet: nothing renamed) */
         const int rc = w_stop_rc(j);
         w_gone_gtn(j);

@@ -1285,7 +1285,9 @@ namespace rsx
 
 				if (
 					// RO sections during a read invalidation can be ignored (unless there are flushables in trampled_set, since those could overwrite RO data)
-					(invalidation_keep_ro_during_read && !trampled_set.has_flushables && cause.is_read() && !tex.is_flushable()) ||
+					// PS5SX3 (AI-assisted): but not a dirty one: flush_set() leaves it locked ("Excluded region overlaps with flushed surface!"). The next upload of
+					// that texture found it still locked and ended the game (VKTextureCache.cpp, create_new_texture).
+					(invalidation_keep_ro_during_read && !trampled_set.has_flushables && cause.is_read() && !tex.is_flushable() && !tex.is_dirty()) ||
 					// Sections that are not fully contained in invalidate_range can be ignored
 					!tex.inside(trampled_set.invalidate_range, bounds) ||
 					// Unsynchronized sections (or any flushable when skipping flushes) that do not overlap the fault range directly can also be ignored
@@ -1849,11 +1851,16 @@ namespace rsx
 					surface_scaling_config_t scaling_config{};
 					if (!g_cfg.video.disable_blit_engine_upscaling)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 (AI-assisted): the scale in use, which follows the setting a moment later (VKGSRender::ps5_sync_resolution_scale)
+						scaling_config = rsx::get_current_renderer()->resolution_scaling_config;
+#else
 						scaling_config =
 						{
 							.scale_percent = static_cast<u16>(g_cfg.video.resolution_scale_percent),
 							.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
 						};
+#endif
 					}
 
 					auto dst_surface = m_rtts.create_surface_from_rsx_section(
@@ -2112,11 +2119,17 @@ namespace rsx
 		template <typename ...Args>
 		void discard_framebuffer_memory_region(commandbuffer_type& /*cmd*/, const address_range32& rsx_range, Args&&... /*extras*/)
 		{
+			// PS5SX3 (AI-assisted): under the lock and with a new cache tag below, as every other change of a section. An SPU or PPU thread that reads back a
+			// render target lets go of the lock while it waits for this thread (VKGSRender::on_access_violation); flush_all() goes on with the sections it
+			// had found when the tag is still the same, and one that was unlocked here in between ended the game (merge_protected_ranges).
+			std::lock_guard lock(m_cache_mutex);
+
 			auto* region_ptr = find_cached_texture(rsx_range, { .gcm_format = RSX_GCM_FORMAT_IGNORED }, false, false, false);
 			if (region_ptr && region_ptr->is_locked() && region_ptr->get_context() == texture_upload_context::framebuffer_storage)
 			{
 				ensure(region_ptr->get_protection() == utils::protection::no);
 				region_ptr->discard(false);
+				update_cache_tag();
 			}
 		}
 
@@ -2376,6 +2389,7 @@ namespace rsx
 			}
 
 			unprotect_set(evicted_set);
+			update_cache_tag(); // PS5SX3 (AI-assisted): see discard_framebuffer_memory_region
 			return evicted_set.violation_handled;
 		}
 
@@ -2454,6 +2468,12 @@ namespace rsx
 
 					if (desc.op == deferred_request_command::copy_image_dynamic)
 						update_image_contents(cmd, It->second.second, desc);
+
+					if (It->second.first.remap.encoded != desc.remap.encoded)
+					{
+						auto image = static_cast<viewable_image_type>(It->second.second->image());
+						return image->get_view(desc.remap);
+					}
 
 					return It->second.second;
 				}
@@ -3146,6 +3166,21 @@ namespace rsx
 				return {};
 			}
 
+			// PS5SX3 (AI-assisted): a texture unit that is switched on while its format is still 0 (every format has bit 7) ended the game further down:
+			// "Wrong format 0x0" (TextureUtils.cpp:819) or the unknown dimension (expected.hpp:87). Army of Two: The Devil's Cartel and FIFA Street 3 do it
+			// in the first pictures of their engine, before the texture is loaded. There is nothing to sample either.
+			if (!(tex.format() & 0x80)) [[ unlikely ]]
+			{
+				static atomic_t<u32> s_no_format = 0;
+
+				if (s_no_format++ < 10)
+				{
+					rsx_log.error("Texture unit is on without a format (0x%x, %ux%u, offset 0x%x): it is not sampled", tex.format(), tex.width(), tex.height(), tex.offset());
+				}
+
+				return {};
+			}
+
 			attributes.address = rsx::get_address(tex.offset(), tex.location());
 			attributes.gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 			attributes.bpp = get_format_block_size_in_bytes(attributes.gcm_format);
@@ -3162,23 +3197,7 @@ namespace rsx
 			u32 tex_size = 0, required_surface_height = 1;
 			u8 subsurface_count = 1;
 			size3f scale{ 1.f, 1.f, 1.f };
-
-			if (is_unnormalized)
-			{
-				switch (extended_dimension)
-				{
-				case rsx::texture_dimension_extended::texture_dimension_3d:
-				case rsx::texture_dimension_extended::texture_dimension_cubemap:
-					scale.depth /= attributes.depth;
-					[[ fallthrough ]];
-				case rsx::texture_dimension_extended::texture_dimension_2d:
-					scale.height /= attributes.height;
-					[[ fallthrough ]];
-				default:
-					scale.width /= attributes.width;
-					break;
-				}
-			}
+			const u16 decoded_width = attributes.width;
 
 			const auto packed_pitch = get_format_packed_pitch(attributes.gcm_format, attributes.width, !tex.border_type(), attributes.swizzled);
 			if (!attributes.swizzled) [[likely]]
@@ -3243,6 +3262,25 @@ namespace rsx
 					attributes.address, static_cast<s32>(extended_dimension),
 					attributes.width, attributes.height, attributes.depth);
 				return {};
+			}
+
+			if (is_unnormalized)
+			{
+				switch (extended_dimension)
+				{
+				case rsx::texture_dimension_extended::texture_dimension_cubemap:
+					// PS5SX3 (AI-assisted): upstream ends the game here. The coordinates are a direction and its length does not matter: no scale.
+					break;
+				case rsx::texture_dimension_extended::texture_dimension_3d:
+					scale.depth /= attributes.depth;
+					[[ fallthrough ]];
+				case rsx::texture_dimension_extended::texture_dimension_2d:
+					scale.height /= attributes.height;
+					[[ fallthrough ]];
+				default:
+					scale.width /= decoded_width;
+					break;
+				}
 			}
 
 			if (options.is_compressed_format)

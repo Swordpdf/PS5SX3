@@ -88,6 +88,7 @@ extern void ps5_spu_extra_passes_ran(u64 functions);
 extern bool ps5_spu_narrow_stores();
 extern void ps5_spu_narrowed(u64 count);
 // m42: the IR of each compiled program, when boot.txt's "spu-compile" asks for it (ir=<file>); nothing otherwise.
+extern bool ps5_spu_ir_wanted();
 extern void ps5_spu_ir_dump(const std::string& text);
 // m35: whether returns in Safe mode go straight back into the program at the return address (ps5.yml "SPU Fast Returns").
 extern bool ps5_spu_fast_returns();
@@ -1727,9 +1728,46 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 				const auto dest = raddr | (ls_dst & 127);
 				const auto _dest = vm::get_super_ptr<atomic_t<nse_t<v128>>>(dest);
 
+#ifdef RPCS3_PLATFORM_PS5
+				// PS5SX3 (AI-assisted, 2026-12-31): a PUTLLC must fail when anything in its 128 bytes was stored since the GETLLAR. RPCS3's code here
+				// only asks whether the 16 bytes it writes are as they were, and asks nothing when it has nothing to write: a store elsewhere in the
+				// line goes unnoticed, and so does a lock that was taken and given back meanwhile. The job then works on with old data. Now the rules
+				// of do_putllc, which runs the same PUTLLC while the program is not compiled yet: GETLLAR's time and the whole line it read.
+				const u64 rtime = _spu->rtime;
+				const auto line_as_read = [&]() { return std::memcmp(vm::get_super_ptr(raddr), _spu->rdata, 128) == 0; };
+
+				const auto refuse = [&]()
+				{
+					// Would RPCS3's code have called it a success? Logged the 1st, 2nd, 4th, 8th ... time, to learn whether games run into this at all
+					if (vm::reservation_acquire(raddr) % 128 == 0 && !line_as_read() && (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)) || rdata == _dest->load()))
+					{
+						static atomic_t<u32> s_count{0};
+
+						if (const u32 count = ++s_count; !(count & (count - 1)))
+						{
+							spu_log.notice("PUTLLC16: refused, its line changed outside the 16 bytes it writes (line=0x%x, bytes at 0x%x, %u so far)", raddr, ls_dst & 0x70, count);
+						}
+					}
+
+					return false;
+				};
+
+				if (vm::reservation_acquire(raddr) != rtime)
+				{
+					return refuse();
+				}
+#endif
+
 				if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					if (!line_as_read() || !vm::reservation_acquire(raddr).compare_and_swap_test(rtime, rtime + 128))
+					{
+						return refuse();
+					}
+#else
 					vm::reservation_update(raddr);
+#endif
 					_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
 					_spu->raddr = 0;
 					return true;
@@ -1750,7 +1788,11 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 
 					auto [old_res, ok] = res.fetch_op([&](u64& rval)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						if (rval != rtime)
+#else
 						if (rval % 128)
+#endif
 						{
 							return false;
 						}
@@ -1763,6 +1805,14 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 					{
 						return false;
 					}
+
+#ifdef RPCS3_PLATFORM_PS5
+					if (!line_as_read())
+					{
+						res.release(old_res);
+						return refuse();
+					}
+#endif
 
 					if (!_dest->compare_and_swap_test(rdata, to_write))
 					{
@@ -2081,7 +2131,6 @@ public:
 			return compile_interpreter();
 		}
 
-		const u32 start0 = _func.entry_point;
 		const usz func_size = _func.data.size();
 
 		const auto add_loc = m_spurt->add_empty(std::move(_func));
@@ -2093,16 +2142,33 @@ public:
 
 		const spu_program& func = add_loc->data;
 
-		if (func.entry_point != start0)
+		// Avoid building the same program more than once
+		for (auto state = add_loc->llvm_state.compare_and_swap(spu_item::llvm_build_state::pending, spu_item::llvm_build_state::building);
+			state != spu_item::llvm_build_state::pending;
+			state = add_loc->llvm_state.compare_and_swap(spu_item::llvm_build_state::pending, spu_item::llvm_build_state::building))
 		{
-			// Wait for the duplicate
-			while (!add_loc->compiled)
+			if (state == spu_item::llvm_build_state::built)
 			{
-				add_loc->compiled.wait(nullptr);
+				return add_loc->compiled;
 			}
 
-			return add_loc->compiled;
+			// Wait for another thread to finish building it
+			add_loc->llvm_state.wait(spu_item::llvm_build_state::building);
 		}
+
+		// Make sure to reset the state if the build failed (state is still building at the end of scope)
+		struct llvm_build_guard_t
+		{
+			atomic_t<spu_item::llvm_build_state>& state;
+
+			~llvm_build_guard_t()
+			{
+				if (state.compare_and_swap_test(spu_item::llvm_build_state::building, spu_item::llvm_build_state::pending))
+				{
+					state.notify_all();
+				}
+			}
+		} llvm_build_guard{add_loc->llvm_state};
 
 		bool add_to_file = false;
 
@@ -2161,26 +2227,30 @@ public:
 
 		std::string function_log;
 
-		this->dump(func, function_log);
 		bool to_log_func = false;
+
+		for (u32 data : func.data)
+		{
+			const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
+
+			if (op.ra == SPU_RdDec && g_spu_itype.decode(op.opcode) == spu_itype::RDCH)
+			{
+				to_log_func = true;
+				break;
+			}
+		}
+
+		// The disassembly is expensive, only create it if it's going to be logged
+		if (g_cfg.core.spu_debug || to_log_func)
+		{
+			this->dump(func, function_log);
+		}
 
 		if (g_cfg.core.spu_debug && !add_loc->logged.exchange(1))
 		{
 			if (!fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::write + fs::append, function_log))
 			{
 				// Fallback: write to main log
-				to_log_func = true;
-			}
-		}
-
-		for (u32 data : func.data)
-		{
-			const spu_opcode_t op{std::bit_cast<be_t<u32>>(data)};
-
-			const auto itype = g_spu_itype.decode(op.opcode);
-
-			if (itype == spu_itype::RDCH && op.ra == SPU_RdDec)
-			{
 				to_log_func = true;
 			}
 		}
@@ -2231,6 +2301,11 @@ public:
 		// Emit code check
 		u32 check_iterations = 0;
 		m_ir->SetInsertPoint(label_test);
+
+		if (g_cfg.core.mfc_transfers_shuffling)
+		{
+			count_down_mfc_work();
+		}
 
 		// Set block hash for profiling (if enabled)
 		if ((g_cfg.core.spu_prof || g_cfg.core.spu_debug) && g_cfg.core.spu_verification)
@@ -3154,6 +3229,84 @@ public:
 				if (need_check || (bi == 0 && g_cfg.core.spu_block_size != spu_block_size_type::safe))
 				{
 					check_state(baddr);
+
+					// Improve MFC command shuffling for specific short loops
+					bool is_self_jump = false;
+
+					for (u32 pred : bb.preds)
+					{
+						if (pred == baddr)
+						{
+							// If this block is a target of a backward branch (possibly loop), emit a check
+							is_self_jump = true;
+							break;
+						}
+					}
+
+					// They must contain a load, but not a astore
+					bool contains_store = false;
+					bool contains_load = false;
+					bool contains_floating = false;
+
+					if (is_self_jump && m_bbs.at(baddr).size < 16)
+					{
+						for (u32 iaddr = baddr, counter = 0; counter < m_bbs.at(baddr).size; iaddr += 4, counter++)
+						{
+							const u32 op = std::bit_cast<be_t<u32>>(func.data[(iaddr - start) / 4]);
+							const auto itype = g_spu_itype.decode(op);
+
+							if (itype & spu_itype::memory)
+							{
+								if (itype & spu_itype::zregmod)
+								{
+									contains_store = true;
+								}
+								else
+								{
+									contains_load = true;
+								}
+							}
+							else if (itype & spu_itype::floating)
+							{
+								contains_floating = true;
+							}
+						}
+					}
+
+					if (is_self_jump && !contains_store && !contains_floating && contains_load && m_bbs.at(baddr).size < 12 && g_cfg.core.mfc_transfers_shuffling)
+					{
+						const auto spu_work_limted = [](spu_thread* _this)
+						{
+							if (_this->interrupts_enabled)
+							{
+								// Undo changes
+								_this->mfc_queued_ops_timeout++;
+								return;
+							}
+
+							const bool work_left = _this->do_mfc();
+
+							if (work_left)
+							{
+								_this->mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
+							}
+						};
+
+						const auto mfc_ops = spu_ptr(&spu_thread::mfc_queued_ops_timeout);
+						const auto label_next = BasicBlock::Create(m_context, "ShuffleNext2", m_function);
+						const auto label_mfc_check = BasicBlock::Create(m_context, "MfcCheck2", m_function);
+						const auto label_mfc_ops = BasicBlock::Create(m_context, "MfcOps2", m_function);
+						const auto old_mfc_timeout = spu_context_attr(m_ir->CreateLoad(get_type<u64>(), mfc_ops));
+						m_ir->CreateCondBr(m_ir->CreateIsNull(old_mfc_timeout), label_next, label_mfc_check);
+						m_ir->SetInsertPoint(label_mfc_check);
+						const auto store_timeout = m_ir->CreateSub(old_mfc_timeout, m_ir->getInt64(1));
+						m_ir->CreateStore(store_timeout, mfc_ops);
+						m_ir->CreateCondBr(m_ir->CreateIsNull(store_timeout), label_mfc_ops, label_next);
+						m_ir->SetInsertPoint(label_mfc_ops);
+						call("spu_work_limited", +spu_work_limted, m_thread);
+						m_ir->CreateBr(label_next);
+						m_ir->SetInsertPoint(label_next);
+					}
 				}
 
 				const bool is_reduced_loop = m_inst_attrs[(baddr - start) / 4] == inst_attr::reduced_loop;
@@ -4369,17 +4522,42 @@ public:
 		std::string& llvm_log = function_log;
 		raw_string_ostream out(llvm_log);
 
-		fmt::append(llvm_log, "LLVM IR at 0x%x:\n", func.entry_point);
-		out << *_module; // print IR
-		out << "\n\n";
+		// Printing the IR is expensive, only do it when it's needed (verification failure or debug log)
+		const auto print_ir = [&]()
+		{
+			fmt::append(llvm_log, "LLVM IR at 0x%x:\n", func.entry_point);
+			out << *_module; // print IR
+			out << "\n\n";
+		};
+
 #ifdef RPCS3_PLATFORM_PS5
 		// m42: boot.txt "spu-compile ... ir=<file>" keeps the IR of each program it compiles (ps5_spu_compile.h)
-		out.flush();
-		ps5_spu_ir_dump(llvm_log);
+		if (ps5_spu_ir_wanted())
+		{
+			if (function_log.empty())
+			{
+				this->dump(func, function_log);
+			}
+
+			print_ir();
+			out.flush();
+			ps5_spu_ir_dump(llvm_log);
+			llvm_log.clear();
+		}
 #endif
 
-		if (verifyModule(*_module, &out))
+		std::string verify_log;
+		raw_string_ostream verify_out(verify_log);
+
+		if (verifyModule(*_module, &verify_out))
 		{
+			if (function_log.empty())
+			{
+				this->dump(func, function_log);
+			}
+
+			print_ir();
+			out << verify_out.str();
 			out.flush();
 			spu_log.error("LLVM: Verification failed at 0x%x:\n%s", func.entry_point, llvm_log);
 
@@ -4397,6 +4575,11 @@ public:
 			}
 
 			fmt::throw_exception("Compilation failed");
+		}
+
+		if (g_cfg.core.spu_debug)
+		{
+			print_ir();
 		}
 
 #if defined(__APPLE__)
@@ -4486,6 +4669,9 @@ public:
 
 		// Install unconditionally, possibly replacing existing one from spu_fast
 		add_loc->compiled = fn;
+
+		add_loc->llvm_state = spu_item::llvm_build_state::built;
+		add_loc->llvm_state.notify_all();
 
 		// Rebuild trampoline if necessary
 		if (!m_spurt->rebuild_ubertrampoline(func.data[0]))
@@ -4814,6 +5000,13 @@ public:
 								m_ir->SetInsertPoint(escape_no);
 								m_ir->CreateBr(_next);
 								m_ir->SetInsertPoint(_next);
+
+								if (g_cfg.core.mfc_transfers_shuffling && g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+								{
+									// RPCS3-PS5 (PS5SX3): the first run of a program stays in this stage until its LLVM code is there, and a loop
+									// that waits in local storage for a held-back command would never end without this (AI-assisted)
+									count_down_mfc_work(m_interp_pc);
+								}
 							}
 
 							llvm::Value* fret = m_interp_table;
@@ -5092,6 +5285,55 @@ public:
 		return exec_rdch(_spu, SPU_RdEventStat);
 	}
 
+	// "MFC Commands Shuffling Limit": execute the held-back MFC commands and look for interrupts when mfc_queued_ops_timeout has been counted down
+	static void exec_mfc_work(spu_thread* _this)
+	{
+		// RPCS3-PS5 (PS5SX3): without the interrupt check of do_mfc(), which would continue after the first instruction of this block
+		bool work_left = _this->do_mfc(false);
+
+		if (_this->interrupts_enabled)
+		{
+			_this->get_events(SPU_EVENT_TM);
+			work_left = true;
+		}
+
+		if (work_left)
+		{
+			_this->mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
+		}
+
+		if (_this->check_mfc_interrupts(_this->pc))
+		{
+			spu_runtime::g_escape(_this);
+		}
+	}
+
+	// Counts one block. pc: stored before the call, for code that does not keep spu_thread::pc up to date (the first-run stage).
+	void count_down_mfc_work(llvm::Value* pc = nullptr)
+	{
+		const auto func = m_ir->GetInsertBlock()->getParent();
+		const auto mfc_ops = spu_ptr(&spu_thread::mfc_queued_ops_timeout);
+		const auto label_next = llvm::BasicBlock::Create(m_context, "ShuffleNext", func);
+		const auto label_mfc_check = llvm::BasicBlock::Create(m_context, "MfcCheck", func);
+		const auto label_mfc_ops = llvm::BasicBlock::Create(m_context, "MfcOps", func);
+		const auto old_mfc_timeout = spu_context_attr(m_ir->CreateLoad(get_type<u64>(), mfc_ops));
+		m_ir->CreateCondBr(m_ir->CreateIsNull(old_mfc_timeout), label_next, label_mfc_check);
+		m_ir->SetInsertPoint(label_mfc_check);
+		const auto store_timeout = m_ir->CreateSub(old_mfc_timeout, m_ir->getInt64(1));
+		m_ir->CreateStore(store_timeout, mfc_ops);
+		m_ir->CreateCondBr(m_ir->CreateIsNull(store_timeout), label_mfc_ops, label_next);
+		m_ir->SetInsertPoint(label_mfc_ops);
+
+		if (pc)
+		{
+			m_ir->CreateStore(pc, spu_ptr(&spu_thread::pc));
+		}
+
+		call("spu_work", &exec_mfc_work, m_thread);
+		m_ir->CreateBr(label_next);
+		m_ir->SetInsertPoint(label_next);
+	}
+
 	void ensure_gpr_stores()
 	{
 		if (m_block)
@@ -5164,6 +5406,31 @@ public:
 		}
 		case MFC_RdTagStat:
 		{
+			if (g_cfg.core.mfc_transfers_shuffling)
+			{
+				// Execute shuffled MFC commands before reading (see spu_thread::get_ch_value)
+				// RPCS3-PS5 (PS5SX3): both ways can leave for an interrupt before the channel is read, so the registers are stored for both
+				ensure_gpr_stores();
+				const auto next = llvm::BasicBlock::Create(m_context, "", m_function);
+				const auto fall_rdch = llvm::BasicBlock::Create(m_context, "", m_function);;
+				const auto llvm_rdch = llvm::BasicBlock::Create(m_context, "", m_function);;
+				m_ir->CreateCondBr(m_ir->CreateIsNotNull(m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size))), fall_rdch, llvm_rdch, m_md_unlikely);
+				m_ir->SetInsertPoint(llvm_rdch);
+				const auto get_rdch_val = get_rdch(op, ::offset32(&spu_thread::ch_tag_stat), false);
+				const auto after_block = m_ir->GetInsertBlock();
+				m_ir->CreateBr(next);
+				m_ir->SetInsertPoint(fall_rdch);
+				update_pc();
+				const auto fall_val = call("spu_read_channel", &exec_rdch, m_thread, m_ir->getInt32(MFC_RdTagStat));
+				m_ir->CreateBr(next);
+				m_ir->SetInsertPoint(next);
+				const auto phi_ch_val = m_ir->CreatePHI(get_type<u32>(), 2);
+				phi_ch_val->addIncoming(get_rdch_val, after_block);
+				phi_ch_val->addIncoming(fall_val, fall_rdch);
+				res.value = phi_ch_val;
+				break;
+			}
+
 			res.value = get_rdch(op, ::offset32(&spu_thread::ch_tag_stat), false);
 			break;
 		}
@@ -5193,6 +5460,12 @@ public:
 		}
 		case MFC_RdListStallStat:
 		{
+			if (g_cfg.core.mfc_transfers_shuffling)
+			{
+				// RPCS3-PS5 (PS5SX3): waiting for it can leave for an interrupt (interrupt_before_wait)
+				ensure_gpr_stores();
+			}
+
 			res.value = get_rdch(op, ::offset32(&spu_thread::ch_stall_stat), false);
 			break;
 		}
@@ -5314,6 +5587,23 @@ public:
 			res.value = call("spu_read_channel_count", &exec_rchcnt, m_thread, get_imm<u32>(op.ra).value);
 			set_vr(op.rt, insert(splat<u32[4]>(0), 3, res));
 			return;
+		}
+
+		if (g_cfg.core.mfc_transfers_shuffling)
+		{
+			// RPCS3-PS5 (PS5SX3): a loop that polls a channel stays inside its block, where nothing executes the postponed MFC commands
+			const auto label_poll = llvm::BasicBlock::Create(m_context, "MfcPoll", m_function);
+			const auto label_next = llvm::BasicBlock::Create(m_context, "MfcPollNext", m_function);
+			const auto poll_mfc = [](spu_thread* _this, u32 is_polling)
+			{
+				_this->finish_postponed_mfc(!!is_polling);
+			};
+
+			m_ir->CreateCondBr(m_ir->CreateIsNull(m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size))), label_next, label_poll, m_md_likely);
+			m_ir->SetInsertPoint(label_poll);
+			call("spu_poll_mfc", +poll_mfc, m_thread, m_ir->getInt32(m_inst_attrs[(m_pos - m_base) / 4] != inst_attr::rchcnt_loop));
+			m_ir->CreateBr(label_next);
+			m_ir->SetInsertPoint(label_next);
 		}
 
 		switch (op.ra)
@@ -5672,7 +5962,7 @@ public:
 					break;
 				}
 
-				bool must_use_cpp_functions = !!g_cfg.core.spu_accurate_dma;
+				bool must_use_cpp_functions = !!g_cfg.core.spu_accurate_dma || !!g_cfg.core.mfc_transfers_shuffling;
 
 				if (u64 cmdh = ci->getZExtValue() & ~(MFC_BARRIER_MASK | MFC_FENCE_MASK | MFC_RESULT_MASK); g_cfg.core.rsx_fifo_accuracy || g_cfg.video.strict_rendering_mode || /*!g_use_rtm*/ true)
 				{
@@ -5922,11 +6212,40 @@ public:
 				m_ir->SetInsertPoint(fail);
 
 				// Get MFC slot, redirect to invalid memory address
-				const auto slot = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size));
+				llvm::Value* slot = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size));
 				const auto off0 = m_ir->CreateAdd(m_ir->CreateMul(slot, m_ir->getInt32(sizeof(spu_mfc_cmd))), m_ir->getInt32(::offset32(&spu_thread::mfc_queue)));
-				const auto ptr0 = _ptr(m_thread, m_ir->CreateZExt(off0, get_type<u64>()));
+				auto ptr0 = _ptr(m_thread, m_ir->CreateZExt(off0, get_type<u64>()));
 				const auto ptr1 = _ptr(m_memptr, 0xffdeadf0);
-				const auto pmfc = m_ir->CreateSelect(m_ir->CreateICmpULT(slot, m_ir->getInt32(16)), ptr0, ptr1);
+				auto mfc_not_full = m_ir->CreateICmpULT(slot, m_ir->getInt32(g_cfg.core.mfc_transfers_shuffling != 0 ? std::min<u32>(+g_cfg.core.mfc_transfers_shuffling + 1, 16) : 16));
+
+				if (g_cfg.core.mfc_transfers_shuffling)
+				{
+					auto exec_mfc = [](spu_thread* _this)
+					{
+						_this->do_mfc(false);
+					};
+
+					const auto mfc_next = llvm::BasicBlock::Create(m_context, "MfcQueueNext", m_function);
+					const auto mfc_work = llvm::BasicBlock::Create(m_context, "MfcQueueWork", m_function);
+
+					m_ir->CreateCondBr(mfc_not_full, mfc_next, mfc_work);
+					m_ir->SetInsertPoint(mfc_work);
+					call("spu_mfc", +exec_mfc, m_thread);
+					const auto updated_slot = m_ir->CreateLoad(get_type<u32>(), spu_ptr(&spu_thread::mfc_size));
+					const auto old_slot = slot;
+					m_ir->CreateBr(mfc_next);
+					m_ir->SetInsertPoint(mfc_next);
+					const auto slot_phi = m_ir->CreatePHI(get_type<u32>(), 2);
+					slot_phi->addIncoming(updated_slot, mfc_work);
+					slot_phi->addIncoming(old_slot, fail);
+					slot = slot_phi;
+					mfc_not_full = m_ir->CreateICmpULT(slot, m_ir->getInt32(16));
+
+					const auto off2 = m_ir->CreateAdd(m_ir->CreateMul(slot, m_ir->getInt32(sizeof(spu_mfc_cmd))), m_ir->getInt32(::offset32(&spu_thread::mfc_queue)));
+					ptr0 = _ptr(m_thread, m_ir->CreateZExt(off2, get_type<u64>()));
+				}
+
+				const auto pmfc = m_ir->CreateSelect(mfc_not_full, ptr0, ptr1);
 				m_ir->CreateStore(ci, _ptr(pmfc, &spu_mfc_cmd::cmd));
 
 				switch (u64 cmd = ci->getZExtValue())
@@ -10997,6 +11316,19 @@ public:
 		BR(op);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): forget the return chunk that an earlier call left in the stack mirror at the current $sp. For the
+	// calls which leave none themselves: those of the first-run stage (spu_fast), and those whose return address is not part of their
+	// program. The return from such a call could otherwise go to the earlier call's chunk (add_block_indirect), although another program
+	// has been loaded since: it compares only the return address and the first instruction there, and SPURS tasks share their start code.
+	// Killzone 2 then ran one task's start code inside another task and ended at "Unknown STOP code: 0x0", in a game's first minutes only.
+	void clear_stack_mirror()
+	{
+		const auto stack0 = eval(zext<u64>(extract(get_reg_fixed(1), 3) & 0x3fff0) + ::offset32(&spu_thread::stack_mirror));
+		m_ir->CreateStore(splat<u64[2]>(-1).eval(m_ir), _ptr(m_thread, stack0.value));
+	}
+#endif
+
 	void set_link(spu_opcode_t op, u32 call_target = umax)
 	{
 		if (m_interp_magn)
@@ -11004,6 +11336,13 @@ public:
 			value_t<u32> next;
 			next.value = m_interp_pc_next;
 			set_vr(op.rt, insert(splat<u32[4]>(0), 3, next));
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (g_cfg.core.spu_block_size >= spu_block_size_type::mega)
+			{
+				clear_stack_mirror();
+			}
+#endif
 			return;
 		}
 
@@ -11022,10 +11361,25 @@ public:
 			const auto stack1 = eval(stack0 + 8);
 			const auto rel_ptr = m_ir->CreateSub(m_ir->CreatePtrToInt(pfunc->chunk, get_type<u64>()), m_ir->CreatePtrToInt(get_segment_base(), get_type<u64>()));
 			const auto ptr_plus_op = m_ir->CreateOr(m_ir->CreateShl(rel_ptr, 32), m_ir->getInt64(m_next_op));
-			const auto base_plus_pc = m_ir->CreateOr(m_ir->CreateShl(m_ir->CreateZExt(m_base_pc, get_type<u64>()), 32), m_ir->getInt64(m_pos + 4));
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): the address the call returns to where the program runs now, as in $lr (and in the ASMJIT
+			// recompiler). m_pos + 4 is the address where the program was compiled: a program that the game moved in the local storage
+			// (inFamous places its code behind each job's data) never found its note, and every return took the way through the dispatcher.
+			const auto link_pc = m_ir->CreateZExt(m_ir->CreateAnd(get_pc(m_pos + 4), 0x3fffc), get_type<u64>());
+#else
+			const auto link_pc = m_ir->getInt64(m_pos + 4);
+#endif
+			const auto base_plus_pc = m_ir->CreateOr(m_ir->CreateShl(m_ir->CreateZExt(m_base_pc, get_type<u64>()), 32), link_pc);
 			m_ir->CreateStore(ptr_plus_op, _ptr(m_thread, stack0.value));
 			m_ir->CreateStore(base_plus_pc, _ptr(m_thread, stack1.value));
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		else if (g_cfg.core.spu_block_size >= spu_block_size_type::mega && call_target != m_pos + 4)
+		{
+			// Not for a call to the next instruction (reading the PC)
+			clear_stack_mirror();
+		}
+#endif
 
 #ifdef RPCS3_PLATFORM_PS5
 		// m35: in Safe mode the code after a call is another program, which the return reaches through the dispatcher and that

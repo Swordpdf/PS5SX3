@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #ifdef RPCS3_PLATFORM_PS5
+#include "ps5/logging/ps5_log.h"
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_copy_region.h"
 #endif
 #include "VKAsyncScheduler.h"
 #include "VKCompute.h"
@@ -1542,6 +1544,75 @@ namespace vk
 		return { scratch_buf, linear_data_scratch_offset };
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): keeps a blit inside its two images (ps5_copy_region.h). False: the blit is denied. Upstream looks at the regions further
+	// down, for scaled blits only and after the typeless copy of the source, which ends the game when the source region does not fit.
+	static bool ps5_fit_blit(const vk::image* src, const vk::image* dst, areai& src_area, areai& dst_area, const rsx::typeless_xfer& xfer_info)
+	{
+		using ps5::copy_region::result;
+
+		const f32 src_hint = xfer_info.src_is_typeless ? xfer_info.src_scaling_hint : 1.f;
+		const f32 dst_hint = xfer_info.dst_is_typeless ? xfer_info.dst_scaling_hint : 1.f;
+		const auto whole_pixels = [](f32 hint) { return (hint > 0.f && hint < 1.f) ? static_cast<int>(1.f / hint + 0.5f) : 1; };
+
+		int src_w = src_area.width(), src_h = src_area.height(), dst_w = dst_area.width(), dst_h = dst_area.height();
+		const bool unscaled = src_h == dst_h && static_cast<int>(src_w * src_hint) == static_cast<int>(dst_w * dst_hint);
+
+		const auto fit_x = ps5::copy_region::fit(src_area.x1, src_w, src->width(), dst_area.x1, dst_w, dst->width(), whole_pixels(src_hint), whole_pixels(dst_hint));
+		const auto fit_y = ps5::copy_region::fit(src_area.y1, src_h, src->height(), dst_area.y1, dst_h, dst->height());
+		const auto fitted = std::max(fit_x, fit_y);
+
+		if (fitted == result::fits) [[likely]]
+		{
+			return true;
+		}
+
+		const bool empty = src_area.width() <= 0 || src_area.height() <= 0 || dst_area.width() <= 0 || dst_area.height() <= 0;
+		std::string text;
+
+		if (ps5::copy_region::note(fitted, empty))
+		{
+			const auto& scale = rsx::get_current_renderer()->resolution_scaling_config;
+			text = fmt::format(" (%d,%d %dx%d of %ux%u, VkFormat %d, to %d,%d %dx%d of %ux%u, VkFormat %d, scale %u %% over %u)",
+				src_area.x1, src_area.y1, src_area.width(), src_area.height(), src->width(), src->height(), static_cast<int>(src->format()),
+				dst_area.x1, dst_area.y1, dst_area.width(), dst_area.height(), dst->width(), dst->height(), static_cast<int>(dst->format()), scale.scale_percent, scale.min_scalable_dimension);
+		}
+
+		if (fitted == result::outside || (fitted == result::cut && !unscaled))
+		{
+			if (empty)
+			{
+				rsx_log.error("Blit request consists of an empty region descriptor!%s", text);
+			}
+			else
+			{
+				const bool source = src_area.x1 < 0 || src_area.x2 > static_cast<s32>(src->width()) || src_area.y1 < 0 || src_area.y2 > static_cast<s32>(src->height());
+				rsx_log.error("Blit request denied because the %s region does not fit!%s", source ? "source" : "destination", text);
+			}
+
+			return false;
+		}
+
+		if (!text.empty())
+		{
+			if (fitted == result::rounded)
+			{
+				ps5::log::info("RSX", "a region was a row or column larger than its image and is trimmed: surface copy%s", text.c_str());
+			}
+			else
+			{
+				rsx_log.error("A region does not fit into its image and is cut: surface copy%s", text);
+			}
+		}
+
+		src_area.x2 = src_area.x1 + src_w;
+		src_area.y2 = src_area.y1 + src_h;
+		dst_area.x2 = dst_area.x1 + dst_w;
+		dst_area.y2 = dst_area.y1 + dst_h;
+		return true;
+	}
+#endif
+
 	void blitter::scale_image(vk::command_buffer& cmd, vk::image* src, vk::image* dst, areai src_area, areai dst_area, bool interpolate, const rsx::typeless_xfer& xfer_info)
 	{
 		vk::image* real_src = src;
@@ -1553,6 +1624,13 @@ namespace vk
 			ensure(src != dst);
 			dst->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (!ps5_fit_blit(src, dst, src_area, dst_area, xfer_info))
+		{
+			return;
+		}
+#endif
 
 		// Optimization pass; check for pass-through data transfer
 		if (!xfer_info.flip_horizontal && !xfer_info.flip_vertical && src_area.height() == dst_area.height())
@@ -1594,6 +1672,15 @@ namespace vk
 				src_area.x2 = static_cast<int>(src_area.width() * xfer_info.src_scaling_hint);
 				src_area.x1 = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+				// (AI-assisted) Nothing is left of a strip that is narrower than one texel of the other format: no copy without a width is recorded for it
+				if (src_area.x2 < 1 || src_area.y2 < 1)
+				{
+					rsx_log.error("Blit request consists of an empty region descriptor!");
+					return;
+				}
+#endif
+
 				// Transfer bits from src to typeless src
 				real_src = vk::get_typeless_helper(format, rsx::classify_format(xfer_info.src_gcm_format), src_area.width(), src_area.height());
 				real_src->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1617,6 +1704,15 @@ namespace vk
 				dst_area.y1 = 0;
 				dst_area.x2 = static_cast<int>(dst_area.width() * xfer_info.dst_scaling_hint);
 				dst_area.x1 = 0;
+
+#ifdef RPCS3_PLATFORM_PS5
+				// (AI-assisted) Nothing is left of a strip that is narrower than one texel of the other format: no copy without a width is recorded for it
+				if (dst_area.x2 < 1 || dst_area.y2 < 1)
+				{
+					rsx_log.error("Blit request consists of an empty region descriptor!");
+					return;
+				}
+#endif
 
 				// Account for possibility where SRC is typeless and DST is typeless and both map to the same format
 				auto required_height = dst_area.height();

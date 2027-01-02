@@ -86,6 +86,11 @@ namespace vm
 	bool temporary_unlock(cpu_thread& cpu) noexcept;
 	void temporary_unlock() noexcept;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// The same for another thread, which is in a long system call or library function (lv2_obj::schedule_all)
+	void temporary_unlock_other(cpu_thread& cpu) noexcept;
+#endif
+
 	struct writer_lock final
 	{
 		atomic_t<u64, 128>* range_lock;

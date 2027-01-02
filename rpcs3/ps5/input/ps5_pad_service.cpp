@@ -533,7 +533,7 @@ namespace ps5::input
 		}
 
 		// From the pad thread (slot 0's read; the script's lock is held, so recorder() is this thread's).
-		void flow_note_read(unsigned long long now_ms)
+		void flow_note_read(unsigned long long now_ms, bool system_menu)
 		{
 			flow_state& f = flow();
 			flow_window done;
@@ -541,7 +541,7 @@ namespace ps5::input
 
 			{
 				std::lock_guard lock(f.mutex);
-				f.window.add_read(now_ms);
+				f.window.add_read(now_ms, system_menu);
 
 				if (!f.window_start_ms)
 				{
@@ -564,9 +564,11 @@ namespace ps5::input
 			const unsigned long long max_queue = writer ? writer->take_max_pending_lines() : 0;
 			const unsigned long long dropped = writer ? writer->dropped() : 0;
 			log::info("PAD", "input, %.1f s: %llu pad samples read (slot 0), longest gap between reads %llu ms; %llu states delivered to the game (port 0), "
-				"their age %.1f ms on average (from the console read), most %llu ms; pad recorder queue most %llu line(s), %llu dropped",
+				"their age %.1f ms on average (from the console read), most %llu ms; pad recorder queue most %llu line(s), %llu dropped; "
+				"the console's own menu had the controller in %llu of the reads",
 				static_cast<double>(window_ms) / 1000.0, static_cast<unsigned long long>(done.reads), static_cast<unsigned long long>(done.read_gap_max_ms),
-				static_cast<unsigned long long>(done.delivered), done.age_avg_ms(), static_cast<unsigned long long>(done.age_max_ms), max_queue, dropped);
+				static_cast<unsigned long long>(done.delivered), done.age_avg_ms(), static_cast<unsigned long long>(done.age_max_ms), max_queue, dropped,
+				static_cast<unsigned long long>(done.menu_reads));
 		}
 
 		// How many samples decide the acceleration's unit, and where the line between G and m/s^2 is: a pad at rest
@@ -811,7 +813,7 @@ namespace ps5::input
 					out.read_ms = log::uptime_ms(); // the script's pad, no console read
 				}
 
-				flow_note_read(out.read_ms);
+				flow_note_read(out.read_ms, out.system_menu);
 			}
 		}
 
@@ -935,6 +937,8 @@ namespace ps5::input
 		}
 
 		// While the console's own menu has the pad, the game sees a pad that is still there and untouched.
+		out.system_menu = intercepted;
+
 		if (intercepted)
 		{
 			d.buttons = 0;

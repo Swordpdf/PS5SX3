@@ -19,7 +19,13 @@ namespace ps5::pkg
 		bool ok = false;      // installed now, or installed by an earlier run
 		bool skipped = false; // an earlier run installed it: nothing was done
 		std::string text;     // one line for the boot summary and the notification
+		bool no_room = false; // not installed: the storage has no room for it (AI-assisted)
+		bool outside = false; // not installed, and never will be: k_outside (AI-assisted)
 	};
+
+	// What an installer for a modified PS3 is (its files belong in folders of the console other than its own, which RPCS3 refuses): the reason in
+	// result::text, and in info::error once the launcher knows it. (AI-assisted)
+	inline constexpr const char* k_outside = "made for a modified PS3: it puts files outside its own folder";
 
 	// What a package is, read from its header and its PARAM.SFO; nothing is installed.
 	struct info
@@ -131,6 +137,16 @@ namespace ps5::pkg
 	// PS5SX3 TB13: the title IDs whose install did not end and left its new folder in dev_hdd0 (a record that stays in config/packages/, see
 	// ps5_pkg_start.h): the shelf does not offer those games as finished (the next install of the package takes the folder over).
 	std::vector<std::string> unfinished_installs();
+
+	// Whether an install of this package was cut short (PS5SX3 closed, the power gone; its record is still there), and may be tried again.
+	enum class cut
+	{
+		none,
+		again,
+		too_often,
+	};
+
+	cut cut_short(const std::string& content_id, const std::string& version);
 
 	// PS5SX3 TB15.3 (the shelf's Game version, ps5/shelf/shelf_versions.h): the marker an install of this content ID and version writes
 	// (config/packages/<content ID>-<version>.installed), whether it is there or not.

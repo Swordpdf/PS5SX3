@@ -133,8 +133,18 @@ error_code cellSslCertificateLoader(u64 flag, vm::ptr<char> buffer, u32 size, vm
 			final.append(getCert(certPath, i, flagBits.test(BaltimoreCert - 1)));
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: without the PS3 firmware there are no certificates: the size the game was told is 0, and "size - 1" cleared 4 GiB from here on. And no
+		// more is written than the game has room for. (AI-assisted)
+		if (size)
+		{
+			std::memset(buffer.get_ptr(), '\0', size - 1);
+			std::memcpy(buffer.get_ptr(), final.c_str(), std::min<usz>(final.size(), size));
+		}
+#else
 		std::memset(buffer.get_ptr(), '\0', size - 1);
 		std::memcpy(buffer.get_ptr(), final.c_str(), final.size());
+#endif
 	}
 
 	return CELL_OK;

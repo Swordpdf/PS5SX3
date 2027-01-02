@@ -83,7 +83,10 @@ namespace rsx
 			if (!width)
 			{
 				// Perform intersection here
-				const auto region = rsx::get_transferable_region(target_surface);
+				// PS5SX3 (AI-assisted): with this section's own source. Upstream takes old_contents[0], which is another surface once the list was sorted
+				// by age (prepare_rw_barrier_for_transfer): the region had the wrong size and was refused, or only a part of the old picture was copied.
+				auto src = static_cast<T>(source);
+				const auto region = rsx::get_transferable_region(target_surface, src);
 
 				auto src_w = std::get<0>(region);
 				auto src_h = std::get<1>(region);
@@ -91,7 +94,6 @@ namespace rsx
 				auto dst_h = std::get<3>(region);
 
 				// Apply resolution scale if needed
-				auto src = static_cast<T>(source);
 				std::tie(src_w, src_h) = rsx::apply_resolution_scale<true>(
 					src->resolution_scaling_config,
 					src_w, src_h,
@@ -545,6 +547,21 @@ namespace rsx
 			old_contents.clear();
 		}
 
+		// True if resolving old_contents would advance this surface's tag, changing its order as an inheritance source
+		template <typename T>
+		bool has_newer_old_contents() const
+		{
+			for (const auto& section : old_contents)
+			{
+				if (static_cast<const T*>(section.source)->last_use_tag > last_use_tag)
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
 		template <typename T>
 		u32 prepare_rw_barrier_for_transfer(T *target)
 		{
@@ -625,6 +642,15 @@ namespace rsx
 
 				slice.transfer_scale_x = f32(bytes_to_texels_x) / bytes_to_texels_x2;
 				slice.transfer_scale_y = f32(rows_to_texels_y) / rows_to_texels_y2;
+
+				if (!slice.width || !slice.height)
+				{
+					// PS5SX3 (AI-assisted): less than one pixel overlaps, there is nothing to copy. A width of 0 would be taken for a whole surface whose
+					// region is not known yet (init_transfer), which was then copied to dst_x and beyond the edge of this one.
+					old_contents.pop_back();
+					region.source->release();
+					return;
+				}
 			}
 
 			// Apply resolution scale if needed
@@ -868,7 +894,21 @@ namespace rsx
 
 		bool has_flushable_data() const
 		{
-			ensure(is_locked());
+			if (!is_locked()) [[unlikely]]
+			{
+				// PS5SX3 (AI-assisted): this ended the game (Fight Night Round 3, on the RSX thread; not known yet who unlocked the surface). Whoever it was
+				// has written it back or replaced it: nothing is left to write back for this section. The line is there to find out more.
+				static atomic_t<u32> s_not_locked = 0;
+
+				if (s_not_locked++ < 10)
+				{
+					rsx_log.error("Surface at 0x%x (%ux%u, spp %u, pitch %u, refs %d, used %llu, unlocked %llu) is not locked any more: its section is not written back",
+						base_addr, surface_width, surface_height, spp, rsx_pitch, ref_count.load(), last_use_tag, texture_cache_metadata.timestamp);
+				}
+
+				return false;
+			}
+
 			ensure(texture_cache_metadata.timestamp);
 			return (texture_cache_metadata.timestamp < last_use_tag);
 		}

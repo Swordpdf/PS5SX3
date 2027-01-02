@@ -14,6 +14,7 @@ void ps5_layout_reset();      // VKDraw.cpp (m67)
 #include "ps5/video/ps5_vkq.h"
 #include "ps5/video/ps5_latency.h"
 #include "ps5/video/ps5_rsx_fast.h"
+#include "ps5/video/ps5_rsx_memory.h"
 #include "ps5/platform/ps5_title_quirks.h" // TB23: base_instance_draw
 #include "ps5/logging/ps5_log.h"
 #include "Emu/System.h"
@@ -33,6 +34,7 @@ void ps5_layout_reset();      // VKDraw.cpp (m67)
 
 #include "../Program/SPIRVCommon.h"
 
+#include "Utilities/deferred_op.hpp"
 #include "util/asm.hpp"
 #include <vulkan/vulkan_core.h>
 
@@ -497,6 +499,10 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 		swapchain_unavailable = true;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	vk::ps5_chip_start(*m_device);
+#endif
+
 	// create command buffer...
 	m_command_buffer_pool.create((*m_device), m_device->get_graphics_queue_family());
 	m_primary_cb_list.create(m_command_buffer_pool, vk::command_buffer::access_type_hint::flush_only);
@@ -634,7 +640,11 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 		[this](const vk::pipeline_props& props, const RSXVertexProgram& vp, const RSXFragmentProgram& fp)
 		{
 			// Program was linked or queued for linking
+#ifdef RPCS3_PLATFORM_PS5
+			m_shaders_cache->store_async(props, vp, fp);
+#else
 			m_shaders_cache->store(props, vp, fp);
+#endif
 		}
 	);
 
@@ -938,6 +948,9 @@ VKGSRender::~VKGSRender()
 
 	m_command_buffer_pool.destroy();
 	m_secondary_command_buffer_pool.destroy();
+#ifdef RPCS3_PLATFORM_PS5
+	vk::ps5_chip_stop();
+#endif
 
 	// Descriptors
 	vk::descriptors::flush();
@@ -1085,6 +1098,16 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 {
 	ensure(!vk::is_uninterruptible() && rsx::get_current_renderer()->is_current_thread());
 
+#ifdef RPCS3_PLATFORM_PS5
+	// (AI-assisted) One of the steps below, the update of the stale render targets, can need memory itself: a scratch image for a copy between
+	// formats. When that image gets none either, this is called again from inside. That can still help, there is more to give back; but it
+	// starts with the same render target, and a request that no memory can help went round like this until the RSX thread's 2 MiB of stack
+	// were used up and the game was gone without a line. So from the fourth round inside one another on, the render targets are left alone, and
+	// the log names the allocation that failed (vkutils/memory.cpp).
+	const bool ps5_leave_targets = m_ps5_relief_depth++ >= 3;
+	const utils::deferred_op ps5_relief_over([this]() { m_ps5_relief_depth--; });
+#endif
+
 	bool texture_cache_relieved = false;
 	if (severity >= rsx::problem_severity::fatal)
 	{
@@ -1144,6 +1167,13 @@ bool VKGSRender::on_vram_exhausted(rsx::problem_severity severity)
 	}
 #endif
 
+#ifdef RPCS3_PLATFORM_PS5
+	if (ps5_leave_targets)
+	{
+		// A round deep inside others, see above
+	}
+	else
+#endif
 	// Moderate severity and higher also starts removing stale render target objects
 	if (m_rtts.handle_memory_pressure(*m_current_command_buffer, severity))
 	{
@@ -1394,6 +1424,10 @@ void VKGSRender::clear_surface(u32 mask)
 {
 	if (skip_current_frame || swapchain_unavailable) return;
 
+#ifdef RPCS3_PLATFORM_PS5
+	m_rtts.ps5_begin_operation();
+#endif
+
 	// If stencil write mask is disabled, remove clear_stencil bit
 	if (!rsx::method_registers.stencil_mask()) mask &= ~RSX_GCM_CLEAR_STENCIL_BIT;
 
@@ -1433,7 +1467,7 @@ void VKGSRender::clear_surface(u32 mask)
 	bool update_color = false, update_z = false;
 	auto surface_depth_format = rsx::method_registers.surface_depth_fmt();
 
-	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil); mask & RSX_GCM_CLEAR_DEPTH_STENCIL_MASK)
+	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil); ds && (mask & RSX_GCM_CLEAR_DEPTH_STENCIL_MASK))
 	{
 		if (mask & RSX_GCM_CLEAR_DEPTH_BIT)
 		{
@@ -1853,6 +1887,15 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 	}
 	else if (m_flush_requests.pending())
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): the game read a page whose lock was carried out in this same wait (RSXThread.cpp, ps5_idle_page_locks)
+		if (ps5_idle_locks_wait == performance_counters.FIFO_idle_timestamp && ps5_idle_locks_wait && state != rsx::FIFO::state::running)
+		{
+			ps5::rsxmem::g_counters.idle_lock_reads.fetch_add(1, std::memory_order_relaxed);
+			ps5_idle_locks_wait = 0;
+		}
+#endif
+
 		if (m_flush_queue_mutex.try_lock())
 		{
 			// TODO: Determine if a hard sync is necessary
@@ -1920,7 +1963,12 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 	if (m_overlay_manager)
 	{
 		const auto should_ignore = in_begin_end && state != rsx::FIFO::state::empty;
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): not while the game shows frames, which have the menu in them (ps5/video/ps5_latency.h); the wish stays
+		if ((async_flip_requested & flip_request::native_ui) && !should_ignore && !is_stopped() && ps5::latency::ui_needs_present(get_system_time(), ps5_last_game_frame))
+#else
 		if ((async_flip_requested & flip_request::native_ui) && !should_ignore && !is_stopped())
+#endif
 		{
 			flush_command_queue(true);
 			rsx::display_flip_info_t info{};
@@ -2958,6 +3006,10 @@ bool VKGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const r
 	if (swapchain_unavailable)
 		return false;
 
+#ifdef RPCS3_PLATFORM_PS5
+	m_rtts.ps5_begin_operation();
+#endif
+
 	if (m_texture_cache.blit(src, dst, interpolate, m_rtts, *m_current_command_buffer))
 	{
 		m_samplers_dirty.store(true);
@@ -3024,7 +3076,32 @@ bool VKGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info
 		return true;
 
 	if (data.is_current(m_current_command_buffer))
+	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the result can only come once this command buffer is submitted, and it can happen that nothing asks for that: a conditional
+		// draw's hint marks the query as submitted, but skips the submit when the last hint was less than 50 us ago (sync_hint, above), and with
+		// "Relaxed ZCULL Sync" nothing asks at all. When the game waits for the result while the RSX waits for the game (at a jump to itself),
+		// both waited for good: Assassin's Creed III, which went on when the in-game menu was opened, because that submits. So in the games that
+		// read results themselves it is submitted once the RSX has had nothing to do for 2 ms, the way that hint does it. (AI-assisted)
+		const bool read_by_game = zcull_ctrl->is_query_result_urgent(0) || zcull_ctrl->is_query_result_urgent(rsx::constants::local_mem_base);
+
+		if (read_by_game && performance_counters.state != rsx::FIFO::state::running && !m_flush_requests.pending() &&
+			get_system_time() - performance_counters.FIFO_idle_timestamp > 2'000)
+		{
+			// Schedule a sync on the next loop iteration
+			m_flush_requests.post(false);
+			m_flush_requests.remove_one();
+
+			static u32 s_count = 0; // RSX thread only
+
+			if (++s_count <= 4 || s_count % 1024 == 0)
+			{
+				rsx_log.notice("[PS5SX3] ZCULL: the RSX has nothing to do and a result was not submitted yet: submitting it (%u time(s) so far)", s_count);
+			}
+		}
+#endif
 		return false;
+	}
 
 	const u32 oldest = data.indices.front();
 	return m_occlusion_query_manager->check_query_status(oldest);

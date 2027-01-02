@@ -115,6 +115,14 @@ namespace ps5::launcher
 	// "<path> is <path>" for the ones left out.
 	std::vector<std::string> game_folders(const settings& s, std::vector<std::string>* dropped = nullptr);
 
+	// Folders that are there and not in `folders` already, for what lies right in them only: the drives' tops, and homebrew/ and PS5SX3/ there
+	// (homebrew/ in /data too). A disc image or game folder in one is found too, not only one in a PS3ISO, GAMES or PS3 folder. (AI-assisted)
+	std::vector<std::string> top_folders(const std::vector<std::string>& folders);
+
+	// The folders on the drives that are named after the PS3 and not in `folders` already: "PS3 Games", "Juegos PS3", "ROMS/PS3", "rpcs3/games".
+	// Looked through as a game folder is, but for games only: packages in them do not install by themselves. (AI-assisted)
+	std::vector<std::string> ps3_folders(const std::vector<std::string>& folders);
+
 	// TB8: the same places as the shelf's Game folders page lists them (shelf_folders.h): the usual ones that are there, then ps5.yml's and the
 	// added ones, each with where it comes from and whether it is there now.
 	std::vector<shelf::game_folder> folder_list(const settings& s);
@@ -192,6 +200,23 @@ namespace ps5::launcher
 	// written), and `slowed` follows the install's (ps5::pkg::options::writes).
 	void show_writes(package_progress& progress, const ps5::pkg::write_state& writes);
 
+	// While one is held, files of an installed game are written over or moved (an update, a package for a game that is there, Game version): the title
+	// does not end in between, or the game would be left half changed (leave() in ps5_launcher.cpp). A new game's folder needs none: a cut install
+	// is told by its record, and the next one takes the folder over. (AI-assisted)
+	class game_files_change
+	{
+	public:
+		explicit game_files_change(bool held = true) : m_held(held) { s_count += m_held; }
+		~game_files_change() { s_count -= m_held; }
+		game_files_change(const game_files_change&) = delete;
+		game_files_change& operator=(const game_files_change&) = delete;
+		static bool any() { return s_count.load() != 0; }
+
+	private:
+		static inline std::atomic<int> s_count{0};
+		const bool m_held;
+	};
+
 	struct package_pass
 	{
 		size_t found = 0;      // packages found, installed before or not
@@ -204,6 +229,8 @@ namespace ps5::launcher
 		std::set<std::string> installed_ids; // the title IDs packages were installed for
 		size_t held = 0;       // PS5SX3 TB18.1: updates and DLC that wait for their disc's own data (ps5::pkg::decide_disc_data)
 		size_t fps_held = 0;   // PS5SX3 TB18.1: updates left out: past the last version their game's frame-rate patch fits (shelf::decide_update_hold)
+		bool no_room = false;  // a package did not go in because the storage has no room for it
+		bool bad_pup = false;  // the PS3 firmware is missing, and no PS3UPDAT.PUP that was found can be used
 	};
 
 	// PS5SX3 TB13: asked before each package (an update before its download) with about what it writes: false leaves it and the ones after it
@@ -385,6 +412,7 @@ namespace ps5::launcher
 		// start), and the bytes of the updates left for the home screen (`at_start`).
 		std::set<std::string> looked_ids;
 		u64 left_bytes = 0;
+		bool no_room = false;     // an update was not downloaded because the storage has no room for it
 	};
 
 	// After 1.0: `at_start`: the game starts right after it, and the screen is black meanwhile. Updates of more than 300 MB together are left for the

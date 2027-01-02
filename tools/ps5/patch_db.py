@@ -104,6 +104,7 @@ def load_tree(text):
 # alloc up to c_utf8 of the enum.
 HEX_OFFSET_TYPES = {"alloc", "calloc", "jump", "jumpl", "jumpf", "byte", "le16", "le32", "le64", "lef32", "lef64", "be16", "be32", "bd32",
                     "be64", "bd64", "bef32", "bef64", "bpex", "utf8", "cutf8"}
+HEX_OFFSET_TYPES |= {"check"}   # PS5SX3's own (bin_patch.cpp, add_patch_data): writes nothing, the patch is left out where the word is another one
 PATCH_TYPES = HEX_OFFSET_TYPES | {"load", "move_file", "hide_file"}
 APPVER = re.compile(r"^[0-9]{2}\.[0-9]{2}$")
 HASH_KEY = re.compile(r"^(PPU|SPU|PRX|OVL)-|^[A-Z0-9]{9}-")

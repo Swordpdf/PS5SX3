@@ -1,8 +1,8 @@
 // RPCS3-PS5: installs the PS3 firmware from a PUP, without Qt.
 //
 // <root>/PS3UPDAT.PUP (the PS3 system update file; the user provides it) is installed into dev_flash at start-up
-// when no firmware is installed or the installed version is another one; the launcher also installs a PUP it finds on
-// a USB drive or in the games folder when no firmware is installed or the PUP's is newer (ps5_launcher_packages.cpp). The steps are those of the desktop
+// when no firmware is installed or the installed version is an older one; the launcher also installs a PUP it finds on
+// a USB drive or in the games folder when no firmware is installed, or one older than 4.92 and the PUP's is newer (ps5_launcher_packages.cpp). The steps are those of the desktop
 // frontend's main_window::HandlePupInstallation, without its dialogs: check the PUP (header, sizes, hashes), read
 // its version, and for each dev_flash_* package of its update_files.tar decrypt the package and extract the TAR
 // inside into /dev_flash. Progress and errors go to the PS5 log. The PUP is left where it is; the next start finds
@@ -141,6 +141,17 @@ namespace
 
 		return {};
 	}
+
+	// (AI-assisted) Whether a PUP's name for its version fits the version its files say once they are installed. A modified firmware adds to
+	// Sony's ("4.93.2 HFW", where its files say "4.93"): it went in whole, counted as failed all the same, and was installed again at every start
+	// while no game started (41 consoles with 1.0). RPCS3's own installer does not compare them.
+	bool names_version(std::string_view pup, std::string_view files)
+	{
+		return !files.empty() && pup.starts_with(files) && (pup.size() == files.size() || !(pup[files.size()] >= '0' && pup[files.size()] <= '9'));
+	}
+
+	// Such a firmware's name, kept in dev_flash: so its PUP is known again, and Sony's own PUP of the same version still replaces it.
+	constexpr std::string_view k_modified = ".ps5-firmware-modified";
 }
 
 namespace ps5::firmware
@@ -153,6 +164,12 @@ namespace ps5::firmware
 	std::string installed_version()
 	{
 		return utils::get_firmware_version();
+	}
+
+	std::string modified_name()
+	{
+		const fs::file file(g_cfg_vfs.get_dev_flash() + std::string(k_modified));
+		return file && !installed_version().empty() ? file.to_string() : std::string();
 	}
 
 	std::string pup_version(const std::string& path, std::string* error)
@@ -201,9 +218,79 @@ namespace ps5::firmware
 		return version;
 	}
 
+	std::string look_of(const std::string& path)
+	{
+		const fs::file file(path);
+
+		if (!file)
+		{
+			return fmt::format("it cannot be opened: %s", fs::g_tls_error);
+		}
+
+		const u64 size = file.size();
+		std::vector<u8> piece(1u << 20);
+		u64 at = 0, zero = 0, last = 0; // read so far; of it in pieces of nothing but zeros; where the last piece with something in it ends
+
+		while (at < size)
+		{
+			const u64 n = file.read(piece.data(), std::min<u64>(piece.size(), size - at));
+
+			if (!n)
+			{
+				break; // (refused: File.cpp logs why)
+			}
+
+			at += n;
+
+			if (std::all_of(piece.begin(), piece.begin() + n, [](u8 b) { return b == 0; }))
+			{
+				zero += n;
+			}
+			else
+			{
+				last = at;
+			}
+		}
+
+		return fmt::format("%llu bytes, %llu of them read, %llu in MiB of nothing but zeros, the last other one ends at %llu", static_cast<unsigned long long>(size),
+			static_cast<unsigned long long>(at), static_cast<unsigned long long>(zero), static_cast<unsigned long long>(last));
+	}
+
 	std::string pup_guard_path()
 	{
 		return pup_path() + ".install-started";
+	}
+
+	std::string pup_version_unchecked(const std::string& path)
+	{
+		const fs::file file(path);
+		PUPHeader header{};
+
+		if (!file || !file.read(header) || header.magic != "SCEUF\0\0\0"_u64)
+		{
+			return {};
+		}
+
+		// (a PUP has some ten files; its version, "4.92" and a line break, is file 0x100)
+		for (u64 i = 0; i < std::min<u64>(header.file_count, 64); i++)
+		{
+			PUPFileEntry entry{};
+
+			if (!file.read(entry))
+			{
+				return {};
+			}
+
+			if (entry.entry_id == 0x100u)
+			{
+				std::string version(static_cast<usz>(std::min<u64>(entry.data_length, 16)), '\0');
+				version.resize(static_cast<usz>(file.read_at(entry.data_offset, version.data(), version.size())));
+				version.erase(std::min(version.size(), version.find_first_not_of("0123456789.")));
+				return version;
+			}
+		}
+
+		return {};
 	}
 
 	// PS5SX3 TB16.2: one tester's console died 0.9 s into every start, inside this installation's hash check of the PUP (sha1_process),
@@ -221,6 +308,15 @@ namespace ps5::firmware
 
 		if (!fs::get_stat(path, st) || st.is_directory)
 		{
+			return true;
+		}
+
+		// One older than the installed firmware is left alone: the launcher installs a newer one from a USB drive (ps5_launcher_packages.cpp),
+		// and the two would take turns at every start. (AI-assisted)
+		if (const std::string named = pup_version_unchecked(path), installed = installed_version(); !named.empty() &&
+			libraries_status() == libraries_state::ready && ps5::updates::version_number(named) < ps5::updates::version_number(installed))
+		{
+			ps5::log::info("FW", "%s holds PS3 firmware %s, which is older than the installed one (%s): left alone", path.c_str(), named.c_str(), installed.c_str());
 			return true;
 		}
 
@@ -375,7 +471,7 @@ namespace ps5::firmware
 			ps5::log::warning("FW", "PS3 firmware %s is not complete: dev_flash/%s is not there", installed.c_str(), std::string(missing).c_str());
 		}
 
-		if (version == installed && !incomplete)
+		if (const std::string modified = modified_name(); version == (modified.empty() ? installed : modified) && !incomplete)
 		{
 			ps5::log::info("FW", "PS3 firmware %s is installed (%s holds the same version)", installed.c_str(), path.c_str());
 			return true;
@@ -430,10 +526,15 @@ namespace ps5::firmware
 			opt.extracting();
 		}
 
+		// (AI-assisted) A full storage ends the installation with that reason (the marker stays: it starts over once there is room), not this thread.
+		// Asked after each package: tar_object::extract() does not look at what its writes gave. (The free space asked above says 16 GB on every
+		// console: ps5_install_writer.h.)
+		const fs::cache_writes storage;
+
 		if (!fs::write_file(marker, fs::rewrite, version))
 		{
 			ps5::log::error("FW", "cannot write %s: %s", marker.c_str(), fmt::format("%s", fs::g_tls_error).c_str());
-			return fail("dev_flash cannot be written");
+			return fail(storage.full() ? "not enough free space" : "dev_flash cannot be written");
 		}
 
 		const auto start = std::chrono::steady_clock::now();
@@ -472,7 +573,15 @@ namespace ps5::firmware
 
 			tar_object dev_flash_tar(files[2]);
 
-			if (!dev_flash_tar.extract())
+			const bool extracted = dev_flash_tar.extract();
+
+			if (storage.full())
+			{
+				ps5::log::error("FW", "package %s could not be written into %s: the storage is full", name.c_str(), dev_flash.c_str());
+				return fail("not enough free space");
+			}
+
+			if (!extracted)
 			{
 				ps5::log::error("FW", "package %s could not be extracted into %s (RPCS3.log has the file)", name.c_str(), dev_flash.c_str());
 				return fail("a package of it could not be extracted");
@@ -496,10 +605,21 @@ namespace ps5::firmware
 		const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		const std::string now_installed = utils::get_firmware_version();
 
-		if (now_installed != version)
+		if (!names_version(version, now_installed))
 		{
 			ps5::log::error("FW", "after the installation the firmware reads as '%s', not %s", now_installed.c_str(), version.c_str());
 			return fail("the installed firmware does not read as the PUP's version");
+		}
+
+		if (version != now_installed)
+		{
+			ps5::log::warning("FW", "%s is a modified PS3 firmware (its files say %s): it is used as it is. If games do not run with it, put Sony's own PS3UPDAT.PUP at %s",
+				version.c_str(), now_installed.c_str(), pup_path().c_str());
+			fs::write_file(dev_flash + std::string(k_modified), fs::rewrite, version);
+		}
+		else
+		{
+			fs::remove_file(dev_flash + std::string(k_modified));
 		}
 
 		fs::remove_file(marker);

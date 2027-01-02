@@ -8,7 +8,9 @@
 
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/logging/ps5_log.h"
+#include "ps5/memory/vm_ps5.h" // largest_free_direct_block
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/memory/ps5_game_copy.h"
 #include "ps5/video/ps5_rsx_fast.h"
 #include "ps5/video/ps5_rsx_time.h"
 #include "Emu/RSX/Common/unordered_map.hpp"
@@ -333,6 +335,9 @@ namespace
 	// ps5sx3-tod-rsx "RSX Fast Paths: vring": the frame (g_ps5_frame) whose first draw last asked whether the attribute ring should grow.
 	u64 g_ps5_vring_frame = 0;
 
+	// PS5SX3 (AI-assisted): the frame from which that check asks the kernel for memory again, 300 frames after it had too little.
+	u64 g_ps5_vring_ask = 0;
+
 	// m71 chain, for the vertex table.
 	ps5_chain_state g_ps5_vx_chain;
 
@@ -409,10 +414,36 @@ namespace
 
 			sig.key = ps5_mix(ps5_mix(sig.key, where), block->attribute_stride);
 			sig.check = ps5_mix(ps5_mix(sig.check, where ^ 0x452821e638d01377ull), block->attribute_stride);
+
+			if (bytes && !vm::check_addr(start, vm::page_readable, bytes)) [[unlikely]]
+			{
+				// PS5SX3: it ends outside the game's memory (ps5_game_copy.h): no samples; a value of its own, so that it is always copied. (AI-assisted)
+				static u64 s_unreadable = 0;
+				sig.fingerprint = ps5_mix(sig.fingerprint, ++s_unreadable);
+				continue;
+			}
+
 			sig.fingerprint = ps5_mix(sig.fingerprint, bytes ? ps5_index_fingerprint(vm::_ptr<const std::byte>(start), bytes) : 0);
 		}
 
 		return sig;
+	}
+
+	// PS5SX3: the bytes that a draw's vertex arrays take (calculate_interleaved_memory_requirements in 64 bits: a random index array's sum can
+	// come round to a small number, and each array is copied in full). (AI-assisted)
+	u64 ps5_vertex_bytes(const rsx::vertex_input_layout& layout, u32 vertex_base, u32 vertex_count)
+	{
+		u64 bytes = 0;
+
+		if (rsx::method_registers.current_draw_clause.command != rsx::draw_command::inlined_array)
+		{
+			for (rsx::interleaved_range_info* block : layout.interleaved_blocks)
+			{
+				bytes += u64{block->calculate_required_range(vertex_base, vertex_count).second} * block->attribute_stride;
+			}
+		}
+
+		return bytes;
 	}
 
 	// vstats: what a copy that no cache saved could have been spared. `key` and `fingerprint` name the copy (for a one-block draw: its range's
@@ -492,6 +523,7 @@ void ps5_draw_caches_reset()
 	ps5_vertex_cache_clear();
 	g_ps5_attrib_ring = {};
 	g_ps5_vring_frame = 0;
+	g_ps5_vring_ask = 0;
 	g_ps5_vs_this.clear();
 	g_ps5_vs_prev.clear();
 	g_ps5_vs_ranges.clear();
@@ -512,7 +544,18 @@ void VKGSRender::ps5_vring_check()
 	const u64 have = m_attrib_ring_info.size();
 	const u64 want = ps5::rsxfast::vring_target(g_ps5_attrib_ring.frame_max, have);
 
-	if (!want || !m_attrib_ring_info.ps5_grow_to(want))
+	if (!want || g_ps5_frame < g_ps5_vring_ask)
+	{
+		return;
+	}
+
+	if (!ps5::rsxfast::vring_may_grow(have, want, ps5::mem::largest_free_direct_block()))
+	{
+		g_ps5_vring_ask = g_ps5_frame + 300;
+		return;
+	}
+
+	if (!m_attrib_ring_info.ps5_grow_to(want))
 	{
 		return;
 	}
@@ -534,6 +577,45 @@ void VKGSRender::ps5_vring_check()
 	ps5::log::info("RSX", "vring: the attribute ring grown from %llu to %llu MiB (largest frame lately %llu KiB), its texel view %u MiB (device limit %u elements)",
 		static_cast<unsigned long long>(have >> 20), static_cast<unsigned long long>(m_attrib_ring_info.size() >> 20),
 		static_cast<unsigned long long>(g_ps5_attrib_ring.frame_max >> 10), m_texbuffer_view_size >> 20, limits.maxTexelBufferElements);
+}
+
+// PS5SX3 (AI-assisted), VKGSRender.h
+void VKGSRender::ps5_attrib_ring_room(usz bytes)
+{
+	if (m_attrib_ring_info.ps5_has_room(bytes)) [[likely]]
+	{
+		return;
+	}
+
+	const u64 have = m_attrib_ring_info.size();
+	const u64 want = utils::align<u64>(have + bytes, 64ull << 20); // vk::data_heap::grow
+	const u64 largest = ps5::mem::largest_free_direct_block();
+
+	if (bytes > have / 2 || ps5::rsxfast::vring_may_grow(have, want, largest) || vk::is_uninterruptible())
+	{
+		return; // the allocation makes it grow
+	}
+
+	// The wait that a growth without memory ends in anyway (on_vram_exhausted): everything recorded has run and every frame in flight has ended,
+	// so nothing reads the ring any more, and no frame's record of its position is still to be applied.
+	const u64 start_us = get_system_time();
+	flush_command_queue(true, true);
+	m_attrib_ring_info.reset_allocation_stats();
+
+	// What was copied so far can be overwritten from here on: no later draw may use it.
+	ps5_vertex_cache_clear();
+	m_vertex_cache->purge();
+
+	auto& c = ps5::rsxfast::stats();
+	const u64 waited_us = get_system_time() - start_us;
+	c.vring_waits++;
+	c.vring_wait_us += waited_us;
+
+	if (c.vring_waits <= 20)
+	{
+		ps5::log::info("RSX", "data heap 'attrib buffer': all %llu MiB in use and the console's largest free block has %llu MiB; waited %.1f ms for the GPU instead of growing to %llu MiB",
+			static_cast<unsigned long long>(have >> 20), static_cast<unsigned long long>(largest >> 20), waited_us / 1000., static_cast<unsigned long long>(want >> 20));
+	}
 }
 #endif
 
@@ -593,7 +675,8 @@ namespace
 		vk::data_heap& m_index_buffer_ring_info)
 	{
 		u32 index_count = get_index_count(clause.primitive, vertex_count);
-		u32 upload_size = index_count * sizeof(u16);
+		const u32 index_size = get_emulated_index_size(vertex_count);
+		u32 upload_size = index_count * index_size;
 
 #ifdef RPCS3_PLATFORM_PS5
 		VkDeviceSize offset_in_index_buffer = ps5_index_alloc<256>(m_index_buffer_ring_info, upload_size); // m64: every index ring allocation is counted
@@ -606,7 +689,7 @@ namespace
 
 		m_index_buffer_ring_info.unmap();
 		return std::make_tuple(
-			index_count, std::make_tuple(offset_in_index_buffer, VK_INDEX_TYPE_UINT16));
+			index_count, std::make_tuple(offset_in_index_buffer, index_size == sizeof(u32) ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16));
 	}
 
 	struct vertex_input_state
@@ -652,7 +735,7 @@ namespace
 
 		vertex_input_state operator()(const rsx::draw_indexed_array_command& command)
 		{
-			auto primitive = rsx::method_registers.current_draw_clause.primitive;
+			const auto primitive = rsx::method_registers.current_draw_clause.primitive;
 			const auto [prims, primitives_emulated] = vk::get_appropriate_topology(primitive);
 			const bool emulate_restart = rsx::method_registers.restart_index_enabled() && vk::emulate_primitive_restart(primitive);
 
@@ -664,7 +747,7 @@ namespace
 
 			u32 index_count = rsx::method_registers.current_draw_clause.get_elements_count();
 			if (primitives_emulated)
-				index_count = get_index_count(rsx::method_registers.current_draw_clause.primitive, index_count);
+				index_count = get_index_count(primitive, index_count);
 			u32 upload_size = index_count * type_size;
 
 			if (emulate_restart) upload_size *= 2;
@@ -791,9 +874,10 @@ namespace
 				rsx::method_registers.restart_index(),
 				[](auto prim) { return !vk::is_primitive_native(prim); });
 
-			if (min_index >= max_index)
+			if (min_index > max_index ||
+				(min_index == max_index && primitive != rsx::primitive_type::points))
 			{
-				//empty set, do not draw
+				// empty set, do not draw
 				m_index_buffer_ring_info.unmap();
 				return{ prims, false, 0, 0, 0, 0, {} };
 			}
@@ -893,8 +977,28 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 		index_base = result.min_index;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: an index array with random contents can ask for more vertices than the PS3 has memory: BlackSite, 2,748 MiB, copied into a ring of
+	// 1,024 MiB until a page fault ended the game. Such a draw is left out, as one without vertices is. (AI-assisted)
+	if (const u64 bytes = ps5_vertex_bytes(m_vertex_layout, vertex_base, vertex_count); bytes > 512ull << 20) [[unlikely]]
+	{
+		static u32 s_count = 0;
+
+		if (const u32 n = s_count++; ps5::mem::worth_a_line(n))
+		{
+			ps5::log::info("RSX", "a draw of %u vertices (from %u on) would take %llu MiB of vertex data, more than the PS3 has: it is left out (%u such draws so far)",
+				vertex_count, vertex_base, static_cast<unsigned long long>(bytes >> 20), n + 1);
+		}
+
+		return {};
+	}
+#endif
+
 	//Do actual vertex upload
 	auto required = calculate_memory_requirements(m_vertex_layout, vertex_base, vertex_count);
+#ifdef RPCS3_PLATFORM_PS5
+	ps5_attrib_ring_room(usz{required.first} + required.second + 512); // both allocations below, each aligned to 256 bytes
+#endif
 	u32 persistent_range_base = -1, volatile_range_base = -1;
 	usz persistent_offset = -1, volatile_offset = -1;
 

@@ -266,6 +266,10 @@ namespace ps5::input
 	struct flow_window
 	{
 		std::uint64_t reads = 0;          // samples read from the console (scePadReadState)
+		// After 1.0 (AI-assisted): of these, the ones the console's own menu had (the game goes on behind it and gets an untouched pad). God of
+		// War: Ascension and Blur fall from 30 to 3-15 fps for minutes in 1.0's reports, all with an untouched controller and a slowed GPU: most
+		// likely that menu lies over the game then. This count says it, so that such time is not taken for slow play.
+		std::uint64_t menu_reads = 0;
 		std::uint64_t delivered = 0;      // states the game read (cellPadGetData and its kin)
 		std::uint64_t last_read_ms = 0;
 		std::uint64_t read_gap_max_ms = 0; // the longest time between two reads: a stalled pad thread shows here
@@ -273,7 +277,7 @@ namespace ps5::input
 		std::uint64_t age_max_ms = 0;
 		std::uint64_t aged = 0;            // deliveries with a known age
 
-		void add_read(std::uint64_t now_ms)
+		void add_read(std::uint64_t now_ms, bool system_menu = false)
 		{
 			if (last_read_ms && now_ms >= last_read_ms)
 			{
@@ -282,6 +286,7 @@ namespace ps5::input
 
 			last_read_ms = now_ms;
 			reads++;
+			menu_reads += system_menu ? 1 : 0;
 		}
 
 		// `read_ms` 0: no state read yet.

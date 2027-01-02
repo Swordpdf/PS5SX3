@@ -11,6 +11,9 @@ Version: 1.2
 # it in patch_config.yml (the same keys) turns this one on.
 # PS5SX3 TB25: a second one, after it: Uncharted 2 BCUS98123's "Disable Motion Blur", on by default as the database's is (its row of
 # patch_defaults.tsv has the same keys).
+# After 1.0: a third one, after that: Lollipop Chainsaw BLJS10125's "Disable Image Grain", on by default in the same way. (AI-assisted)
+# After 1.0: three that RPCS3's public list has and the database shipped here does not yet (Prince of Persia Trilogy BLES01092), and five of the
+# database's own for a disc its entries leave out (inFamous BCUS98119 with the European program), both at the end. (AI-assisted)
 
 # Grand Theft Auto IV (BLUS30127, BLUS30682, NPUB30702): lets the game run on SPU XFloat Accuracy "Approximate" (its shipped settings,
 # game_configs) without falling through the world. ARMSX3's "Approximate collision fix" by jpolo1224 (github.com/ARMSX2/ARMSX3,
@@ -174,6 +177,216 @@ PPU-3a0b43e4a5f4bfea64f53612ee7c5d990f88129c:
     Patch:
       - [ bef32, 0x003a52b4, 1000 ]
       - [ bef32, 0x002d024c, 6667 ]
+
+# God of War: Ascension before 01.12 (after PS5SX3 1.0, AI-assisted): the eviction guard of GOWA.SELF 1.12 (above: "PS5SX3: Skip repeated top-mip
+# evictions", which says what it does) for the game without an update and for the updates 01.05 to 01.09 and 01.11. In 1.0's reports, 32 of 346 at 01.00
+# (32 consoles) and 9 of 96 at 01.05 to 01.09 (9 consoles) end with "MoveLocalMemory dst offset error" or "invalid size"; at 01.12, which has
+# the guard, 1 of 988, and that one had it switched off.
+#
+# The function's address was worked out from the reports' call stacks; its code was not seen in these versions. Six return addresses in the
+# stack of the trap (01.12: 0x00367fec to 0x003a135c) and the trap itself (0x003a2bc0) lie at the same distances from each other in every
+# version, and the function (01.12: 0x0039ea58) lies between them, so that part of the program has kept its size since 01.00:
+#   01.00 BCES01741, BCES01742, BCAS25016  -0x2dc20      01.05         -0x68e0
+#   01.00 BCUS98232                        -0x2dc10      01.06, 01.07  -0x3340
+#   01.00 NPEA00445                        -0x2d890      01.08         -0xc9f0
+#   01.00 NPUA80918                        -0x2d880      01.09         -0x6e0
+#                                                        01.11         -0x90 (one report of an earlier test version)
+# The 30 instructions the reports show at the "invalid size" trap are the same at 01.00, 01.07 and 01.12 but for the addresses in them. The
+# "check" line is for the rest of the doubt: where the function's first word is not at the address, nothing is changed and RPCS3.log shows the
+# code that is there. Not a required patch: the message "update it to 01.12" stays, as 01.12 has more fixes. No report of the trap came from
+# 01.04 or 01.10 or from the Japanese disc without an update; they have no guard.
+Anchors:
+  GOWA_EvictionGuard: &GOWA_EvictionGuard # the 16 words of the 01.12 patch above
+    - [ be32, 0x00000000, 0x81640044 ]       # +0x00 lwz    r11, 0x44(r4)
+    - [ be32, 0x00000000, 0x8184001C ]       # +0x04 lwz    r12, 0x1c(r4)
+    - [ be32, 0x00000000, 0x800B000C ]       # +0x08 lwz    r0, 0x0c(r11)
+    - [ be32, 0x00000000, 0x7C006040 ]       # +0x0c cmplw  cr0, r0, r12
+    - [ be32, 0x00000000, 0x4080002C ]       # +0x10 bge    cr0, +0x2c
+    - [ be32, 0x00000000, 0x81850004 ]       # +0x14 lwz    r12, 4(r5)
+    - [ be32, 0x00000000, 0x80050000 ]       # +0x18 lwz    r0, 0(r5)
+    - [ be32, 0x00000000, 0x7D8C5850 ]       # +0x1c subf   r12, r12, r11
+    - [ be32, 0x00000000, 0x558CC9FE ]       # +0x20 srwi   r12, r12, 7
+    - [ be32, 0x00000000, 0x558C2036 ]       # +0x24 slwi   r12, r12, 4
+    - [ be32, 0x00000000, 0x7D8C0214 ]       # +0x28 add    r12, r12, r0
+    - [ be32, 0x00000000, 0xA00C0002 ]       # +0x2c lhz    r0, 2(r12)
+    - [ be32, 0x00000000, 0x70009FFF ]       # +0x30 andi.  r0, r0, 0x9fff
+    - [ be32, 0x00000000, 0xB00C0002 ]       # +0x34 sth    r0, 2(r12)
+    - [ be32, 0x00000000, 0x4E800020 ]       # +0x38 blr
+    - [ be32, 0x00000000, 0xF821FF61 ]       # +0x3c stdu   r1, -160(r1)
+
+PPU-5842e8bc5420b6d10eee4cf24243e7d8647e477d: # the EU, UK and Asian disc's EBOOT.BIN, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.00 ]
+        BCES01742: [ 01.00 ]
+        BCAS25016: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00370e38, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00370e38, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-0e5f518482b6f03d2ce266e94be3847727fb3be2: # the US disc's EBOOT.BIN, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCUS98232: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00370e48, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00370e48, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-85512d8fbcacf7d3f4a3b0554188d6b93162721c: # the EU download's GOWA.SELF, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        NPEA00445: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x003711c8, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x003711c8, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-9c59a005faaedede31ee964112e0669f9afc77b9: # the US download's GOWA.SELF, 01.00
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        NPUA80918: [ 01.00 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.00; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x003711d8, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x003711d8, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-5ce8d1e531aea7a53cfd2270087938f365cbc9cb: # GOWA.SELF 1.05
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.05 ]
+        BCES01742: [ 01.05 ]
+        BCUS98232: [ 01.05 ]
+        BCAS25016: [ 01.05 ]
+        BCJS37008: [ 01.05 ]
+        NPEA00445: [ 01.05 ]
+        NPUA80918: [ 01.05 ]
+        NPHA80258: [ 01.05 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.05; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00398178, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00398178, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-aa155c2bd3be3f639e3bf07bbe755b247a07d555: # GOWA.SELF 1.06
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.06 ]
+        BCES01742: [ 01.06 ]
+        BCUS98232: [ 01.06 ]
+        BCAS25016: [ 01.06 ]
+        BCJS37008: [ 01.06 ]
+        NPEA00445: [ 01.06 ]
+        NPUA80918: [ 01.06 ]
+        NPHA80258: [ 01.06 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.06; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039b718, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039b718, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-734f049ebb2e5b372431899e485557d00599c80f: # GOWA.SELF 1.07
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.07 ]
+        BCES01742: [ 01.07 ]
+        BCUS98232: [ 01.07 ]
+        BCAS25016: [ 01.07 ]
+        BCJS37008: [ 01.07 ]
+        NPEA00445: [ 01.07 ]
+        NPUA80918: [ 01.07 ]
+        NPHA80258: [ 01.07 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.07; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039b718, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039b718, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-21981c5b0553d87fe2d2150ca857c0a8254c25e1: # GOWA.SELF 1.08
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.08 ]
+        BCES01742: [ 01.08 ]
+        BCUS98232: [ 01.08 ]
+        BCAS25016: [ 01.08 ]
+        BCJS37008: [ 01.08 ]
+        NPEA00445: [ 01.08 ]
+        NPUA80918: [ 01.08 ]
+        NPHA80258: [ 01.08 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.08; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x00392068, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x00392068, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-292ee3c5a3a81be5f792b11c2f6216720cedf9f7: # GOWA.SELF 1.09
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.09 ]
+        BCES01742: [ 01.09 ]
+        BCUS98232: [ 01.09 ]
+        BCAS25016: [ 01.09 ]
+        BCJS37008: [ 01.09 ]
+        NPEA00445: [ 01.09 ]
+        NPUA80918: [ 01.09 ]
+        NPHA80258: [ 01.09 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.09; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039e378, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039e378, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
+
+PPU-9a3bcaf1b40131e3d7af3521a6438605b537a2f9: # GOWA.SELF 1.11
+  "PS5SX3: Skip repeated top-mip evictions (MoveLocalMemory trap, before 01.12)":
+    Games:
+      "God of War: Ascension":
+        BCES01741: [ 01.11 ]
+        BCES01742: [ 01.11 ]
+        BCUS98232: [ 01.11 ]
+        BCAS25016: [ 01.11 ]
+        BCJS37008: [ 01.11 ]
+        NPEA00445: [ 01.11 ]
+        NPUA80918: [ 01.11 ]
+        NPHA80258: [ 01.11 ]
+    Author: "PS5SX3 (AI-assisted); the guard is GoWA-pc's"
+    Notes: "Stops the 'MoveLocalMemory dst offset error' crash: a texture's top mip is no longer evicted twice when the streaming SPU job finishes late. Made for 01.12 and carried over to 01.11; it has not been tried on a console at this version yet."
+    Patch Version: 1.0
+    Patch:
+      - [ check, 0x0039e9c8, 0xF821FF61 ]      # the function's own first word: stdu r1, -160(r1)
+      - [ calloc, 0x0039e9c8, 16 ]
+      - [ load, *GOWA_EvictionGuard ]
 
 # God of War: Ascension's updates 01.05, 01.07 and 01.09 (PS5SX3 TB13): their GOWA.SELF carries the game's MLAA SPU program built on other
 # machines, so its hash is none of the three RPCS3's database patches ("Disable SPU MLAA - God of War: Ascension (01)" to "(03)"), and their
@@ -562,9 +775,10 @@ PPU-e3d7f9dac6a692753e3fb7deeeed35a04cabea67:
       - [ be32, 0x003720dc, 0x480750b9 ] # bl cave (was bl 0xd441f4)
 
 # inFamous, the US disc (BCUS98119; RPCS3.log: "PPU executable hash: PPU-412a9bf3..." at 01.00): RPCS3's "Disable Shadows" by FlexBy with its
-# one word corrected (PS5SX3 TB19.7). It is held out of the recommended patches since TB6 (tools/ps5/patch-policy.yml, `reported`); a person
-# who turned it on by hand crashed. Same hash and name as the database's, Patch Version 1.1: RPCS3's loader keeps this one (patch.yml's 1.0
-# is never applied) and the person's switch for it in patch_config.yml switches this one. Still off by default.
+# one word corrected (PS5SX3 TB19.7). Same hash and name as the database's, Patch Version 1.1: RPCS3's loader keeps this one (patch.yml's 1.0
+# is never applied), the person's switch for it in patch_config.yml switches this one, and the recommended list's row turns this one on. From
+# TB6 to 1.0 there was no such row (tools/ps5/patch-policy.yml, `reported`): the database's word crashed the game and nobody had run the
+# corrected one. 11 consoles of 1.0 had it switched on by hand for 42 sessions and 8.5 hours without that crash. (AI-assisted)
 #
 # The function at 0x00257a48, as the reports' disassembly shows it (the patched word in place):
 #   00257a3c  clrldi r3,r24,32       r3: what the mode-2 path below hands on
@@ -618,3 +832,131 @@ PPU-9fe364d48b610e4b0a1c41d526bec9b1b2039c07:
     Patch:
       - [ byte, 0x0075a7fc, 0x41 ] # bne -> beq on the motion blur flag (mem address: 0x0e9b64f); the database's 0x0075a7e4 is addi r1,r1,0x2b0
       - [ byte, 0x0075b46c, 0x40 ] # beq -> bne on the motion blur flag (the database's: 0x0075b454)
+
+# Lollipop Chainsaw Premium Edition, the Japanese disc (BLJS10125; RPCS3.log: "PPU executable hash: PPU-9b8394d2..." at 01.00): RPCS3's "Disable
+# Image Grain" with its address corrected. The database writes its one word, 0x4800007c (b +0x7c), to 0x00408bb9, which is not the start of an
+# instruction: the four bytes land across two of them, and the second one becomes a trap. The patch is one of the recommended ones, so it was on
+# unless the person switched it off: in the reports of 1.0 all three consoles that played this disc crashed with "PPU Trap!" in main_thread at
+# 0x00408bbc, 7 reports, 21 s to 6 minutes into the game. One of them then played 2 hours without the patch, switched it on in the home menu,
+# and crashed 44 s after the restart.
+#
+# The function at 0x00408b8c, as those reports' disassembly shows it:
+#   00408ba0  80 63 00 64  lwz r3,0x64(r3)
+#   00408bac  2c 03 00 00  cmpwi cr0,r3,0
+#   00408bb0  41 82 00 7c  beq cr0,0x408c2c     the branch this patch makes unconditional: 48 00 00 7c, b 0x408c2c
+#   00408bb4  38 60 00 0c  li r3,0xc
+#   00408bb8  3b 48 00 00  addi r26,0(r8)       the database's word starts in the second byte of this one ...
+#   00408bbc  7c 80 00 08  tw 4,r0,r0           ... and ends in the first byte of this one: the trap
+# In the game's three other executables the word also lies 0x1f8 behind the last word of their Depth of Field patch (0x00408498 and 0x00408690,
+# 0x00408748 and 0x00408940); here that is 0x004089b8 and 0x00408bb0. Same hash, name, game, serial and version as the database's, Patch
+# Version 2.1: RPCS3's loader keeps this one, the database's is never applied, and the recommended list's row turns this one on. (AI-assisted)
+PPU-9b8394d269924a9b8b27916d3052718d914ff5c2:
+  "Disable Image Grain":
+    Games:
+      "Lollipop Chainsaw":
+        BLJS10125: [ All ]
+    Author: "RPCS3's patch database (corrected by PS5SX3)"
+    Notes: "Turns the film grain off. PS5SX3's correction of the database's patch for this disc: its address was a typing error, and the game crashed within minutes."
+    Patch Version: 2.1
+    Patch:
+      - [ be32, 0x00408bb0, 0x4800007c ] # b 0x408c2c (was beq cr0,0x408c2c); the database's 0x00408bb9 is in the middle of an instruction
+
+# Prince of Persia Trilogy, the European disc (BLES01092; its menu starts a program of its own for each game): 60 fps instead of 30. The
+# database shipped here has frame-rate patches for the US disc only (BLUS30754: Warrior Within and The Two Thrones); RPCS3's public list, read on
+# 2026-12-31 at the address in SOURCE.txt (sha256 d2a4a3ed...), has one for each of the three games of this disc. These are those three, byte for
+# byte, under its hashes, names and versions, so that a person who downloaded that list (System Update > Download patches and settings) gets them
+# switched on by the rows of ps5sx3_patch_defaults.tsv as well. Once the database shipped here is renewed and has them, delete them in both files.
+#
+# Each skips the game's own wait of 33.3 ms per frame; the frame limit (Auto: the 60 Hz vblank) then holds the game at 60. Above 60 the physics
+# would run too fast, as the list's notes say. The cutscenes keep their own rate.
+#
+# The reports of 1.0 show that this disc runs exactly these three programs (RPCS3.log, "PPU executable hash": PPU-e2eab39c... on 16 consoles,
+# PPU-f2b9766a... and PPU-3095524f... on 13 each). There the games play at 29.9 to 30.2 fps; the US disc's patched games ran at 59.4 to 59.8
+# (medians of 20 to 25 minutes of play, three sessions on two base PS5s). No report shows these three patches running yet, and for The Sands of
+# Time no disc had one before. (AI-assisted)
+PPU-e2eab39ce601af4dacf26a445b8d71f656cdd9ea:
+  "60 FPS":
+    Games:
+      "Prince of Persia: The Sands of Time":
+        BLES01092: [ 01.00 ]
+    Author: "RPCS3's patch database"
+    Notes: "Runs the game at 60 frames a second instead of 30. Cutscenes keep their own frame rate. Above 60 the physics and the speed of the game would change."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0065b16c, 0x60000000 ]
+
+PPU-f2b9766a3588f68495b11d8f0d8649242f508c0c:
+  "60 fps":
+    Games:
+      "Prince of Persia: Warrior Within":
+        BLES01092: [ 01.00 ]
+    Author: "RPCS3's patch database"
+    Notes: "Runs the game at 60 frames a second instead of 30. Cutscenes keep their own frame rate. Above 60 animations and physics would run too fast."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x0094f59c, 0x480000c8 ]
+
+PPU-3095524f29bfee78d4890252703d54b02ac57a54:
+  "Unlock FPS":
+    Games:
+      "Prince of Persia: The Two Thrones":
+        BLES01092: [ 01.00 ]
+    Author: "RPCS3's patch database"
+    Notes: "Skips the game's own wait of 33.3 ms per frame, so that it runs at 60 frames a second instead of 30. Cutscenes keep their own frame rate."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x001be0e4, 0x480000cc ]
+
+# inFamous, US discs (BCUS98119) that run the European program: the patches the European discs have on by default, for them too. RPCS3's database
+# knows two programs of the game at 01.00: PPU-412a9bf3... for BCUS98119 and PPU-d0c3e2a1... for BCES00220, BCES00591 and BCES00609. In the
+# reports of 1.0, 5 of the 82 consoles whose BCUS98119 reports were read run the second one (RPCS3.log, "PPU executable hash"). RPCS3's engine
+# matches the serial too, so none of the game's patches was ever applied there ("[PATCHES] applied: []", 7 sessions): 33 to 37 fps on the three
+# consoles with a longer run, while the European discs run the very same program at 45 fps with them (median of 12 consoles; all base PS5s).
+# These are the database's five patches of that program that are on by default, byte for byte; only the names and the serial are this file's.
+# (AI-assisted)
+PPU-d0c3e2a107c47d20d3316325ce6f75464a8f4f1d:
+  "Disable Shadows (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Turns the shadows off for speed. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x002578a8, 0x419e00f0 ]
+  "Disable Mesh Trimming (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Makes higher resolution scales possible without missing parts of the picture. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x00614220, 0x35000000 ]
+  "Disable refraction/shifting effect (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Turns the refraction effect off. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x00786910, 0x00000000 ]
+  "Disable speed limit (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Keeps the game at its right speed at low frame rates. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.1
+    Patch:
+      - [ be32, 0x007615d8, 0x3e19999a ]
+  "Skip Intro (US disc)":
+    Games:
+      "inFamous":
+        BCUS98119: [ All ]
+    Author: "RPCS3's patch database"
+    Notes: "Skips the start-up videos. RPCS3's patch of this executable, for US discs that run it."
+    Patch Version: 1.0
+    Patch:
+      - [ be32, 0x005b5320, 0x00000000 ]

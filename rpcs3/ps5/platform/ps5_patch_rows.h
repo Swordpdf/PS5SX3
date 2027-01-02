@@ -29,6 +29,7 @@
 #include "Utilities/bin_patch.h"
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -151,6 +152,17 @@ namespace ps5::patchdefaults
 	{
 		return which == load_patches::all || (listed && listed->required);
 	}
+
+	// PS5SX3 (AI-assisted): whether a program's memory has everything the patch writes: a savestate's game then runs with it, although nothing was
+	// applied. `at` gives the bytes at an address, null where the program has none (they do not count). The values at fixed places decide: a patch's
+	// code of its own (calloc) can be anywhere and its jumps are not in the game's memory, so they are passed over. False when there is no value to go
+	// by, and for a patch with a text or a file.
+	bool in_memory(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at);
+
+	// PS5SX3 (AI-assisted): the program's code at the places a patch changes, for the log: a line a place, "0x0098ef1c: <12 words> [<the word there>]
+	// <12 words>". `at` as above, asked before anything is written. `said` has the places of this program with a line: one less than 9 words from
+	// them gets none. At most 4 lines a patch and 16 a program.
+	std::vector<std::string> code_lines(const patch_engine::patch_info& patch, const std::function<const u8*(u32 address, u32 size)>& at, std::vector<u32>& said);
 
 	// Turns on, in RPCS3's patch configuration, every patch the rows name (a row for a patch the person's file says nothing about is the default), except the
 	// rows whose pairing disagrees with `chosen` (they are listed in `left_out` when it is given). Returns the rows put in.

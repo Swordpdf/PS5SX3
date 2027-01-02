@@ -792,6 +792,7 @@ package_install_result package_reader::check_target_app_version() const
 	facts.app_ver = psf::get_string(m_psf, "APP_VER", "");
 	facts.target_app_ver = psf::get_string(m_psf, "TARGET_APP_VER", "");
 	facts.patch = (m_metadata.package_type & pkg_flag::PKG_FLAG_PATCH) != 0u;
+	facts.game_exec = m_metadata.content_type == PKG_CONTENT_TYPE_GAME_EXEC;
 	ps5::pkg::disc_packages::find(m_path, facts);
 
 	// The installed PARAM.SFO is read where the #else branch reads it: for an update (GD) with a title ID and an APP_VER
@@ -959,6 +960,16 @@ package_install_result package_reader::check_target_app_version() const
 		result.folder = facts.other_folder;
 		return result;
 	}
+	case version_rule::games_own_data:
+	{
+		// PS5SX3 (AI-assisted, 2026-12-31): Modern Warfare 3's three parts of game data, 01.24 "for 01.23"
+		const std::string line = fmt::format("Installing %s of %s with %s: it is a game's own data (content type 5), not an update, so version %s, which it "
+			"names as the one before it, is not needed", facts.app_ver, facts.title_id, facts.installed ? "version " + facts.installed_app_ver + " installed" :
+			"nothing of it installed", facts.target_app_ver);
+		pkg_log.notice("%s", line);
+		ps5::log::info("PKG", "%s", line.c_str());
+		return {package_install_result::error_type::no_error};
+	}
 	case version_rule::not_an_update:
 	case version_rule::no_title_id:
 	case version_rule::unversioned:
@@ -1105,6 +1116,55 @@ package_install_result package_reader::check_target_app_version() const
 }
 
 #ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the names of the entries, as the package has them
+bool package_reader::read_names(const std::vector<PKGEntry>& entries, std::vector<std::string>& names)
+{
+	names.clear();
+	names.reserve(entries.size());
+
+	for (const PKGEntry& entry : entries)
+	{
+		if (entry.name_size > PKG_MAX_FILENAME_SIZE)
+		{
+			return false;
+		}
+
+		std::string name_buf(entry.name_size + BUF_PADDING, '\0');
+		const bool is_psp = (entry.type & PKG_FILE_ENTRY_PSP) != 0u;
+
+		if (decrypt(entry.name_offset, entry.name_size, is_psp ? PKG_AES_KEY2 : m_dec_key.data(), std::span<u8>{reinterpret_cast<u8*>(name_buf.data()), name_buf.size()}) < entry.name_size)
+		{
+			return false;
+		}
+
+		names.emplace_back(fmt::trim_back_sv(name_buf, "\0"sv));
+	}
+
+	return true;
+}
+
+// RPCS3-PS5: where the package's files belong, for the log (leaves_folder)
+std::string package_reader::places()
+{
+	std::vector<PKGEntry> entries;
+	std::vector<std::string> names, files;
+
+	if (!read_entries(entries) || !read_names(entries, names))
+	{
+		return "its file list could not be read";
+	}
+
+	for (usz i = 0; i < entries.size(); i++)
+	{
+		if (const u8 type = entries[i].type & 0xff; type != PKG_FILE_ENTRY_FOLDER && type != 0x12)
+		{
+			files.push_back(std::move(names[i]));
+		}
+	}
+
+	return ps5::pkg::games_folder::places_of(files);
+}
+
 // RPCS3-PS5 (PS5SX3 TB24): whether this package is a "[GO]" one (ps5/platform/ps5_pkg_games.h), and whether every file of it is in its
 // games/<ID>/ already with its size (set_install_path, extract_data)
 void package_reader::find_games_folder()
@@ -1120,24 +1180,10 @@ void package_reader::find_games_folder()
 	}
 
 	std::vector<std::string> names;
-	names.reserve(entries.size());
 
-	for (const PKGEntry& entry : entries)
+	if (!read_names(entries, names))
 	{
-		if (entry.name_size > PKG_MAX_FILENAME_SIZE)
-		{
-			return;
-		}
-
-		std::string name_buf(entry.name_size + BUF_PADDING, '\0');
-		const bool is_psp = (entry.type & PKG_FILE_ENTRY_PSP) != 0u;
-
-		if (decrypt(entry.name_offset, entry.name_size, is_psp ? PKG_AES_KEY2 : m_dec_key.data(), std::span<u8>{reinterpret_cast<u8*>(name_buf.data()), name_buf.size()}) < entry.name_size)
-		{
-			return;
-		}
-
-		names.emplace_back(fmt::trim_back_sv(name_buf, "\0"sv));
+		return;
 	}
 
 	const std::optional<std::string> id = ps5::pkg::games_folder::title_of(names);
@@ -1441,6 +1487,9 @@ bool package_reader::fill_data(std::map<std::string, install_entry*>& all_instal
 		{
 			num_failures++;
 			pkg_log.error("PKG entry path escapes installation directory: '%s'", name);
+#ifdef RPCS3_PLATFORM_PS5
+			m_leaves_folder = true;
+#endif
 			break;
 		}
 
@@ -2043,6 +2092,17 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 				return {package_install_result::error_type::other};
 			}
 		}
+
+		// RPCS3-PS5: a package that cannot fit is not begun (its folder is not there yet: over an installed game it needs less than its size).
+		// Such a game was written until the PS5 refused more, 14 GB in some reports, again at every start, and left the storage full. (AI-assisted)
+		if (std::string words; !fs::is_dir(reader.m_install_path) && ps5::install::no_room_for(reader.m_install_path, reader.m_header.data_size, words))
+		{
+			pkg_log.error("No room for the package: %s ('%s')", words, reader.m_install_path);
+			ps5::log::error("PKG", "%s: no room for it, not begun: %s", reader.m_install_dir.c_str(), words.c_str());
+			reader.m_no_room = true;
+			reader.m_result = result::error; // (nothing was written)
+			return {package_install_result::error_type::other};
+		}
 #endif
 
 		reader.m_result = result::started;
@@ -2108,6 +2168,12 @@ package_install_result package_reader::extract_data(std::deque<package_reader>& 
 			{
 				pkg_log.error("The package's files were not all written: %s", writer->error());
 				reader.m_num_failures++;
+
+				if (writer->no_room())
+				{
+					reader.m_no_room = true;
+					ps5::install::note_no_room(reader.m_install_path); // (before the partial folder goes: how much the PS5 keeps)
+				}
 			}
 
 			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - writer_start).count();

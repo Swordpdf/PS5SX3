@@ -125,4 +125,17 @@ namespace shelf
 	};
 
 	required_settings required_from_shipped(const std::string& shipped, const std::map<std::string, std::string>& chosen = {});
+
+	// After 1.0 (AI-assisted): one setting of RPCS3's config database is required for every game it is recommended for: "Core: Accurate RSX
+	// reservation access: true" (145 title IDs). With it the graphics thread's writes to the game's memory take the lock the SPUs' atomic writes
+	// take; without it such a write can get lost, and a game that waits for it stands still (Alice: Madness Returns, config_BLES01265.yml).
+	// In 1.0's reports 140 sessions on 76 consoles had lost it, by the game's "Recommended settings" switch, a configuration file of its own or
+	// RPCS3's in-game menu. Without the ends that have another cause (the shader interpreter, SPU block size Giga, Portal 2's own freeze, crashes)
+	// that is 12 freezes on 11 consoles, where the same games, versions and points of play with it give 4: 3.7 times as often (1.4 to 10.8).
+	// Write Color Buffers, off in most of these too, is not it: with only that one off 1 freeze in 150 minutes, with only this one off 4 in 72,
+	// with both off 39 in 491. It costs no speed. The switch keeps the other settings: turning them off made no clear difference (562 sessions),
+	// but for Blur's and the two Street games', which their files mark.
+	// Gives `shipped` with the setting as a "# required" line after it, for required_from_shipped; `shipped` as it is when it names the setting
+	// itself, or when `database` (the config database's file for the game, or nothing) does not recommend it.
+	std::string with_database_required(std::string shipped, const std::string& database);
 }

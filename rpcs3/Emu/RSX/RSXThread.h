@@ -31,6 +31,10 @@
 
 #include "NV47/FW/GRAPH_backend.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_title_quirks.h"
+#endif
+
 extern atomic_t<bool> g_user_asked_for_frame_capture;
 extern atomic_t<bool> g_disable_frame_limit;
 extern rsx::frame_trace_data frame_debug;
@@ -191,6 +195,18 @@ namespace rsx
 		u32 last_label_get_before = 0;
 		u64 ps5_empty_fifo_reported = 0; // the FIFO_idle_timestamp of the idle stretch already reported (0: none)
 		void ps5_report_long_empty_fifo(u64 idle_us);
+#ifdef RPCS3_PLATFORM_PS5
+
+		// PS5SX3 (AI-assisted, 2026-12-31): for ps5_report_fifo_error: the value the last NV406E semaphore acquire wanted, the one that was there,
+		// when it began and when restore_point was noted (TSC); how many errors were reported and when the last one was.
+		u32 ps5_sema_wanted = 0;
+		u32 ps5_sema_found = 0;
+		u64 ps5_sema_tsc = 0;
+		u64 ps5_restore_tsc = 0;
+		u32 ps5_fifo_errors_told = 0;
+		u64 ps5_fifo_error_told_at = 0;
+		void ps5_report_fifo_error(const std::source_location& src_loc, bool given_up);
+#endif
 
 		atomic_t<u32> external_interrupt_lock{ 0 };
 		atomic_t<bool> external_interrupt_ack{ false };
@@ -231,6 +247,11 @@ namespace rsx
 		// what it took is carried here. Published when a wait ends and at each flip, with the start of an empty-FIFO stretch still open.
 		u64 ps5_idle_carry = 0;
 		void ps5_publish_idle(bool idle_now);
+
+		// PS5SX3 (AI-assisted, 2026-12-31): the RSX has waited for the game for waited_us (since wait_began): the page locks that are only queued
+		// so far are carried out (RSXThread.cpp). ps5_idle_locks_wait: the wait_began of the last wait that had any.
+		u64 ps5_idle_locks_wait = 0;
+		void ps5_idle_page_locks(u64 wait_began, u64 waited_us);
 
 		// 2026-11-20 RSX Fast Paths "aaflat": the current framebuffer layout is a 4x square AA target bound as its 2x2 sample grid
 		// (get_framebuffer_layout); the viewport, scissor, window position, point size and line width follow it.
@@ -304,6 +325,15 @@ namespace rsx
 
 		program_cache_hint_t m_program_cache_hint;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the input state as the registers have it; current_fragment_program keeps the part its program reads (AI-assisted)
+		u32 m_texcoord_control_mask = 0;
+		bool m_two_sided_lighting = false;
+
+		// Applies the input state to the current program (fragment_program_utils::clear_unreferenced_input_state)
+		void update_fragment_program_input_state();
+#endif
+
 		// Runs shader prefetch and resolves pipeline status flags
 		void analyse_current_rsx_pipeline();
 
@@ -343,6 +373,12 @@ namespace rsx
 		u64 flip_notification_count = 0;
 #ifdef RPCS3_PLATFORM_PS5
 		u64 ps5_hold_since = 0; // PS5SX3 TB18: since when frame generation's hold keeps a ready PS3 Native flip back (RSXThread.cpp)
+		u64 ps5_last_game_frame = 0; // PS5SX3 (AI-assisted, 2026-12-31): when the game last showed a frame (ps5::latency::ui_needs_present)
+		u32 ps5_late_empty_flips = 0; // PS5SX3: the empty pictures the RSX came to late (ps5_title_quirks.h late_empty_flip)
+		std::optional<ps5::quirks::frame_end_jumps> ps5_frame_end; // PS5SX3: Ridge Racer 7's jumps from one frame into the next (ps5_title_quirks.h)
+		bool ps5_frame_end_told = false; // the log says that they are known
+		u32 ps5_frame_end_lost = 0; // how many of them the game had overwritten before the RSX came to them
+		u64 ps5_idle_look = 0; // when the RSX last looked and had nothing to do: its FIFO was empty, or the label it waits for not there yet
 #endif
 		void post_vblank_event(u64 post_event_time);
 
@@ -438,6 +474,9 @@ namespace rsx
 		shared_mutex m_mtx_task;
 
 		void handle_emu_flip(u32 buffer);
+#ifdef RPCS3_PLATFORM_PS5
+		void ps5_limiter_sleep(u64 delay_us); // the frame limiter's sleep before a flip (ps5::latency::limiter_sleep)
+#endif
 		void handle_invalidated_memory_range();
 
 	public:

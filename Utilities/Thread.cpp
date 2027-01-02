@@ -129,6 +129,11 @@ namespace stx
 
 enum cpu_threads_emulation_info_dump_t : u32 {};
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: Emu/Cell/PPUThread.cpp (AI-assisted)
+std::string dump_ppu_callers();
+#endif
+
 std::string dump_useful_thread_info()
 {
 	std::string result;
@@ -305,6 +310,9 @@ enum x64_op_t : u32
 	X64OP_SUB, // lock sub [mem], ...
 	X64OP_SBB, // lock sbb [mem], ...
 	X64OP_BEXTR,
+#ifdef RPCS3_PLATFORM_PS5
+	X64OP_LOAD_ZX, // 8 or 16 bits, the rest of the register becomes zero
+#endif
 };
 
 static thread_local x64_reg_t s_tls_reg3{};
@@ -486,6 +494,23 @@ void decode_x64_reg_op(const u8* code, x64_op_t& out_op, x64_reg_t& out_reg, usz
 			}
 			break;
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): a PPU's lbz of a RawSPU register is compiled to this (0xb7: the same for 16 bits). WET reads the last
+		// byte of SPU_Status after it has stopped its RawSPU; not decoded, that was a "Segfault reading location 0x10e0044027".
+		case 0xb6:
+		case 0xb7:
+		{
+			if (!lock && !oso) // MOVZX r, r/m8 or r/m16 (r: 32, 64)
+			{
+				out_op = X64OP_LOAD_ZX;
+				out_reg = get_modRM_reg(code, rex);
+				out_size = op2 == 0xb6 ? 1 : 2;
+				out_length += get_modRM_size(code);
+				return;
+			}
+			break;
+		}
+#endif
 		case 0xb0:
 		{
 			if (!oso) // CMPXCHG r8/m8, r8
@@ -1568,6 +1593,9 @@ static bool ps5_release_neighbour(void*, u64 host_page, bool is_write)
 
 	return rsx::g_access_violation_handler(static_cast<u32>(guest), is_write);
 }
+
+// RPCS3-PS5: Emu/Cell/PPUThread.cpp (AI-assisted)
+std::string dump_ppu_fault_place(u64 rip);
 #endif
 
 bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t* context) noexcept
@@ -1804,6 +1832,9 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		case X64OP_LOAD_BE:
 		case X64OP_LOAD_CMP:
 		case X64OP_LOAD_TEST:
+#ifdef RPCS3_PLATFORM_PS5
+		case X64OP_LOAD_ZX:
+#endif
 		{
 			u32 value;
 			const u32 addr_aligned = addr & -4;
@@ -1861,7 +1892,11 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 				break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			if (!put_x64_reg_value(context, reg, op == X64OP_LOAD_ZX ? 4 : d_size, value))
+#else
 			if (!put_x64_reg_value(context, reg, d_size, value))
+#endif
 			{
 				return false;
 			}
@@ -2341,6 +2376,12 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 			if (g_tls_access_violation_recovered != addr)
 			{
 				vm_log.notice("\n%s", dump_useful_thread_info());
+#ifdef RPCS3_PLATFORM_PS5
+				if (const std::string callers = dump_ppu_callers(); !callers.empty())
+				{
+					vm_log.notice("\n%s", callers);
+				}
+#endif
 				vm_log.always()("[%s] Access violation %s location 0x%x (%s)", cpu->get_name(), is_writing ? "writing" : "reading", addr, (is_writing && vm::check_addr(addr)) ? "read-only memory" : "unmapped memory");
 			}
 
@@ -2402,7 +2443,19 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 	// Do not log any further access violations in this case.
 	if (g_tls_access_violation_recovered != addr)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		if (const std::string place = is_exec ? std::string() : dump_ppu_fault_place(RIP(context)); !place.empty())
+		{
+			vm_log.notice("\n%s", place);
+		}
+#endif
 		vm_log.notice("\n%s", dump_useful_thread_info());
+#ifdef RPCS3_PLATFORM_PS5
+		if (const std::string callers = dump_ppu_callers(); !callers.empty())
+		{
+			vm_log.notice("\n%s", callers);
+		}
+#endif
 		vm_log.fatal("Access violation %s location 0x%x (%s)", is_writing ? "writing" : (is_exec ? "executing" : "reading"), addr, (is_writing && vm::check_addr(addr)) ? "read-only memory" : "unmapped memory");
 	}
 
@@ -3637,6 +3690,20 @@ void thread_ctrl::set_name(std::string name)
 	g_tls_this_thread->set_name(std::move(name));
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): a PPU thread of the game that ends on an error leaves the memory lock first, like one that goes to sleep.
+// An SPU thread's PUTLLC waits until every running PPU thread has cpu_flag::wait (vm::writer_lock), and this one never got it. So the SPU thread
+// kept the lock for good, every other thread of the game waited for it, and so did the stop after the crash: until PS5SX3 closed itself instead
+// of showing the home screen (version 1.0: 30 reports of 27 consoles, one in five of the crashes with "PPU Trap!").
+static void leave_memory_lock() noexcept
+{
+	if (const auto cpu = cpu_thread::get_current(); cpu && cpu->get_class() == thread_class::ppu)
+	{
+		vm::temporary_unlock(*cpu);
+	}
+}
+#endif
+
 [[noreturn]] void thread_ctrl::emergency_exit(std::string_view reason)
 {
 	// Print stacktrace
@@ -3653,6 +3720,13 @@ void thread_ctrl::set_name(std::string name)
 	{
 		sys_log.notice("\n%s", info);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	if (const std::string callers = dump_ppu_callers(); !callers.empty())
+	{
+		sys_log.notice("\n%s", callers);
+	}
+#endif
 
 	std::string reason_buf;
 
@@ -3680,6 +3754,16 @@ void thread_ctrl::set_name(std::string name)
 	}
 
 	sig_log.fatal("Thread terminated due to fatal error: %s", reason);
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3: the error names the check that failed, not who asked for it (a fault has its own report, with its stack)
+	if (!reason.starts_with("Segfault "))
+	{
+		ps5::log::report_fatal_callers();
+	}
+
+	leave_memory_lock(); // (waiting for the log can take long)
+#endif
 
 	logs::listener::sync_all();
 
@@ -3741,6 +3825,10 @@ void thread_ctrl::silent_exit() noexcept
 {
 	if (const auto _this = g_tls_this_thread)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		leave_memory_lock();
+#endif
+
 		g_tls_error_callback();
 
 		u64 _self = _this->finalize(thread_state::errored);
@@ -4274,7 +4362,7 @@ usz map_workload(std::string_view thread_name, usz thread_count, usz count, std:
 		{
 			func(i);
 		}
-		return 1;
+		return thread_count;
 	}
 
 	atomic_t<u32> num_threads_succeeded {0}; // Check if any thread didn't finish. For example when hitting an exception.
@@ -4324,7 +4412,7 @@ usz map_workload(std::string_view thread_name, usz thread_count, std::function<v
 	if (thread_count <= 1)
 	{
 		func();
-		return 1;
+		return thread_count;
 	}
 
 	atomic_t<u32> num_threads_succeeded {0}; // Check if any thread didn't finish. For example when hitting an exception.

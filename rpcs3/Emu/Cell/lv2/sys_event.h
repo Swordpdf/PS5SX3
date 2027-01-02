@@ -4,6 +4,10 @@
 
 #include "Emu/Memory/vm_ptr.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/platform/ps5_event_notes.h"
+#endif
+
 #include <deque>
 
 class cpu_thread;
@@ -95,6 +99,9 @@ struct lv2_event_queue final : public lv2_obj
 	std::deque<lv2_event> events;
 	spu_thread* sq{};
 	ppu_thread* pq{};
+#ifdef RPCS3_PLATFORM_PS5
+	ps5::event_notes ps5_notes; // the last events, for the report of a game that stands still (AI-assisted)
+#endif
 
 	lv2_event_queue(u32 protocol, s32 type, s32 size, u64 name, u64 ipc_key) noexcept;
 
@@ -151,3 +158,8 @@ error_code sys_event_port_connect_local(cpu_thread& cpu, u32 event_port_id, u32 
 error_code sys_event_port_connect_ipc(ppu_thread& ppu, u32 eport_id, u64 ipc_key);
 error_code sys_event_port_disconnect(ppu_thread& ppu, u32 eport_id);
 error_code sys_event_port_send(u32 event_port_id, u64 data1, u64 data2, u64 data3);
+
+#ifdef RPCS3_PLATFORM_PS5
+// The threads that wait for an event, for the FIFO-empty report (RSXThread.cpp, rsx::thread::ps5_report_long_empty_fifo). (AI-assisted)
+std::vector<std::string> sys_event_ps5_wait_lines();
+#endif

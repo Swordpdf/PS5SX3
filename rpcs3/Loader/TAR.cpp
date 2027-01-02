@@ -232,6 +232,10 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 		is_vfs = true;
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	const fs::cache_writes storage; // PS5SX3: a file that does not fit is a failed extraction (below), not the end of PS5SX3 (AI-assisted)
+#endif
+
 	for (iter = get_next(true); iter != m_map.end(); iter = get_next(false))
 	{
 		const TARHeader& header = iter->second.second;
@@ -328,6 +332,7 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 				std::unique_ptr<named_thread<std::function<void()>>> async_reader;
 
 				atomic_t<usz> filedata_read_pos = 0, filedata_write_pos = 0;
+				bool is_unreadable = false;
 
 				while (!should_ignore && filesize)
 				{
@@ -363,13 +368,37 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 								}
 
 								filedata_read_pos++;
+
+#ifdef RPCS3_PLATFORM_PS5
+								// PS5SX3 (AI-assisted): let go of what is copied. This thread alone reads the archive until it is joined, and never goes
+								// back in it. Without this the whole file stayed in file_data's one buffer, which doubles as it grows: for a game cache of
+								// 1.5 GB or more in a savestate the next step was a single block of 2944 MiB. After a long run the console often has no
+								// such piece any more (std::bad_alloc in this thread); right after a start it mostly has, and the same savestate loads.
+								file_data->breathe();
+#endif
 							}
 						});
 					}
 
 					while (filedata_read_pos == filedata_write_pos)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 (AI-assisted): the reading thread has ended on an error (the archive is damaged or ends too early): nothing more will
+						// come. Without this the loading screen stood still for good.
+						if (async_reader && *async_reader == thread_state::errored)
+						{
+							is_unreadable = true;
+							break;
+						}
+#endif
 						std::this_thread::yield();
+					}
+
+					if (is_unreadable)
+					{
+						tar_log.error("TAR Loader: %s cannot be read to its end (0x%x of 0x%x bytes)", name, filedata_write_pos * chunk_size, filesize);
+						async_reader.reset();
+						break;
 					}
 
 					const auto data_span = get_span_at(filedata_write_pos);
@@ -401,10 +430,24 @@ bool tar_object::extract(const std::string& prefix_path, bool is_vfs)
 					m_ar->m_max_data = restore_limit;
 				}
 
+				if (is_unreadable)
+				{
+					return false;
+				}
+
 				if (should_ignore)
 				{
 					break;
 				}
+
+#ifdef RPCS3_PLATFORM_PS5
+				if (storage.full())
+				{
+					tar_log.error("TAR Loader: failed to write file %s (the storage is full)", name);
+					fs::g_tls_error = fs::error::nospace;
+					return false;
+				}
+#endif
 
 				if (mtime != umax && !fs::utime(result, atime, mtime))
 				{

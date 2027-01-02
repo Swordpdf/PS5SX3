@@ -81,6 +81,17 @@ namespace rsx
 		u64 cache_tag = 1ull; // Use 1 as the start since 0 is default tag on new surfaces
 		u64 write_tag = 1ull;
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the shared tag when the operation in progress began (a draw, a clear, a blit, one target of a scale change). A target
+		// touched since then is in use by it: running out of memory leaves its images alone (vk::surface_cache::handle_memory_pressure).
+		u64 ps5_operation_tag = 0;
+
+		void ps5_begin_operation()
+		{
+			ps5_operation_tag = g_rsx_shared_tag.load();
+		}
+#endif
+
 		// Amount of virtual PS3 memory tied to allocated textures
 		u64 m_active_memory_used = 0;
 
@@ -91,10 +102,8 @@ namespace rsx
 	private:
 		surface_storage_type find_reusable_matching_surface(surface_type ref, u16 width, u16 height, surface_type excluded_surface)
 		{
-			const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-				ref->resolution_scaling_config, width, height,
-				ref->template get_surface_width<rsx::surface_metrics::pixels>(),
-				ref->template get_surface_height<rsx::surface_metrics::pixels>());
+			// PS5SX3 (AI-assisted): scaled by its own size, see clone_surface in VKRenderTargets.h
+			const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(ref->resolution_scaling_config, width, height);
 
 			for (auto it = invalidated_resources.begin(); it != invalidated_resources.end(); ++it)
 			{
@@ -1385,7 +1394,14 @@ namespace rsx
 		}
 
 		template <typename commandbuffer_type>
-		rsx::simple_array<surface_overlap_info> get_merged_texture_memory_region(commandbuffer_type& cmd, u32 texaddr, u32 required_width, u32 required_height, u32 required_pitch, u8 required_bpp, rsx::surface_access access)
+		rsx::simple_array<surface_overlap_info> get_merged_texture_memory_region(
+			commandbuffer_type& cmd,
+			u32 texaddr,
+			u32 required_width,
+			u32 required_height,
+			u32 required_pitch,
+			u8 required_bpp,
+			rsx::surface_access access)
 		{
 			rsx::simple_array<surface_overlap_info> result;
 			rsx::simple_array<utils::pair<u32, bool>> dirty;
@@ -1532,17 +1548,35 @@ namespace rsx
 
 			if (result.size() > 1)
 			{
-				result.sort([](const auto &a, const auto &b)
+				result.sort([texaddr](const auto &a, const auto &b)
 				{
-					if (a.surface->last_use_tag == b.surface->last_use_tag)
+					// Check for the common case first. 99.99% of lookups end here.
+					if (a.surface->last_use_tag != b.surface->last_use_tag) [[ likely ]]
 					{
-						const auto area_a = a.dst_area.width * a.dst_area.height;
-						const auto area_b = b.dst_area.width * b.dst_area.height;
-
-						return area_a < area_b;
+						return a.surface->last_use_tag < b.surface->last_use_tag;
 					}
 
-					return a.surface->last_use_tag < b.surface->last_use_tag;
+					// Surfaces are aliasing. We need a tie-breaker
+					if (a.is_depth != b.is_depth &&
+						g_cfg.video.fb_aliasing_bias != framebuffer_aliasing_bias::_auto)
+					{
+						// User-defined preference for mismatched depth/color aliasing. This is the most common aliasing cause.
+						// Preferred aspect goes last.
+						const bool prefer_color = g_cfg.video.fb_aliasing_bias == framebuffer_aliasing_bias::prefer_color;
+						return prefer_color ? a.is_depth : b.is_depth;
+					}
+
+					// Check if we have a perfect match and make it go last
+					if (a.base_address == texaddr && !a.is_clipped) return false;
+					if (b.base_address == texaddr && !b.is_clipped) return true;
+
+					// Check if one of the two is able to serve the full request better than the other.
+					if (a.is_clipped != b.is_clipped) return a.is_clipped;
+
+					// Compare available area if nothing else could break the tie
+					const auto area_a = a.dst_area.width * a.dst_area.height;
+					const auto area_b = b.dst_area.width * b.dst_area.height;
+					return area_a < area_b;
 				});
 			}
 
@@ -1721,9 +1755,11 @@ namespace rsx
 							surface->memory_barrier(cmd, rsx::surface_access::memory_read);
 						}
 					}
-					else if (!surface->test())
+					else if (!surface->test() && !(It->first && address_is_bound(It->first)))
 					{
 						// Remove this
+						// PS5SX3 (AI-assisted): unless it is bound. The game may go on drawing to it without setting it up again: it would be freed in use, and
+						// a scale change in the same flip did not find it any more (sync_scaling_config, "Restore bindings").
 						invalidate(It->second);
 						It = data.erase(It);
 						continue;
@@ -1786,7 +1822,14 @@ namespace rsx
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): ps5_on_replaced(old, new) is called as soon as `new` has the picture of `old`, so that `old` can go before the
+		// next one is made (VKPresent.cpp, ps5_sync_resolution_scale).
+		void sync_scaling_config(command_list_type cmd, const rsx::surface_scaling_config_t& active_config,
+			const std::function<void(surface_type, surface_type)>& ps5_on_replaced = {})
+#else
 		void sync_scaling_config(command_list_type cmd, const rsx::surface_scaling_config_t& active_config)
+#endif
 		{
 			auto process_list_function = [&](surface_ranged_map& data, const utils::address_range32& range)
 			{
@@ -1825,6 +1868,9 @@ namespace rsx
 
 				for (auto& surface : surfaces_to_clone)
 				{
+#ifdef RPCS3_PLATFORM_PS5
+					ps5_begin_operation();
+#endif
 					// Enqueue the memory transfer
 					surface_storage_type sink{};
 					deferred_clipped_region<surface_type> copy{};
@@ -1845,6 +1891,13 @@ namespace rsx
 
 					// Force barrier to reduce VRAM pressure
 					new_surface->memory_barrier(cmd, rsx::surface_access::memory_read);
+
+#ifdef RPCS3_PLATFORM_PS5
+					if (ps5_on_replaced)
+					{
+						ps5_on_replaced(surface, new_surface);
+					}
+#endif
 				}
 			};
 
@@ -1872,7 +1925,12 @@ namespace rsx
 				}
 
 				auto rtt = m_render_targets_storage.find(address);
-				ensure(rtt != m_render_targets_storage.end());
+				if (rtt == m_render_targets_storage.end())
+				{
+					// PS5SX3 (AI-assisted): gone since it was bound. No reason to end the game: it stays unbound, and the next draw sets its targets up
+					// again because the framebuffer was dropped (VKPresent.cpp, end of flip).
+					continue;
+				}
 
 				m_bound_render_targets[i] =
 				{
@@ -1883,14 +1941,14 @@ namespace rsx
 
 			if (const auto ds_address = dsv_bind_backup.first)
 			{
-				auto ds = m_depth_stencil_storage.find(ds_address);
-				ensure(ds != m_depth_stencil_storage.end());
-
-				m_bound_depth_stencil =
+				if (auto ds = m_depth_stencil_storage.find(ds_address); ds != m_depth_stencil_storage.end()) // PS5SX3: as above
 				{
-					ds_address,
-					Traits::get(ds->second)
-				};
+					m_bound_depth_stencil =
+					{
+						ds_address,
+						Traits::get(ds->second)
+					};
+				}
 			}
 		}
 	};

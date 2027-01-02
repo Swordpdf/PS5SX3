@@ -51,10 +51,12 @@ namespace shelf
 			return is_file(folder + "PS3_GAME/PARAM.SFO") || (is_file(folder + "PARAM.SFO") && is_file(folder + "USRDIR/EBOOT.BIN"));
 		}
 
-		// Hidden folders, and the ones a computer's system puts on a drive.
+		// Hidden folders, and the ones a computer's system puts on a drive. (AI-assisted) And the two in /data that the PS5SX3 Helper works with
+		// (game_tile.h, helper_main.c): of 556 consoles whose players added a folder with 1.0, 47 added one of these, as they bear PS5SX3's name.
 		bool hidden(std::string_view name)
 		{
-			return name.empty() || name[0] == '.' || name[0] == '$' || name == "System Volume Information";
+			return name.empty() || name[0] == '.' || name[0] == '$' || name == "System Volume Information" || name == "ps5sx3-game-tiles" ||
+				name == "ps5sx3-disc-tile-stage";
 		}
 
 		struct entries

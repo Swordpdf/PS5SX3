@@ -56,6 +56,13 @@ namespace ps5::pkg::marker
 		return lines.empty() ? std::string() : std::string(lines[0]);
 	}
 
+	// The second line: the version it was installed at. (AI-assisted)
+	inline std::string version(std::string_view text)
+	{
+		const std::vector<std::string_view> lines = lines_of(text);
+		return lines.size() < 2 ? std::string() : std::string(lines[1]);
+	}
+
 	// The package files the marker names: its "package <digest> <path>" lines' paths and its "installed from <path>, <seconds> s" line's (each
 	// once, in the marker's order).
 	inline std::vector<std::string> files(std::string_view text)
@@ -109,6 +116,51 @@ namespace ps5::pkg::marker
 		uint64_t size = 0;
 		int64_t mtime = 0;
 	};
+
+	// The package files the marker's removed lines name. (AI-assisted)
+	inline std::vector<present_file> removed_files(std::string_view text)
+	{
+		std::vector<present_file> out;
+
+		for (std::string_view line : lines_of(text))
+		{
+			const size_t size_end = line.find(' ', 8);
+			const size_t mtime_end = size_end == std::string_view::npos ? size_end : line.find(' ', size_end + 1);
+
+			if (line.starts_with("removed ") && mtime_end != std::string_view::npos && mtime_end + 1 < line.size())
+			{
+				present_file f;
+				f.path = std::string(line.substr(mtime_end + 1));
+				f.size = std::strtoull(std::string(line.substr(8, size_end - 8)).c_str(), nullptr, 10);
+				f.mtime = std::strtoll(std::string(line.substr(size_end + 1, mtime_end - size_end - 1)).c_str(), nullptr, 10);
+				out.push_back(std::move(f));
+			}
+		}
+
+		return out;
+	}
+
+	// The folder of dev_hdd0/game the marker's package went into: its "into" line's, or the title ID in its content ID (the third line), or the
+	// title ID (the first line) of a package without a content ID. (AI-assisted)
+	inline std::string game_folder(std::string_view text)
+	{
+		const std::vector<std::string_view> lines = lines_of(text);
+
+		for (const std::string_view line : lines)
+		{
+			if (line.starts_with("into "))
+			{
+				return std::string(line.substr(5));
+			}
+		}
+
+		if (lines.size() > 2 && lines[2].size() >= 16)
+		{
+			return std::string(lines[2].substr(7, 9));
+		}
+
+		return title_id(text);
+	}
 
 	inline std::string with_removed(std::string text, const std::vector<present_file>& present)
 	{

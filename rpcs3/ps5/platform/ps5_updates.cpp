@@ -7,21 +7,25 @@
 // the list gave, and against the SHA-1 each package carries in its last 32 bytes, as PS3GameUpdateDownloader
 // (github.com/shinrax2/PS3GameUpdateDownloader, which fetched LittleBigPlanet's updates on 2026-10-02) does.
 //
-// The client is small on purpose: blocking sockets (a title cannot make one non-blocking the usual way, ps5_socket.h) with
-// 2-second waits so that a stop is noticed, the console's resolver behind getaddrinfo (ps5_netdb.cpp), HTTP/1.1 with
-// Content-Length or chunked bodies and up to three redirects.
+// The client is small on purpose: non-blocking sockets (Sony's own way, ps5_socket.h; blocking with 2-second waits where that is
+// refused), the console's resolver behind getaddrinfo (ps5_netdb.cpp), HTTP/1.1 with Content-Length or chunked bodies and up to
+// three redirects. After 1.0: every wait, the lookup and the connection included, ends within 100 ms of a stop (ps5_net_wait.h).
 //
 // A jailbroken console's DNS often holds Sony's servers back (it answers 0.0.0.0) so that the console cannot update its own system
 // software: the owner's did on 2026-10-04 ("Sony's update server could not be reached, even though it worked for lbp": LBP's updates
-// had come down on their PC). For a name answered that way the client asks a public DNS server itself (1.1.1.1, then 8.8.8.8, over
-// UDP) and uses the address for this connection only; the console's own lookups, its system updates among them, stay as they are.
+// had come down on their PC). For a name answered that way, or not answered in 5 s, the client asks a public DNS server itself (1.1.1.1,
+// then 8.8.8.8, over UDP) and uses the address for its own connections only (for ten minutes, so that a DNS server that says nothing is
+// waited for once and not for each game); the console's own lookups, its system updates among them, stay as they are.
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "stdafx.h"
 #include "ps5/platform/ps5_updates.h"
+#include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/logging/ps5_log.h"
+#include "ps5/platform/libc/ps5_socket.h"
+#include "ps5/platform/ps5_net_wait.h"
 
 #include "Crypto/sha1.h"
 #include "Utilities/File.h"
@@ -33,6 +37,7 @@
 #include <wolfssl/ssl.h>
 #include "ps5/session_logger/lg_tls_clock.h" // PS5SX3 TB11: a certificate that starts after the console's clock
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -168,8 +173,8 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 	}
 
 	// A host's IPv4 address asked of a public DNS server over UDP (1.1.1.1, then 8.8.8.8) instead of the console's resolver: 0 when
-	// neither answers with one. `used` says which server answered.
-	in_addr_t public_lookup(const std::string& host, std::string& used)
+	// neither answers with one (3 s each), or when told to stop. `used` says which server answered.
+	in_addr_t public_lookup(const std::string& host, std::string& used, const std::function<bool()>& cancelled)
 	{
 		if (host.empty() || host.size() > 253)
 		{
@@ -222,12 +227,18 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 			u8 buf[1500];
 			ssize_t n = -1;
 
-			if (::sendto(fd, q.data(), q.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == static_cast<ssize_t>(q.size()))
+			if (::sendto(fd, q.data(), q.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == static_cast<ssize_t>(q.size()) &&
+				ps5::netwait::ready(fd, POLLIN, cancelled, clock::now() + 3s))
 			{
 				n = ::recv(fd, buf, sizeof(buf), 0);
 			}
 
 			::close(fd);
+
+			if (ps5::netwait::told(cancelled))
+			{
+				return 0;
+			}
 
 			if (n < 12 || buf[0] != static_cast<u8>(id >> 8) || buf[1] != static_cast<u8>(id) || (buf[3] & 0x0F) != 0)
 			{
@@ -295,6 +306,65 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 		return ip == 0 || (ntohl(ip) >> 24) == 127;
 	}
 
+	// The console's own lookups (ps5_net_wait.h).
+	ps5::netwait::lookups s_lookups([](const std::string& host)
+	{
+		ps5::netwait::lookups::answer a;
+		addrinfo hints{};
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_STREAM;
+		addrinfo* found = nullptr;
+		a.code = ::getaddrinfo(host.c_str(), nullptr, &hints, &found);
+
+		if (a.code == 0 && found)
+		{
+			sockaddr_in address{};
+			std::memcpy(&address, found->ai_addr, std::min<usz>(sizeof(address), found->ai_addrlen));
+			a.ip = address.sin_addr.s_addr;
+			::freeaddrinfo(found);
+		}
+
+		return a;
+	});
+
+	// What a public DNS server said of a host, for ten minutes, or until no connection comes of it.
+	class public_addresses
+	{
+	public:
+		in_addr_t find(const std::string& host)
+		{
+			std::lock_guard lock(m_mutex);
+			const auto it = m_known.find(host);
+			return it != m_known.end() && clock::now() - it->second.second < 10min ? it->second.first : 0;
+		}
+
+		void keep(const std::string& host, in_addr_t ip)
+		{
+			std::lock_guard lock(m_mutex);
+			m_known[host] = {ip, clock::now()};
+		}
+
+		void drop(const std::string& host)
+		{
+			std::lock_guard lock(m_mutex);
+			m_known.erase(host);
+		}
+
+	private:
+		std::mutex m_mutex;
+		std::map<std::string, std::pair<in_addr_t, clock::time_point>> m_known;
+	} s_public;
+
+	// Non-blocking, so that a connection that hangs can be given up. Refused (no console of 1.0's reports did): the waits below are the socket's own.
+	void set_nonblocking(int fd)
+	{
+#if defined(RPCS3_PLATFORM_PS5) && !defined(RPCS3_PS5_HOST)
+		rpcs3_ps5_set_socket_nonblocking(fd);
+#else
+		::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#endif
+	}
+
 	// The certificates a connection trusts: Sony's root (the game updates' server), or (PS5SX3 TB10, `mozilla`) Mozilla's list as the
 	// session reports trust it, for a server with an ordinary certificate (the self-update check's latest.json).
 	std::string trusted_pem(bool mozilla)
@@ -345,39 +415,43 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 
 		bool open(const url_parts& u, std::string& error)
 		{
-			addrinfo hints{};
-			hints.ai_family = AF_INET;
-			hints.ai_socktype = SOCK_STREAM;
-			addrinfo* found = nullptr;
-			const std::string port = std::to_string(u.port);
-
+			int rc = 0;
 			sockaddr_in address{};
-			const int rc = ::getaddrinfo(u.host.c_str(), port.c_str(), &hints, &found);
-
-			if (rc == 0 && found)
-			{
-				std::memcpy(&address, found->ai_addr, std::min<usz>(sizeof(address), found->ai_addrlen));
-				::freeaddrinfo(found);
-			}
-
 			address.sin_family = AF_INET;
 			address.sin_port = htons(u.port);
+			address.sin_addr.s_addr = s_public.find(u.host);
+			const bool known = address.sin_addr.s_addr != 0;
 
-			if (looks_blocked(u.host, address.sin_addr.s_addr))
+			if (!known)
+			{
+				const std::optional<ps5::netwait::lookups::answer> answer = s_lookups.get(u.host, m_cancelled);
+				rc = answer ? answer->code : EAI_AGAIN;
+				address.sin_addr.s_addr = answer ? answer->ip : 0;
+			}
+
+			if (ps5::netwait::told(m_cancelled))
+			{
+				error = "stopped";
+				return false;
+			}
+
+			if (!known && looks_blocked(u.host, address.sin_addr.s_addr))
 			{
 				// RPCS3's own lookup for this one name: the console's blocker keeps its hold on everything else (its system updates).
 				std::string used;
-				const in_addr_t ip = public_lookup(u.host, used);
+				const in_addr_t ip = public_lookup(u.host, used, m_cancelled);
 				char before[INET_ADDRSTRLEN] = {};
 				::inet_ntop(AF_INET, &address.sin_addr, before, sizeof(before));
 
 				if (ip == 0)
 				{
-					error = rc != 0 ? fmt::format("the name %s was not found (%d), and no public DNS server answered: is the console online?", u.host, rc) :
+					error = ps5::netwait::told(m_cancelled) ? "stopped" :
+						rc != 0 ? fmt::format("the name %s was not found (%d), and no public DNS server answered: is the console online?", u.host, rc) :
 						fmt::format("the name %s was not found: the console's DNS answers %s (a blocker?) and no public DNS server answered", u.host, before);
 					return false;
 				}
 
+				s_public.keep(u.host, ip);
 				address.sin_addr.s_addr = ip;
 				char after[INET_ADDRSTRLEN] = {};
 				::inet_ntop(AF_INET, &address.sin_addr, after, sizeof(after));
@@ -400,7 +474,9 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 				return false;
 			}
 
-			// The waits end after 2 s (EAGAIN), so that a stop is noticed while the other side is silent.
+			set_nonblocking(m_fd);
+
+			// (a socket that stayed blocking: its waits end after 2 s (EAGAIN), so that a stop is noticed while the other side is silent)
 			timeval tv{};
 			tv.tv_sec = 2;
 			::setsockopt(m_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -428,9 +504,16 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 			char ip[INET_ADDRSTRLEN] = {};
 			::inet_ntop(AF_INET, &address.sin_addr, ip, sizeof(ip));
 
-			if (::connect(m_fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
+			if (const int e = ps5::netwait::connect_to(m_fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address), m_cancelled,
+				clock::now() + ps5::netwait::k_connect); e == ECANCELED)
 			{
-				error = fmt::format("no connection to %s (%s) port %u (errno %d)", u.host, ip, u.port, errno);
+				error = "stopped";
+				return false;
+			}
+			else if (e != 0)
+			{
+				s_public.drop(u.host);
+				error = fmt::format("no connection to %s (%s) port %u (errno %d)", u.host, ip, u.port, e);
 				return false;
 			}
 
@@ -497,9 +580,15 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 
 				const int e = wolfSSL_get_error(m_ssl, rc);
 
-				if ((e == WOLFSSL_ERROR_WANT_READ || e == WOLFSSL_ERROR_WANT_WRITE) && !m_cancelled() && clock::now() - start < k_wait)
+				if (tls_waits(e, start))
 				{
 					continue;
+				}
+
+				if (ps5::netwait::told(m_cancelled))
+				{
+					error = "stopped";
+					return false;
 				}
 
 				char text[WOLFSSL_MAX_ERROR_SZ] = {};
@@ -544,7 +633,7 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 						return 0;
 					}
 
-					if ((e == WOLFSSL_ERROR_WANT_READ || e == WOLFSSL_ERROR_WANT_WRITE) && !m_cancelled() && clock::now() - start < k_wait)
+					if (tls_waits(e, start))
 					{
 						continue;
 					}
@@ -559,7 +648,7 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 					return static_cast<int>(rc);
 				}
 
-				if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !m_cancelled() && clock::now() - start < k_wait)
+				if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && ps5::netwait::ready(m_fd, POLLIN, m_cancelled, start + k_wait))
 				{
 					continue;
 				}
@@ -584,7 +673,7 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 					{
 						const int e = wolfSSL_get_error(m_ssl, rc);
 
-						if ((e == WOLFSSL_ERROR_WANT_READ || e == WOLFSSL_ERROR_WANT_WRITE) && !m_cancelled() && clock::now() - start < k_wait)
+						if (tls_waits(e, start))
 						{
 							continue;
 						}
@@ -598,7 +687,7 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 
 					if (sent < 0)
 					{
-						if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !m_cancelled() && clock::now() - start < k_wait)
+						if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && ps5::netwait::ready(m_fd, POLLOUT, m_cancelled, start + k_wait))
 						{
 							continue;
 						}
@@ -644,6 +733,14 @@ rZp42a6+zg1iYy2vFBOmiQ17GRUl0A==
 		}
 
 	private:
+		// wolfSSL answered "not now" (`e`): waited until it can go on. False for another answer, when told to stop, and when the other side was
+		// silent for k_wait since `start`.
+		bool tls_waits(int e, clock::time_point start)
+		{
+			return (e == WOLFSSL_ERROR_WANT_READ || e == WOLFSSL_ERROR_WANT_WRITE) &&
+				ps5::netwait::ready(m_fd, e == WOLFSSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN, m_cancelled, start + k_wait);
+		}
+
 		const std::function<bool()>& m_cancelled;
 		bool m_mozilla = false;
 		int m_fd = -1;
@@ -1094,6 +1191,10 @@ namespace ps5::updates
 			return false;
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		const fs::cache_writes storage; // (AI-assisted) a full storage fails this download, not the thread
+#endif
+
 		const u64 total = p.size;
 		const u64 hashed = total >= 32 ? total - 32 : 0; // the package's own SHA-1 covers all but its last 32 bytes
 
@@ -1238,6 +1339,14 @@ namespace ps5::updates
 
 		held = {};
 		out.close();
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (storage.full())
+		{
+			write_failed = true; // (also when only the last buffer, written as the file closes, found no room)
+			ps5::install::note_no_room(part);
+		}
+#endif
 
 		const auto fail = [&](const std::string& why)
 		{

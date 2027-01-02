@@ -80,6 +80,8 @@
 #ifdef RPCS3_PLATFORM_PS5
 // PS5SX3 TB9: ppu_initialize removes the temporary files of module writes an earlier run did not finish.
 #include "ps5/platform/ps5_jit_cache.h"
+// PS5SX3 (AI-assisted, 2026-12-31): thread_start_hold_us (ppu_cmd::entry_call)
+#include "ps5/platform/ps5_title_quirks.h"
 #endif
 
 extern atomic_t<u64> g_watchdog_hold_ctr;
@@ -157,6 +159,26 @@ void fmt_class_string<typename ppu_thread::syscall_history_t>::format(std::strin
 	{
 		const auto& entry = history.data[idx % history.data.size()];
 		fmt::append(out, "\n(%u) 0x%08x: %s, 0x%x, r3=0x%x, r4=0x%x, r5=0x%x, r6=0x%x", count, entry.cia, entry.func_name, entry.error, entry.args[0], entry.args[1], entry.args[2], entry.args[3]);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (AI-assisted): a thread that polls fills the history with one call: once, with how often it came in a row.
+		const u64 first = count;
+
+		for (; idx && count + 1 < history.data.size(); count++, idx--)
+		{
+			const auto& older = history.data[(idx - 1) % history.data.size()];
+
+			if (older.cia != entry.cia || older.func_name != entry.func_name || older.error != entry.error || older.args != entry.args)
+			{
+				break;
+			}
+		}
+
+		if (count != first)
+		{
+			fmt::append(out, " (%u times)", count - first + 1);
+		}
+#endif
 	}
 }
 
@@ -1364,6 +1386,94 @@ std::array<u32, 2> op_branch_targets(u32 pc, ppu_opcode_t op)
 	return res;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: the place in the game's code that used a bad address, for the crash dump (Utilities/Thread.cpp handle_access_violation). The dump's
+// CIA does not name it: compiled code stores CIA at returns, indirect branches and system calls only, so the instruction can be a good way
+// behind it, or in a function called from there. In 1.0 it was nowhere in the dump in 253 of 516 reports of a small address. Each compiled
+// function is the game's code from one entry point (a function, a return address, a branch's target) to the next, and the table the branches
+// use has all of them: the one that starts closest before `rip` is the one that ran. It writes its registers back when it ends, so the
+// dump's registers are those from before it. (AI-assisted)
+std::string dump_ppu_fault_place(u64 rip)
+{
+	if (!cpu_thread::get_current<ppu_thread>() || g_cfg.core.ppu_decoder != ppu_decoder_type::llvm)
+	{
+		return {};
+	}
+
+	constexpr u64 max_size = 0x10000; // (further away it is not that function's code)
+	constexpr u32 code_before = 12 * 4;
+	constexpr u32 max_code = 96 * 4;
+
+	const u64 not_compiled = reinterpret_cast<u64>(ppu_recompiler_fallback_ghc);
+	u64 start = 0, next = rip + max_size;
+	u32 first = 0;
+
+	for (u64 page = 0; page < 0x1'0000'0000; page += 4096)
+	{
+		if (!vm::check_addr(page, vm::page_executable))
+		{
+			continue;
+		}
+
+		for (u32 addr = static_cast<u32>(page), i = 0; i < 4096 / 4; i++, addr += 4)
+		{
+			const u64 func = reinterpret_cast<u64>(ppu_read(addr));
+
+			if (func == not_compiled)
+			{
+				continue;
+			}
+
+			if (func > rip)
+			{
+				next = std::min(next, func);
+			}
+			else if (func > start)
+			{
+				start = func;
+				first = addr;
+			}
+		}
+	}
+
+	if (!start || rip - start >= max_size)
+	{
+		return {};
+	}
+
+	// (the machine code's operands show which of the lines it is: the base, the offset and the size of the access)
+	std::string ret = fmt::format("Where it failed:\n================\nCompiled code of 0x%08x, 0x%x of 0x%x:", first, rip - start, next - start);
+
+	for (u64 at = rip; at < std::min(rip + 16, next); at++)
+	{
+		fmt::append(ret, " %02x", *reinterpret_cast<const u8*>(at));
+	}
+
+	ret += "\nOne of the lines with > failed; the registers are as they were before the first of them:\n";
+
+	u32 end = first + 4;
+
+	while (end - first < max_code && vm::check_addr(end, vm::page_executable) && reinterpret_cast<u64>(ppu_read(end)) == not_compiled)
+	{
+		end += 4;
+	}
+
+	PPUDisAsm dis_asm(cpu_disasm_mode::interpreter, vm::g_sudo_addr);
+
+	for (u32 pc = first - std::min(first, code_before); pc < end; pc += 4)
+	{
+		if (dis_asm.disasm(pc))
+		{
+			ret += pc < first ? "  " : "> ";
+			ret += dis_asm.last_opcode;
+			ret += '\n';
+		}
+	}
+
+	return ret;
+}
+#endif
+
 void ppu_thread::dump_regs(std::string& ret, std::any& custom_data) const
 {
 	const system_state emu_state = Emu.GetStatus(false);
@@ -2492,6 +2602,95 @@ void ppu_thread::dump_all(std::string& ret) const
 	}
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: what a crash of a game's thread needs besides dump_all (Utilities/Thread.cpp). Three of four use a null pointer, and it seldom comes
+// from the function that used it (often a memcpy, or a stub that only jumps on); of its callers dump_all has the addresses alone. So here is the
+// code before the return addresses, LR first (the call stack can miss the caller of a function without a frame), and the memory the registers
+// point at: r14-r31 are still the caller's variables where the function does not use them itself. The code from the return address on shows what
+// the game does with the answer: whether it could go on without one. (AI-assisted)
+std::string dump_ppu_callers()
+{
+	const ppu_thread* ppu = cpu_thread::get_current<ppu_thread>();
+
+	// An SPU thread's crash: main_thread, whose registers and call stack dump_useful_thread_info() prints then. It is mostly the one that gave
+	// the job its bad address (Dante's Inferno: only the four jobs fault, while main_thread copies to the same null pointer).
+	shared_ptr<named_thread<ppu_thread>> main_thread;
+
+	if (!ppu && cpu_thread::get_current<spu_thread>())
+	{
+		main_thread = idm::get_unlocked<named_thread<ppu_thread>>(ppu_thread::id_base);
+		ppu = main_thread.get();
+	}
+
+	if (!ppu)
+	{
+		return {};
+	}
+
+	constexpr usz max_callers = 4;
+	constexpr u32 code_before = 24;
+	constexpr u32 code_after = 12;
+	constexpr u32 memory_size = 64;
+
+	std::vector<u32> callers;
+
+	if (ppu->lr <= u32{umax} && vm::check_addr(ppu->lr, vm::page_executable))
+	{
+		callers.emplace_back(static_cast<u32>(ppu->lr));
+	}
+
+	for (const auto& [addr, sp] : ppu->dump_callstack_list())
+	{
+		if (callers.size() < max_callers && std::find(callers.begin(), callers.end(), addr) == callers.end())
+		{
+			callers.emplace_back(addr);
+		}
+	}
+
+	std::string ret = main_thread ? "Code of main_thread's callers:\n==============================\n" : "Code of the callers:\n====================\n";
+	PPUDisAsm dis_asm(cpu_disasm_mode::interpreter, vm::g_sudo_addr);
+
+	for (const u32 addr : callers)
+	{
+		for (u32 pc = addr - code_before * 4; pc != addr + code_after * 4; pc += 4)
+		{
+			if (dis_asm.disasm(pc))
+			{
+				ret += dis_asm.last_opcode;
+				ret += '\n';
+			}
+		}
+
+		ret += '\n';
+	}
+
+	ret += "Memory at the registers:\n========================\n";
+
+	for (u32 i = 3; i < 32; i++)
+	{
+		const u64 addr = ppu->gpr[i];
+
+		// (each address once; not r13, the thread's TLS, nor code)
+		if (i == 13 || addr % 4 || std::find(ppu->gpr + 3, ppu->gpr + i, addr) != ppu->gpr + i ||
+			!vm::check_addr(addr, vm::page_readable, memory_size) || vm::check_addr(addr, vm::page_executable))
+		{
+			continue;
+		}
+
+		fmt::append(ret, "r%u 0x%08x:", i, addr);
+
+		for (u32 j = 0; j < memory_size; j += 4)
+		{
+			fmt::append(ret, " %08x", *vm::get_super_ptr<u32>(static_cast<u32>(addr) + j));
+		}
+
+		ret += '\n';
+	}
+
+	return ret;
+}
+#endif
+
 extern thread_local std::string(*g_tls_log_prefix)();
 
 void ppu_thread::cpu_task()
@@ -2587,6 +2786,20 @@ void ppu_thread::cpu_task()
 					}
 				}
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): Riddick: Assault on Dark Athena's graphics start-up thread sleeps before its first instruction, so that
+			// the main thread, which started it, gets ahead of it as on a PS3 (ps5_title_quirks.h thread_start_hold_us: 0 for every other game and
+			// thread). test_stopped() first: the thread has to take its turn, or the sleep ends at once on the scheduler's signal.
+			if (const u32 hold_us = ps5::quirks::thread_start_hold_us(Emu.GetTitleID(), *ppu_tname.load()); hold_us && !test_stopped())
+			{
+				ppu_log.notice("PS5: %s: thread \"%s\" starts %u ms later (ps5_title_quirks.h thread_start_hold_us)", Emu.GetTitleID(), *ppu_tname.load(), hold_us / 1000);
+
+				state += cpu_flag::wait;
+				lv2_obj::sleep(*this);
+				lv2_obj::wait_timeout(hold_us, this);
+			}
+#endif
 
 			cmd_pop(), fast_call(entry_func.addr, entry_func.rtoc, true);
 			break;
@@ -2859,8 +3072,13 @@ ppu_thread::ppu_thread(const ppu_thread_params& param, std::string_view name, u3
 	state += cpu_flag::memory;
 
 	call_history.data.resize(g_cfg.core.ppu_call_history ? call_history_max_size : 1);
+#ifdef RPCS3_PLATFORM_PS5
+	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : syscall_history_ps5_size);
+	syscall_history.count_debug_arguments = static_cast<u32>(std::size(syscall_history.data[0].args));
+#else
 	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : 1);
 	syscall_history.count_debug_arguments = static_cast<u32>(g_cfg.core.ppu_call_history ? std::size(syscall_history.data[0].args) : 0);
+#endif
 
 #ifdef ARCH_ARM64
 	// Flush all cache lines after potentially writing executable code
@@ -2939,8 +3157,13 @@ ppu_thread::ppu_thread(utils::serial& ar)
 	};
 
 	call_history.data.resize(g_cfg.core.ppu_call_history ? call_history_max_size : 1);
+#ifdef RPCS3_PLATFORM_PS5
+	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : syscall_history_ps5_size);
+	syscall_history.count_debug_arguments = static_cast<u32>(std::size(syscall_history.data[0].args));
+#else
 	syscall_history.data.resize(g_cfg.core.ppu_call_history ? syscall_history_max_size : 1);
 	syscall_history.count_debug_arguments = static_cast<u32>(g_cfg.core.ppu_call_history ? std::size(syscall_history.data[0].args) : 0);
+#endif
 
 	if (version >= 2 && !g_fxo->get<save_lv2_tag>().loaded.exchange(true))
 	{
@@ -3255,6 +3478,17 @@ void ppu_thread::fast_call(u32 addr, u64 rtoc, bool is_thread_entry)
 	const auto old_func = current_function;
 	const auto old_fmt = g_tls_log_prefix;
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): a library function that calls back into the game: the calls the game makes in there overwrite the function's own
+	// arguments, which the call history and a crash's register dump show afterwards.
+	u64 old_args[std::size(syscall_args)];
+
+	if (old_func)
+	{
+		std::memcpy(old_args, syscall_args, sizeof(syscall_args));
+	}
+#endif
+
 	interrupt_thread_executing = true;
 	cia = addr;
 	gpr[2] = rtoc;
@@ -3334,6 +3568,13 @@ void ppu_thread::fast_call(u32 addr, u64 rtoc, bool is_thread_entry)
 			std::memcpy(&gpr[3], syscall_args, sizeof(syscall_args));
 			cia -= 4;
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (old_func)
+		{
+			std::memcpy(syscall_args, old_args, sizeof(syscall_args));
+		}
+#endif
 
 		current_function = old_func;
 		g_tls_log_prefix = old_fmt;
@@ -4786,6 +5027,10 @@ extern void ppu_precompile(std::vector<std::string>& dir_queue, std::vector<ppu_
 
 					if (!ppu_load_exec(obj, true, path))
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// PS5SX3 (AI-assisted, 2026-12-31): without this a refused program left the running game without its SPU cache
+						g_fxo->get<spu_cache>() = std::move(current_cache);
+#endif
 						// Abort
 						exec_err = elf_error::header_type;
 						break;
@@ -5125,13 +5370,16 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	// Difference between function name and current location
 	const u32 reloc = info.is_relocatable ? ::at32(info.segs, 0).addr : 0;
 
-	// Info sent to threads
-	std::vector<std::pair<std::string, ppu_module<lv2_obj>>> workload;
-
 	// Info to load to main JIT instance (true - compiled)
-	std::vector<std::pair<std::string, bool>> link_workload;
-
-	bool compiled_new = false;
+	struct link_entry
+	{
+		std::string obj_name;
+		bool is_compiled = false;
+		bool drop = false;
+		std::unique_ptr<llvm::MemoryBuffer> object;
+		ppu_module<lv2_obj> part;
+	};
+	std::vector<link_entry> link_workload;
 
 	bool has_mfvscr = false;
 
@@ -5423,7 +5671,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		info.attr += ppu_attr::has_mfvscr;
 	}
 
-	while (!jit_mod.init && fpos < info.get_funcs().size())
+	const auto all_funcs = info.get_funcs();
+
+	while (!jit_mod.init && fpos < all_funcs.size())
 	{
 		// Copy module information
 		ppu_module<lv2_obj> part;
@@ -5433,9 +5683,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		usz bsize = 0;
 		usz bcount = 0;
 
-		while (fpos < info.get_funcs().size())
+		while (fpos < all_funcs.size())
 		{
-			auto& func = info.get_funcs()[fpos];
+			auto& func = all_funcs[fpos];
 
 			if (!func.size)
 			{
@@ -5585,7 +5835,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				sha1_update(&ctx, ensure(info.get_ptr<const u8>(func.addr)), func.size);
 			}
 
-			if (fpos >= info.get_funcs().size() || (module_counter % c_modules_per_jit) == (c_modules_per_jit - 1))
+			const bool has_symbol_resolver = fpos >= all_funcs.size() || (module_counter % c_modules_per_jit) == (c_modules_per_jit - 1);
+
+			if (has_symbol_resolver)
 			{
 				// Hash the entire function grouped addresses for the integrity of the symbol resolver function
 				// Potentially occuring during patches
@@ -5679,7 +5931,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				settings += ppu_settings::accurate_vnan, settings -= ppu_settings::fixup_vnan, fmt::throw_exception("VNAN Not implemented");
 			if (g_cfg.core.ppu_use_nj_bit)
 				settings += ppu_settings::accurate_nj_mode, fmt::throw_exception("NJ Not implemented");
-			if (fpos >= info.get_funcs().size() || (module_counter % c_modules_per_jit) == (c_modules_per_jit - 1))
+			if (has_symbol_resolver)
 				settings += ppu_settings::contains_symbol_resolver; // Avoid invalidating all modules for this purpose
 			if (g_cfg.core.set_daz_and_ftz)
 				settings += ppu_settings::daz_and_ftz;
@@ -5696,43 +5948,106 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		}
 
 		module_counter++;
+		link_workload.push_back(link_entry{
+			.obj_name = std::move(obj_name),
+			.is_compiled = false,
+			.drop = false,
+			.object = nullptr,
+			.part = std::move(part)
+		});
+	}
 
-		if (!check_only)
-		{
-			link_workload.emplace_back(obj_name, false);
-		}
+	// Multithreaded load_object
+	atomic_t<bool> compiled_new = false;
+	{
+		atomic_t<bool> check_only_needs_compilation = false;
 
-		// Check object file
-		if (jit_compiler::check(cache_path + obj_name))
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5 (PS5SX3): the compilation of all of a game's files (ppu_precompile) already has a thread for each file, which loads its own
+		const usz thread_count = is_being_used_in_emulation ? std::min<usz>(link_workload.size(), rpcs3::utils::get_max_threads()) : std::min<usz>(link_workload.size(), 1);
+#else
+		const usz thread_count = std::min<usz>(link_workload.size(), rpcs3::utils::get_max_threads());
+#endif
+		const usz num_threads_succeeded = map_workload("PPU Loader "sv, thread_count, link_workload.size(), [&](usz index)
 		{
-			if (!is_being_used_in_emulation && !check_only)
+			if (check_only_needs_compilation || (cpu ? cpu->state.all_of(cpu_flag::exit) : Emu.IsStopped()))
 			{
-				ppu_log.success("LLVM: Module exists: %s", obj_name);
-				link_workload.pop_back();
+				return;
 			}
 
-			continue;
+			link_entry& entry = ::at32(link_workload, index);
+
+			// Check object file
+			if (auto object = jit_compiler::load_object(cache_path + entry.obj_name))
+			{
+				if (!check_only)
+				{
+					if (is_being_used_in_emulation)
+					{
+						entry.object = std::move(object);
+					}
+					else
+					{
+						ppu_log.success("LLVM: Module exists: %s", entry.obj_name);
+						entry.drop = true;
+					}
+				}
+
+				return;
+			}
+
+			if (check_only || check_only_needs_compilation)
+			{
+				check_only_needs_compilation = true;
+				return;
+			}
+
+			// Remember, used in ppu_initialize(void)
+			compiled_new = true;
+
+			// Adjust information (is_compiled)
+			entry.is_compiled = true;
+		});
+
+		if (thread_count != num_threads_succeeded)
+		{
+			ppu_log.error("%d PPU Loader thread(s) failed with an exception!", thread_count - num_threads_succeeded);
 		}
 
 		if (check_only)
 		{
-			return true;
+			return check_only_needs_compilation;
 		}
-
-		// Remember, used in ppu_initialize(void)
-		compiled_new = true;
-
-		// Adjust information (is_compiled)
-		link_workload.back().second = true;
-
-		// Fill workload list for compilation
-		workload.emplace_back(std::move(obj_name), std::move(part));
 	}
 
-	if (check_only)
+	// Remove dropped entries
+	std::erase_if(link_workload, [](const link_entry& entry) { return entry.drop; });
+
+	// Fill workload list for compilation
+	std::vector<std::pair<std::string, ppu_module<lv2_obj>>> workload;
+
+	for (link_entry& entry : link_workload)
 	{
-		return false;
+		if (entry.is_compiled)
+		{
+			workload.emplace_back(entry.obj_name, std::move(entry.part));
+		}
 	}
+
+	// Compile the parts containing a symbol resolver first (only those have jit_bounds).
+	// They take by far the longest, so starting them last would leave a long single-threaded tail.
+	std::stable_partition(workload.begin(), workload.end(), FN(!!x.second.jit_bounds));
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5 (PS5SX3): while modules are compiled the memory is theirs. The cached ones are read again after it, as before upstream's e20e6fa5a
+	if (!workload.empty())
+	{
+		for (link_entry& entry : link_workload)
+		{
+			entry.object.reset();
+		}
+	}
+#endif
 
 	if (g_progr_ftotal_bits && file_size)
 	{
@@ -5867,6 +6182,19 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 			return true;
 		};
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: the calling thread does not compile a part of its own as upstream's does (below), it waits for one worker more. A thread that
+		// hits a fatal error in here (a full drive, no memory, refused executable memory) ends on the spot and unwinds nothing. As long as that is a
+		// worker, it is joined and its core_lock given back with its context. When it was the calling thread, its stack went, and with it all that
+		// the others work from: they crashed one after the other (in 26 of 27 cases in 1.0, whose stacks are unmapped at once), nobody gave back what the
+		// dead held of jit_core_allocator, and the game's main thread waited for a core that never came: the title could only be left.
+		// (AI-assisted)
+		named_thread_group threads(worker_group_name, thread_count + 1
+			, thread_op(&work_cv, &work_done, workload, cpu, info, cache_path, g_fxo->get<jit_core_allocator>().sem)
+			, try_lock_thread);
+
+		threads.join();
+#else
 		named_thread_group threads(worker_group_name, thread_count
 			, thread_op(&work_cv, &work_done, workload, cpu, info, cache_path, g_fxo->get<jit_core_allocator>().sem)
 			, try_lock_thread);
@@ -5885,6 +6213,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		threads.join();
 		
 		thread_ctrl::set_name(old_name);
+#endif
 		g_watchdog_hold_ctr--;
 	}
 
@@ -5923,7 +6252,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 
 		ppu_log.notice("Loading %u modules", link_workload.size());
 
-		for (const auto& [obj_name, is_compiled] : link_workload)
+		for (link_entry& entry : link_workload)
 		{
 			mod_index++;
 
@@ -5932,10 +6261,19 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				break;
 			}
 
-			if (!failed_to_load && !jits[mod_index / c_modules_per_jit]->add(cache_path + obj_name))
+			if (!failed_to_load)
 			{
-				ppu_log.error("LLVM: Failed to load module %s", obj_name);
-				failed_to_load = true;
+				auto& jit = jits[mod_index / c_modules_per_jit];
+
+				const bool ok = entry.object
+					? jit->add(std::move(entry.object), cache_path + entry.obj_name)
+					: jit->add(cache_path + entry.obj_name); // freshly compiled modules
+
+				if (!ok)
+				{
+					ppu_log.error("LLVM: Failed to load module %s", entry.obj_name);
+					failed_to_load = true;
+				}
 			}
 
 			if (mod_index % increment_link_count_at == (link_workload.size() - 1) % increment_link_count_at)
@@ -5949,9 +6287,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				continue;
 			}
 
-			if (!is_compiled)
+			if (!entry.is_compiled)
 			{
-				ppu_log.success("LLVM: Loaded module #%u %s", mod_index, obj_name);
+				ppu_log.success("LLVM: Loaded module #%u %s", mod_index, entry.obj_name);
 			}
 		}
 	}

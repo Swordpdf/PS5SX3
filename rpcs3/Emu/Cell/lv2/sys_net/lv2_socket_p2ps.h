@@ -66,6 +66,10 @@ public:
 	lv2_socket_p2ps(utils::serial& ar, lv2_socket_type type);
 	void save(utils::serial& ar);
 
+	// PS5SX3: for a savestate, see their definitions
+	static std::function<void(void*)> load(utils::serial& ar);
+	void restore_port(bool reserve_vport);
+
 	p2ps_stream_status get_status() const;
 	void set_status(p2ps_stream_status new_status);
 	bool handle_connected(p2ps_encapsulated_tcp* tcp_header, u8* data, ::sockaddr_storage* op_addr, nt_p2p_port* p2p_port);

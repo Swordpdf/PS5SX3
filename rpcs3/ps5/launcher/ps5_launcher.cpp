@@ -25,6 +25,7 @@
 #include "ps5/filesystem/ps5_fsinfo.h"
 #include "ps5/filesystem/ps5_hdd0.h"
 #include "ps5/filesystem/ps5_disc_play.h"
+#include "ps5/filesystem/ps5_drive_wait.h"
 #include "ps5/filesystem/ps5_install_writer.h"
 #include "ps5/filesystem/ps5_paths.h"
 #include "ps5/filesystem/ps5_rootloc.h"
@@ -85,6 +86,7 @@
 #include <set>
 #include <cstdio>
 #include <cstdlib>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <thread>
 
@@ -423,6 +425,13 @@ namespace ps5::launcher
 
 					if (!cancel->load())
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						// (AI-assisted) A full storage does not end the job: TB16.5 asked that for the look for games alone, and a package, an
+						// update, a licence or the notes about them still ended this thread at the first write the PS5 refused ("Launcher scan:
+						// Thread terminated ... errno=28"): the library never came, or the install panel stayed up and took every button. Each
+						// write of a job says so itself when it came short (the firmware's too: ps5_firmware.cpp).
+						const fs::cache_writes full_storage_is_not_fatal;
+#endif
 						job(ctx);
 					}
 
@@ -440,6 +449,21 @@ namespace ps5::launcher
 			{
 				std::lock_guard lock(m_mutex);
 				return m_busy;
+			}
+
+			// True once when the job's thread ended on an error of RPCS3's (its reason is in the log): that job is over and never says so, and the
+			// shelf would wait for it until the title is closed. (AI-assisted)
+			bool failed()
+			{
+				std::lock_guard lock(m_mutex);
+
+				if (!m_busy || !m_thread || *m_thread != thread_state::errored)
+				{
+					return false;
+				}
+
+				m_busy = false;
+				return true;
 			}
 
 			// The newest library the job delivered, once (the job may still be working on the next).
@@ -780,7 +804,8 @@ namespace ps5::launcher
 				}
 			}
 
-			void stop()
+			// Told to end, without waiting: ended() says when stop() has nothing left to wait for. (AI-assisted)
+			void end()
 			{
 				{
 					std::lock_guard lock(m_mutex);
@@ -788,6 +813,16 @@ namespace ps5::launcher
 				}
 
 				m_wake.notify_all();
+			}
+
+			bool ended() const
+			{
+				return !m_thread || *m_thread > thread_state::aborting;
+			}
+
+			void stop()
+			{
+				end();
 				m_thread.reset(); // (a request on its way is waited for)
 
 				std::lock_guard lock(m_mutex);
@@ -2498,6 +2533,7 @@ namespace ps5::launcher
 				std::mutex mutex;
 				package_progress progress;
 				std::vector<std::string> toasts;
+				std::vector<std::string> unreadable_images; // the last scan's disc images that are no PS3 game's (AI-assisted)
 				bool stopped_by_person = false;
 				std::atomic<bool> stop{false};
 				// After 1.0 (AI-assisted): the titles whose updates were looked for in this run, those a start left for the home screen
@@ -2508,7 +2544,12 @@ namespace ps5::launcher
 			} packages;
 			std::set<std::string> told;
 			bool packages_stopped = false; // the person stopped installing: not again until "Scan for games" or the next start
+			u32 drives_seen = 0;           // the drives that were connected when games were looked for last (connected_drives)
+			u32 drives_noted = 0;          // the ones the log named last, and how often it did in this run (note_drives)
+			int drive_notes = 0;
 			std::atomic<bool> updates_done{false}; // PS5SX3 TB23: the scan's update pass ended (not cut by a game's start) in this run
+			std::atomic<bool> no_firmware{false};  // the last scan found no PS3 firmware (ui::set_firmware_missing)
+			std::atomic<bool> bad_pup{false};      // ... and the PS3UPDAT.PUP it found cannot be used
 
 			// The games' trophies (game key -> their sets), read on the scan's thread after each scan, and whether the interface has the
 			// newest yet. Every session's interface is given them when it starts (a session after a game reads them again).
@@ -2639,6 +2680,15 @@ namespace ps5::launcher
 
 		// Refused in a tile's process: its files are links and copies of PS5SX3's, which may be older than PS5SX3's own.
 		constexpr const char* k_tile_refusal = "Open PS5SX3 itself for this: it was started from a home screen tile.";
+
+		// (AI-assisted) What helps when the storage has no room for a package or an update (their own lines say which one it was).
+		constexpr const char* k_no_room = "There is not enough free space: free some, or move the game data to a drive (Settings > Library Settings > Game data location)";
+
+		// (AI-assisted) What a PS3 game says without the PS3 firmware: that the file for it is missing, or that the one found cannot be used.
+		const char* firmware_problem(const program& app)
+		{
+			return app.bad_pup ? shelf::k_problem_bad_firmware_file : k_no_firmware;
+		}
 
 		// ---- PS5SX3 TB15: the disc copy folder ----
 		// Where the PS5SX3 Helper copies PS3 discs: a setting of the shelf (Settings > Library Settings > Game folders, the square button on a
@@ -2803,6 +2853,48 @@ namespace ps5::launcher
 			return list;
 		}
 
+		// (AI-assisted) The USB drives and extended storages that are connected now, one bit each in ps5::hdd0::drive_list()'s order.
+		u32 connected_drives()
+		{
+			u32 drives = 0;
+			u32 bit = 1;
+
+			for (const std::string& drive : ps5::hdd0::drive_list())
+			{
+				drives |= ps5::hdd0::mounted(drive) ? bit : 0;
+				bit <<= 1;
+			}
+
+			return drives;
+		}
+
+		// (AI-assisted) The log says when a drive comes or goes. With 1.0, half of the games on a USB drive that were "not found" at their start had been
+		// listed less than a minute and a half before, and nothing told whether the drive had been pulled out or had dropped out by itself.
+		void note_drives(program& app, u32 drives)
+		{
+			if (drives == app.drives_noted || app.drive_notes >= 60)
+			{
+				return;
+			}
+
+			std::string changes;
+			u32 bit = 1;
+
+			for (const std::string& drive : ps5::hdd0::drive_list())
+			{
+				if ((drives ^ app.drives_noted) & bit)
+				{
+					changes += (changes.empty() ? "" : ", ") + drive + (drives & bit ? " is there" : " is gone");
+				}
+
+				bit <<= 1;
+			}
+
+			app.drives_noted = drives;
+			app.drive_notes++;
+			ps5::log::stage("launcher: drives: %s", changes.c_str());
+		}
+
 		// The games' trophies: every set of the trophy folder, matched to the games just found (their TROPDIR, and the sets their title IDs
 		// registered), for the interface. On the scan's thread: the console's file system can be slow. The job is stopped from the frame
 		// loop ("Scan for games", a game starting), which waits for the thread: a stop is looked at before each set, and a read that was
@@ -2850,6 +2942,9 @@ namespace ps5::launcher
 		// package for later and says so, and the person's installs it with the title's own writes (and says that is slow).
 		void start_scan(program& app, bool check_updates, bool by_person = false)
 		{
+			app.drives_seen = connected_drives();
+			note_drives(app, app.drives_seen);
+
 			// (TB14: not while the game data's drive is not connected, nor while the game data moves: they install into it)
 			const bool game_data_ok = !app.gd.missing() && !app.gd.moving();
 			const bool packages = app.cfg.install_packages && !app.packages_stopped && game_data_ok;
@@ -2887,6 +2982,11 @@ namespace ps5::launcher
 
 			app.scan.start([&app, cfg, packages, updates, trophy_root, by_person, frame_rate, more_updates, discs](scanner::context& ctx)
 			{
+				if (by_person)
+				{
+					app.told.clear(); // (AI-assisted) who asks for the look again is told again what still stands in the way
+				}
+
 				const auto stop = [&]() { return ctx.cancel.load() || app.packages.stop.load() || ps5::platform::exit_requested(); };
 				const auto report = [&](const package_progress& progress)
 				{
@@ -2906,6 +3006,22 @@ namespace ps5::launcher
 					app.packages.stopped_by_person |= stopped && app.packages.stop.load();
 				};
 
+#ifdef RPCS3_PLATFORM_PS5
+				const fs::cache_writes storage; // whether a write of this job found the storage full (every job has such a scope: scanner::start)
+#endif
+				const auto say_no_room = [&](bool no_room)
+				{
+#ifdef RPCS3_PLATFORM_PS5
+					no_room |= storage.full();
+#endif
+
+					if (no_room && app.told.insert("no-room").second)
+					{
+						ps5::log::warning("LAUNCHER", "the storage has no room for everything this look for games had to write");
+						say(k_no_room, false);
+					}
+				};
+
 				// Without the firmware a game ends at its first frame (RPCS3's on-screen fonts are the firmware's): the shelf says so instead.
 				// (PS5SX3 TB16.2: a PS3 game's only, game_needs_firmware: a test program or homebrew starts without it.)
 				const auto scan = [&](const std::set<std::string>& fresh_ids)
@@ -2922,6 +3038,10 @@ namespace ps5::launcher
 					std::vector<shelf::game_entry> games = shelf::scan_games(scan_cfg, &r, &ctx.cancel);
 					ps5::log::info("LAUNCHER", "scan: %zu game(s) (%zu read, %zu remembered, %zu rejected)%s in %.2f s", r.games, r.read, r.remembered, r.rejected,
 						r.duplicates ? fmt::format(" (%zu found again through another path: listed once)", r.duplicates).c_str() : "", r.seconds);
+					{
+						std::lock_guard lock(app.packages.mutex);
+						app.packages.unreadable_images = std::move(r.unreadable_images);
+					}
 #ifndef RPCS3_PS5_HOST
 					// PS5SX3 TB18.1: a PS1 Classic runs in the PS3 firmware's PS1 emulator: without it, it says so (RPCS3 would say "did not boot:
 					// Invalid file or folder"). Before the PS3 games' line, which one whose ID is a PSN title's (NPUJ00001) would get otherwise.
@@ -2933,13 +3053,15 @@ namespace ps5::launcher
 						}
 					}
 
-					if (!firmware_installed())
+					app.no_firmware = !firmware_installed() && !firmware_check_off();
+
+					if (app.no_firmware)
 					{
 						for (shelf::game_entry& g : games)
 						{
 							if (g.problem.empty() && game_needs_firmware(g))
 							{
-								g.problem = k_no_firmware;
+								g.problem = firmware_problem(app);
 							}
 						}
 					}
@@ -3060,6 +3182,13 @@ namespace ps5::launcher
 				std::set<std::string> changed;
 				keep_title_patches(); // (first: packages can take minutes)
 
+				// An update that the last run was closed in: the game is as it was before it, before the first look for games. Once: later in this
+				// run such a record can be that of an install that is still going on.
+				if (static bool s_cuts = false; !std::exchange(s_cuts, true))
+				{
+					versions_after_cuts();
+				}
+
 				if (packages)
 				{
 					// PS5SX3 TB18.1: the library, for the pass to see whether a disc game's disc carries data of its own (its updates and DLC then
@@ -3069,6 +3198,8 @@ namespace ps5::launcher
 					const library_source library = [&]() { return scan({}); };
 					const package_pass pass = install_new_packages(cfg, stop, report, app.told, gate, library, frame_rate);
 					say(pass.summary, pass.stopped);
+					say_no_room(pass.no_room);
+					app.bad_pup = pass.bad_pup;
 					changed = pass.installed_ids;
 				}
 
@@ -3079,6 +3210,7 @@ namespace ps5::launcher
 				{
 					const update_pass pass = update_games(games, stop, report, app.told, gate, frame_rate);
 					say(pass.summary, pass.stopped);
+					say_no_room(pass.no_room);
 					app.updates_done = !pass.stopped; // PS5SX3 TB23 (update_game_now)
 
 					if (pass.installed && !ctx.cancel.load())
@@ -3293,7 +3425,8 @@ namespace ps5::launcher
 		}
 
 		// PS5SX3 TB23 (AI-assisted): before a game folder's boot, the empty folder its disc has and needs when the folder lost it (copy tools
-		// leave empty folders out; ps5_title_quirks.h disc_empty_dir: Assassin's Creed's ASSASSIN_ISO). A disc image keeps its own.
+		// leave empty folders out; ps5_title_quirks.h disc_empty_dir: Assassin's Creed's ASSASSIN_ISO, Prince of Persia's POP0_ISO). A disc image
+		// keeps its own.
 		void ensure_disc_empty_dir(const shelf::game_entry& game)
 		{
 			const std::string_view rel = ps5::quirks::disc_empty_dir(game.title_id);
@@ -3332,23 +3465,57 @@ namespace ps5::launcher
 		// compiled twice): the scan's update pass stops when a game starts (app.scan.stop), so a game started before the pass reached it booted
 		// at its old version. The game about to start gets its update pass now, with the same rules (a version chosen in Game version, the
 		// frame-rate patch's hold, a disc game's own data first, Settings' Game updates); and a disc game's first start gets it right after
-		// its disc's own data went in (after_disc_data: Emu::Load through ps5_boot_update.h), before anything compiles.
-		void update_game_now(program& app, const shelf::game_entry& game, bool after_disc_data)
+		// its disc's own data went in, or was looked for (in_boot: Emu::Load through ps5_boot_update.h), before anything compiles. After 1.0: a start
+		// that just installed gigabytes of that data (own_data) waits for all of them, any other one only for what is in within a minute. (AI-assisted)
+		void update_game_now(program& app, const shelf::game_entry& game, bool in_boot, bool own_data = false)
 		{
 			const bool game_data_ok = !app.gd.missing() && !app.gd.moving();
 
 			if (!app.cfg.game_updates || app.state.setting("updates", "on") == "off" || app.packages_stopped || !game_data_ok ||
 				game.title_id.size() != 9 || shelf::is_ps1_classic(game))
 			{
+				if (in_boot)
+				{
+					ps5::log::info("UPD", "%s: at its first start from the disc its updates are not looked for (%s)", game.title_id.c_str(),
+						app.packages_stopped ? "installing was stopped" : "Settings > Game updates, or the game data's place");
+				}
+
 				return;
 			}
 
 			const frame_rate_source frame_rate = [&app](const shelf::game_entry& g) { return frame_rate_facts_for(g, app.state.find(g.key)); };
-			const auto stop = [&]() { return app.packages.stop.load() || ps5::platform::exit_requested(); };
-			const auto report = [](const package_progress&) {};
+			// After 1.0: the screen is black meanwhile. A server that says nothing is waited for 5 s and no longer, the one with the lists and then the one
+			// with the packages (1.0's games stood here for up to 36 s; of 107 lists that came, all but one were there in 3 s). (AI-assisted)
+			const auto t0 = std::chrono::steady_clock::now();
+			auto asked = t0;
+			bool silent = true; // nothing has come of the server asked last
+			bool gave_up = false;
+			const auto stop = [&]()
+			{
+				gave_up = gave_up || (silent && std::chrono::steady_clock::now() - asked > std::chrono::seconds(5));
+				return gave_up || app.packages.stop.load() || ps5::platform::exit_requested();
+			};
+			double next_notice = 0.0;
+			const auto report = [&](const package_progress& progress)
+			{
+				const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+				silent = silent && progress.permille == 0 && progress.kicker.starts_with("DOWNLOADING") && progress.status.starts_with("Downloading");
+
+				// The launcher's display is let go of by now: what the black screen waits for, then once a minute how far it is (as for a disc's
+				// own data: ps5_install_writer.h, disc_install_notices)
+				if (progress.kicker.starts_with("DOWNLOADING") && secs >= next_notice)
+				{
+					ps5::platform::notify(next_notice == 0.0 ? "RPCS3: " + game.title + ": its update is downloaded before it starts (the screen stays black until it is in)"
+						: fmt::format("RPCS3: %s: update %d of %d is %d%% downloaded after %.0f min (the screen stays black until it is in)", game.title,
+							progress.index, progress.count, progress.permille / 10, secs / 60.0));
+					next_notice = secs + 60.0;
+				}
+			};
 			const install_gate gate = [&](u64 bytes) -> bool
 			{
 				namespace start = ps5::pkg::start;
+				silent = false; // (the list came; the wait for the PS5SX3 Helper has its own end)
+				const struct ask_next { decltype(silent)& s; decltype(asked)& at; ~ask_next() { s = true; at = std::chrono::steady_clock::now(); } } then{silent, asked};
 
 				if (!start::needs_helper(bytes))
 				{
@@ -3360,11 +3527,14 @@ namespace ps5::launcher
 				return start::decide({true, answers, bytes}) != start::verdict::pending; // (the person's start: the title's writes if need be)
 			};
 
-			const auto t0 = std::chrono::steady_clock::now();
+#ifdef RPCS3_PLATFORM_PS5
+			const fs::cache_writes full_storage_is_not_fatal; // (AI-assisted) as in the scan's jobs: the game starts without the update then
+#endif
 			std::set<std::string> told; // (nothing is shown here: the home screen says what does not come in)
-			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !after_disc_data);
-			ps5::log::info("UPD", "%s %s: %s (%.1f s)", after_disc_data ? "after its disc's own data, before its executable," : "before its start,",
-				game.title_id.c_str(), pass.summary.empty() ? "nothing to do" : pass.summary.c_str(),
+			const update_pass pass = update_games({game}, stop, report, told, gate, frame_rate, !own_data);
+			ps5::log::info("UPD", "%s %s: %s (%.1f s)", own_data ? "after its disc's own data, before its executable," :
+				in_boot ? "at its first start from the disc, before its executable," : "before its start,",
+				game.title_id.c_str(), gave_up && !pass.installed ? "no answer from Sony's update server: it starts at the version it has" : pass.summary.empty() ? "nothing to do" : pass.summary.c_str(),
 				std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 
 			if (pass.installed)
@@ -3581,6 +3751,40 @@ namespace ps5::launcher
 			{
 				app.state.save(state_file());
 				app.last_save = clock::now();
+			}
+		}
+
+		// The launcher ends, and the title with it. After 1.0: what still works in the background is told at once (all of it looks at
+		// exit_requested()). It was told one after the other, as the program's parts go, and each was waited for: a look for updates held the title for
+		// seconds with no picture, and a scan that waited behind it even began to install a package. All 12 of 1.0's reports with such a wait end in
+		// it: the person closed the title. What does not hear it (RPCN's sign-in at a server that does not answer, the walk over the game data) is left
+		// behind after a moment; a deletion, a move of the game data and a change of an installed game's files (game_files_change) are still waited for.
+		// (AI-assisted)
+		void leave(const program& app)
+		{
+			ps5::platform::request_exit();
+
+			if (any_game_running() || app.uninstall.deleting() || app.caches.clearing() || app.gd.busy())
+			{
+				return;
+			}
+
+			pthread_t thread{};
+
+			if (::pthread_create(&thread, nullptr, [](void*) -> void*
+			{
+				std::this_thread::sleep_for(5s);
+
+				while (game_files_change::any())
+				{
+					std::this_thread::sleep_for(100ms);
+				}
+
+				ps5::log::warning("LAUNCHER", "the title leaves without what still works in the background (the \"is too sleepy\" lines name it)");
+				ps5::platform::exit_title(0);
+			}, nullptr) == 0)
+			{
+				::pthread_detach(thread);
 			}
 		}
 
@@ -3809,7 +4013,21 @@ namespace ps5::launcher
 			auto next_flush = last + 1s;
 			auto next_sound_check = last + 500ms;
 			auto next_disc_check = last + 1s;
+			u32 drives_now = app.drives_seen; // (AI-assisted) the connected drives, and since when they have been these
+			auto drives_since = last;
 			uint64_t frames = 0;
+			// After 1.0 (an open issue: the list stutters): the frames that came late, from the second second on, and what the longest one did. Said once, when
+			// the session is over. (AI-assisted)
+			struct
+			{
+				uint64_t count = 0;
+				double longest = 0.0, at = 0.0, menu = 0.0, pictures = 0.0;
+				shelf::text_atlas::work letters; // (of the longest frame, made while it was drawn)
+				int ahead = 0;                   // made ahead of time, in all frames (prepare_names)
+				double ahead_longest = 0.0;      // ... the most time in one frame
+			} late;
+			const double late_ms = 1500.0 / (disp.refresh_hz() > 1.0 ? disp.refresh_hz() : 60.0);
+			app.atlas.take_work();
 			std::vector<shelf::game_entry> pending; // a finished scan waiting for the person to be on a browsing screen
 			bool have_pending = false;
 			shelf::uninstall_plan delete_plan;       // TB9: the plan the Delete Game page shows (the deletion follows it, not the page's copy)
@@ -3829,6 +4047,7 @@ namespace ps5::launcher
 			std::optional<clock::time_point> update_quit_at; // TB10: the installer is on its way: the launcher closes then
 			std::optional<clock::time_point> data_quit_at;   // PS5SX3 TB15: PS5SX3's data is elsewhere from the next start: the launcher closes then
 			std::optional<session_result> deferred_launch;   // TB13: a game asked for while a package installed: started once the install stopped
+			std::optional<shelf::ui_action> account_action;  // Save or Test account, until the friends list's client is gone (save_account)
 			const auto installing = [&app]()
 			{
 				std::lock_guard lock(app.packages.mutex);
@@ -3862,6 +4081,40 @@ namespace ps5::launcher
 					"Caches cannot be cleared while games are looked for, a package installs or a game is deleted. Try again in a moment." : nullptr;
 			};
 
+			// PS5SX3 TB19.7: the friends list's client is signed in with the account as it was: it goes first, so that the next look signs in with what
+			// is saved now and the account test makes a client of its own (rpcn_client is one instance while held).
+			// After 1.0: the frames go on until it has: a sign-in or a request on its way (each of the friends' server's takes up to a second, and up to
+			// ten follow one another) stood the menu still, 2 to 18 s in 30 of 1.0's menu reports. (AI-assisted)
+			const auto save_account = [&]()
+			{
+				shelf::ui_action action = std::move(*account_action);
+				account_action.reset();
+				app.friends.stop();
+				bool saved = false;
+				bool account_saved = false;
+				const shelf::lang language = ui.language();
+				const std::string message = save_rpcn_account(action, language, saved, account_saved);
+				ui.set_rpcn_status(message, saved);
+				if (account_saved)
+				{
+					ui.set_rpcn_account(action.rpcn_host, action.rpcn_npid, true, action.rpcn_token, saved_dns_server(), saved_secondary_dns_server());
+				}
+				if (account_saved && action.kind == shelf::ui_action::type::rpcn_test)
+				{
+					ui.set_rpcn_status(shelf::formats(language).rpcn_connecting, false);
+					if (!app.rpcn_test.start(action.rpcn_host, action.rpcn_npid, language))
+					{
+						ui.set_rpcn_status(shelf::formats(language).rpcn_test_running, false);
+					}
+				}
+				else if (account_saved && !friend_opts.offline)
+				{
+					app.friends.open(language); // PS5SX3 friends: the XMB signed in again, with the account saved now (after a test: once it ended)
+				}
+				std::fill(action.rpcn_password.begin(), action.rpcn_password.end(), '\0');
+				action.rpcn_password.clear();
+			};
+
 			while (true)
 			{
 				if (ps5::platform::exit_requested())
@@ -3875,6 +4128,17 @@ namespace ps5::launcher
 				last = now;
 
 				ps5::platform::run_main_thread_tasks();
+
+				// (AI-assisted) The job ended on an error: the shelf goes on with the games it has, and says that something went wrong.
+				if (app.scan.failed())
+				{
+					ps5::log::error("LAUNCHER", "the look for games, packages and updates ended on an error (the lines before say which): the shelf goes on without it");
+					ui.set_scanning(false);
+
+					std::lock_guard lock(app.packages.mutex);
+					app.packages.progress = {};
+					app.packages.toasts.push_back("Looking for games stopped on an error (logs/boot.log says which): choose Scan for games to try again");
+				}
 
 				// What the scanner found replaces the library when nothing on the screen depends on the old list.
 				if (!have_pending && app.scan.take(pending))
@@ -3898,6 +4162,10 @@ namespace ps5::launcher
 					pending.clear();
 					have_pending = false;
 					ui.set_scanning(false);
+					ui.set_firmware_missing(app.no_firmware, app.bad_pup ? shelf::k_problem_bad_firmware_file : "");
+
+					std::lock_guard lock(app.packages.mutex);
+					ui.set_unreadable_images(app.packages.unreadable_images);
 				}
 
 				// The trophies read after a scan, at the same kind of moment (the interface keeps them by game key).
@@ -4113,6 +4381,11 @@ namespace ps5::launcher
 					{
 						ui.cache_finished(r);
 					}
+				}
+
+				if (account_action && app.friends.ended())
+				{
+					save_account();
 				}
 
 				{
@@ -4560,35 +4833,9 @@ namespace ps5::launcher
 						break;
 					case shelf::ui_action::type::rpcn_save:
 					case shelf::ui_action::type::rpcn_test:
-					{
-						// PS5SX3 TB19.7: the friends list's client is signed in with the account as it was: it goes first, so that the next look
-						// signs in with what is saved now and the account test makes a client of its own (rpcn_client is one instance while held).
-						app.friends.stop();
-						bool saved = false;
-						bool account_saved = false;
-						const shelf::lang language = ui.language();
-						const std::string message = save_rpcn_account(action, language, saved, account_saved);
-						ui.set_rpcn_status(message, saved);
-						if (account_saved)
-						{
-							ui.set_rpcn_account(action.rpcn_host, action.rpcn_npid, true, action.rpcn_token, saved_dns_server(), saved_secondary_dns_server());
-						}
-						if (account_saved && action.kind == shelf::ui_action::type::rpcn_test)
-						{
-							ui.set_rpcn_status(shelf::formats(language).rpcn_connecting, false);
-							if (!app.rpcn_test.start(action.rpcn_host, action.rpcn_npid, language))
-							{
-								ui.set_rpcn_status(shelf::formats(language).rpcn_test_running, false);
-							}
-						}
-						else if (account_saved && !friend_opts.offline)
-						{
-							app.friends.open(language); // PS5SX3 friends: the XMB signed in again, with the account saved now (after a test: once it ended)
-						}
-						std::fill(action.rpcn_password.begin(), action.rpcn_password.end(), '\0');
-						action.rpcn_password.clear();
+						app.friends.end();
+						account_action = std::move(action); // (save_account, once the friends list's client is gone; asked again meanwhile: the newest)
 						break;
-					}
 					// PS5SX3 TB19.7: the account page's friends list (rpcn_friends above; its answers come back through take).
 					case shelf::ui_action::type::rpcn_friends:
 						app.friends.open(ui.language());
@@ -4757,6 +5004,15 @@ namespace ps5::launcher
 							break;
 						}
 
+						// After 1.0: the installer fills /data/homebrew/PPSA99303 only. A PS5SX3 in another folder would get a second one there, and the
+						// console would go on starting the old one. (AI-assisted)
+						if (ps5::paths::detail::runs_elsewhere(ps5::paths::detail::console_places()))
+						{
+							ps5::log::warning("UPDATE", "the installer was not started: it fills /data/homebrew/PPSA99303, and PS5SX3 runs from another folder");
+							ui.update_start_failed(shelf::ui::update_failure::elsewhere, "");
+							break;
+						}
+
 						bool overridden = app.update.overridden;
 						const std::string url = app.update.url.empty() ? ps5::selfupdate::manifest_url(&overridden) : app.update.url;
 						std::string detail;
@@ -4876,7 +5132,7 @@ namespace ps5::launcher
 						if (game_needs_firmware(disc_entry))
 						{
 							ps5::log::info("LAUNCHER", "the disc item (%s) not started: %s", disc.id.c_str(), k_no_firmware);
-							ui.show_toast(ui.problem_text(k_no_firmware), 9.0f);
+							ui.show_toast(ui.problem_text(firmware_problem(app)), 9.0f);
 							break;
 						}
 #endif
@@ -5053,6 +5309,44 @@ namespace ps5::launcher
 						}
 					}
 
+					// (AI-assisted) A drive was connected or taken off since games were looked for: they are looked for again. The list kept offering the
+					// games of a drive that was gone (half of the 74 starts that ended "not found" with 1.0), and those of a drive connected later only
+					// came with Scan for games. Only once it has stayed so for 3 s (a drive that comes up, or drops out for a moment).
+					if (const u32 drives = connected_drives(); drives != drives_now)
+					{
+						note_drives(app, drives);
+						drives_now = drives;
+						drives_since = now;
+					}
+					else if (drives != app.drives_seen && now - drives_since >= 3s && ui.idle() && !app.scan.busy() && !installing() && !app.uninstall.deleting() &&
+						!app.gd.busy() && !app.caches.busy() && !deferred_launch && !update_quit_at && !data_quit_at)
+					{
+						bool games_gone = false;
+						u32 bit = 1;
+
+						for (const std::string& drive : ps5::hdd0::drive_list())
+						{
+							const bool gone = (app.drives_seen & ~drives & bit) != 0;
+
+							for (const shelf::game_entry& g : app.games)
+							{
+								games_gone |= gone && ps5::hdd0::drive_of(g.path) == drive;
+							}
+
+							bit <<= 1;
+						}
+
+						ps5::log::info("LAUNCHER", "other drives are connected than at the last look for games: games are looked for again");
+
+						if (games_gone)
+						{
+							ui.show_toast(localized_line(ui.language(), "A drive was disconnected: its games are hidden until it is back."), 6.0f);
+						}
+
+						start_scan(app, false);
+						ui.set_scanning(true);
+					}
+
 					// TB10: the PS5SX3 Helper could not be started and a PS3 disc is in the drive.
 					std::string notice;
 
@@ -5085,7 +5379,9 @@ namespace ps5::launcher
 
 				int pins[2];
 				ui.pinned(pins);
+				const auto before_art = clock::now();
 				art.update(dt, ui.art_order(), ui.art_center(), pins);
+				const auto after_art = clock::now();
 
 				painter.begin(static_cast<float>(disp.width()), static_cast<float>(disp.height()));
 				shelf::frame frame;
@@ -5107,8 +5403,13 @@ namespace ps5::launcher
 					}
 				}
 
+				ui.prepare_names(app.atlas);
+				const shelf::text_atlas::work ahead = app.atlas.take_work(); // (made while nothing moves: not what a name that comes up waits for)
+				late.ahead += ahead.glyphs;
+				late.ahead_longest = std::max(late.ahead_longest, ahead.ms);
 				frame.ui = &painter;
 				frame.atlas = &app.atlas;
+				const auto before_draw = clock::now();
 
 				if (!disp.draw(frame))
 				{
@@ -5127,6 +5428,22 @@ namespace ps5::launcher
 					ps5::log::stage("launcher: first frame presented; splash screen hidden (0x%08x)", static_cast<unsigned>(hidden));
 				}
 
+				if (const shelf::text_atlas::work letters = app.atlas.take_work(); now - session_start >= 1s)
+				{
+					const auto ms = [](clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+					const double took = ms(clock::now() - now);
+					late.count += took > late_ms;
+
+					if (took > late.longest)
+					{
+						late.longest = took;
+						late.at = ms(now - session_start) / 1000.0;
+						late.menu = ms(before_draw - now);
+						late.pictures = ms(after_art - before_art);
+						late.letters = letters;
+					}
+				}
+
 				save_state(app, false);
 
 				if (now >= next_flush)
@@ -5143,6 +5460,15 @@ namespace ps5::launcher
 			}
 
 			ps5::log::info("LAUNCHER", "session over after %llu frame(s)", static_cast<unsigned long long>(frames));
+			ps5::log::info("LAUNCHER", "late frames: %llu took more than %.1f ms; the longest %.1f ms, %.1f s after the start: %.1f ms the menu's work (pictures %.1f ms), the rest "
+				"drawing (%d new letter(s) %.1f ms) and waiting for the screen; %d letter(s) made ahead of time, at most %.1f ms in a frame", static_cast<unsigned long long>(late.count), late_ms, late.longest, late.at, late.menu,
+				late.pictures, late.letters.glyphs, late.letters.ms, late.ahead, late.ahead_longest);
+
+			if (account_action)
+			{
+				save_account(); // (left right after Save: waited for here, so that what was typed is kept)
+			}
+
 			// PS5SX3 TB19.7: the friends list's client is let go before a game (its np_handler makes the RPCN client it uses), without waiting: a
 			// sign-in still connecting (RPCS3's connect blocks until the server answers) lets go of it once it returns. The next session signs in
 			// again when the list opens.
@@ -5362,7 +5688,7 @@ namespace ps5::launcher
 				ps5::log::warning("LAUNCHER", "\"%s\" (%s) not started: %s (%s; <root>/flags/nofirmwarecheck starts it all the same)", game.title.c_str(),
 					game.title_id.c_str(), k_no_firmware, ps5::firmware::libraries_status() == ps5::firmware::libraries_state::incomplete ?
 					"the firmware's installation did not finish" : "no PS3 firmware");
-				app.notice = k_no_firmware;
+				app.notice = firmware_problem(app);
 				app.notice_problem = true;
 				continue;
 			}
@@ -5445,18 +5771,20 @@ namespace ps5::launcher
 			// PS5SX3 game tiles: in a tile's process, the run file while the game runs (the PS5 starting the tile's app again right after it is the
 			// way back to the shelf, not a new press); touched from the leave predicate, which run_program polls (savestate boots too).
 			hometile::run_begin(game.key);
-			// PS5SX3 TB23: a disc game's first start: its updates right after its disc's own data, in the boot (ps5_boot_update.h)
-			ps5::bootupdate::set([&app, game](const std::string& id)
+			// PS5SX3 TB23: a disc game's first start: its updates right after its disc's own data (or without any), in the boot (ps5_boot_update.h)
+			ps5::bootupdate::set([&app, game](const std::string& id, bool own_data)
 			{
-				if (id == game.title_id)
+				// (not for a disc without own data when this run has found no update server: the look before the start said so already)
+				if (id == game.title_id && (own_data || !app.packages.no_update_server))
 				{
-					update_game_now(app, game, true);
+					update_game_now(app, game, true, own_data);
 				}
 			});
 			struct boot_update_off
 			{
 				~boot_update_off() { ps5::bootupdate::set({}); }
 			} boot_update_guard;
+			ps5::drivewait::begin();
 			const game_run run = h.run_game(game.path, [&chord, from_drive]()
 			{
 				hometile::run_touch();
@@ -5464,7 +5792,7 @@ namespace ps5::launcher
 			});
 			hometile::run_end();
 			ps5::gameoptions::clear(); // (the next game's boots get only what is handed over for it)
-			const std::string drive_failure = from_drive ? ps5::discplay::failure_text() : std::string();
+			const std::string drive_failure = from_drive ? ps5::discplay::failure_text() : ps5::drivewait::failure_text();
 
 			if (from_drive)
 			{
@@ -5491,7 +5819,7 @@ namespace ps5::launcher
 
 			if (!drive_failure.empty())
 			{
-				// TB15: why a game played from the drive stopped (the disc out, a part of it that did not read), over RPCS3's own words
+				// TB15: why a game played from the drive stopped (the disc out, a part of it that did not read; or its USB drive gone), over RPCS3's own words
 				ps5::log::warning("LAUNCHER", "\"%s\": %s", game.title.c_str(), drive_failure.c_str());
 				app.notice = localized_line(session.language, drive_failure);
 				app.notice_problem = false;
@@ -5514,6 +5842,7 @@ namespace ps5::launcher
 
 		save_state(app, true);
 		ps5::log::stage("launcher: done");
+		leave(app);
 		return true;
 	}
 }

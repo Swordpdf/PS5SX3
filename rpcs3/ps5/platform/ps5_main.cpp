@@ -42,11 +42,14 @@
 #include "ps5/launcher/ps5_launcher_switches.h" // PS5SX3 TB19: Dedicated PPU core
 #include "ps5/platform/ps5_game_options.h" // PS5SX3 TB19: Multithreaded RSX (ps5::mtrsx)
 #include "ps5/platform/ps5_platform.h"
+#include "ps5/platform/ps5_own_files.h"
 #include "ps5/platform/ps5_yml_defaults.h"
 #include "ps5/platform/ps5_yml_retire.h"
 #include "ps5/platform/ps5_firmware.h"
 #include "ps5/platform/ps5_hostprof.h"
+#include "ps5/platform/ps5_guest_state.h"
 #include "ps5/platform/ps5_hangwatch.h"
+#include "ps5/platform/ps5_jit_cache.h"
 #include "ps5/platform/ps5_stop_rules.h"
 #include "ps5/platform/ps5_pkg.h"
 #include "ps5/platform/ps5_llvm_symbols.h"
@@ -71,7 +74,6 @@
 #include "ps5/platform/ps5_test_modes.h"
 #include "ps5/platform/ps5_testbuild.h"
 #include "ps5/platform/ps5_session_report.h"
-#include "ps5/video/ps5_watermark.h"
 #include "ps5/video/ps5_hud.h"
 #include "ps5/video/ps5_hud_layout.h"
 #include "ps5/platform/ps5_toast.h"
@@ -129,6 +131,7 @@ u64 ps5_set_fast_system_time(bool on);
 #include "Emu/system_progress.hpp"
 #include "Emu/system_utils.hpp"
 #include "Emu/Memory/vm.h"
+#include "Emu/Cell/lv2/sys_sync.h" // lv2_obj::ps5_threads_without_turn (AI-assisted)
 #include "Emu/RSX/RSXThread.h"
 #include "Emu/VFS.h"
 #include "Utilities/File.h"
@@ -384,7 +387,6 @@ namespace
 		u32 test_mode_seconds = 0;      // "Test Mode Seconds": the next mode every so many seconds without a touch (0: only the touch pad switches)
 		u32 test_mode_text_seconds = 4; // m75 "Test Mode Text Seconds": the overlay shows the mode that long after each change (0: all the time)
 		bool log_upload = true; // "Log Upload": the previous runs' reports go to the testers' relay (ps5/platform/ps5_session_report.h)
-		bool test_watermark = true; // "Test Watermark": the testing build's number in the corner of every game (ps5/video/ps5_watermark.cpp)
 		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's plain opens of its own SDATA files read them decrypted, except .sdat/.edat ones (sys_fs.cpp)
 		std::string game_data_folder; // PS5SX3 TB14 "Game Data Folder": where dev_hdd0 is (ps5/filesystem/ps5_hdd0.h); empty: the shelf's choice
 		bool bench_notifications = true; // m51 "Bench Notifications": a boot.txt game's frame rate every "Progress Seconds", and each switch to
@@ -776,7 +778,6 @@ namespace
 			read_count(ps5, "Test Mode Text Seconds", s.test_mode_text_seconds, 3600); // m75
 			read_flag(ps5, "Bench Notifications", s.bench_notifications);
 			read_flag(ps5, "SDATA Plain Opens", s.plain_sdata); // m78
-			read_flag(ps5, "Test Watermark", s.test_watermark);
 			read_flag(ps5, "Log Upload", s.log_upload);
 
 			// 2026-10-07: trophies (ps5/platform/ps5_trophies.h).
@@ -1685,39 +1686,6 @@ namespace
 		return !iso_file_decryption::has_key_candidates(path);
 	}
 
-	// True for a disc image shorter than the ISO 9660 volume it holds (its primary volume descriptor, sector 16: the volume's size in
-	// blocks at byte 80, the block size at byte 128): an incomplete copy, whose files near its end cannot be read. TB5: one console's
-	// GTA IV image, whose EBOOT.BIN lay past the end of the file, failed eight boots in a row with an error that did not say so. A hint
-	// for a boot that failed, with both sizes in bytes.
-	bool iso_truncated(const std::string& path, u64& have, u64& need)
-	{
-		if (path.size() < 5)
-		{
-			return false;
-		}
-
-		const std::string ext = path.substr(path.size() - 4);
-
-		if (ext != ".iso" && ext != ".ISO")
-		{
-			return false;
-		}
-
-		const fs::file f(path);
-		u8 pvd[136]{};
-
-		if (!f || f.read_at(16 * 2048, pvd, sizeof(pvd)) != sizeof(pvd) || pvd[0] != 1 || std::memcmp(pvd + 1, "CD001", 5) != 0)
-		{
-			return false;
-		}
-
-		const u64 blocks = u64{pvd[80]} | u64{pvd[81]} << 8 | u64{pvd[82]} << 16 | u64{pvd[83]} << 24;
-		const u64 block_size = u64{pvd[128]} | u64{pvd[129]} << 8;
-		have = f.size();
-		need = blocks * (block_size ? block_size : 2048);
-		return need > have;
-	}
-
 	// A line of boot.txt: a test program (short, must end by itself), with the prefix "game " a game, or with the prefix
 	// "pkg " a PS3 package to install (a game, its update, a licence) before the lines after it. "crash-test <what>"
 	// ends the title on purpose, to see what the crash report says (terminate, throw, abort or bus; see ps5_crash.cpp).
@@ -2051,6 +2019,14 @@ namespace
 		return out;
 	}
 
+	// RPCS3-PS5 (AI-assisted): how many files and modules RPCS3 has compiled of those it compiles now, plus 1; 0 when it compiles nothing.
+	u64 compile_progress()
+	{
+		const u32 files_done = g_progr_fdone.load();
+		const u32 modules_done = g_progr_pdone.load();
+		return files_done < g_progr_ftotal.load() || modules_done < g_progr_ptotal.load() ? u64{1} + files_done + modules_done : 0;
+	}
+
 	// A game on the Null renderer draws nothing, so how it goes is told in notifications: that it booted, when it
 	// first flipped a frame, and the frame rate after that. A frame is one flip of the RSX
 	// (rsx::thread::int_flip_index); the game paces itself by the vertical blank, so at most 60 a second.
@@ -2062,6 +2038,7 @@ namespace
 		static constexpr u32 c_max_compile_toasts = 30;
 		static constexpr double c_quiet_s = 60.0; // no frame at all after this long is worth saying
 		static constexpr double c_compile_period_s = 30.0; // how often the compile progress is said while no frame has flipped
+		static constexpr double c_compile_still_s = 10.0; // later: the picture stands still for so long before it is said
 
 		std::string m_name; // for the notifications
 		clock::time_point m_start;
@@ -2075,6 +2052,9 @@ namespace
 		double m_quiet_next = c_quiet_s;
 		double m_compile_next = 15.0;
 		u32 m_compile_toasts = 0;
+		clock::time_point m_still_since; // the picture stands still since then, or as good as
+		u64 m_still_frames = 0;          // the frames before that
+		double m_still_next = c_compile_still_s;
 
 		static u64 flips()
 		{
@@ -2161,6 +2141,15 @@ namespace
 
 			m_frames = frames;
 
+			// RPCS3-PS5 (AI-assisted): a few frames between two compiles do not count as a picture that moves (Castlevania: Harmony of Despair
+			// compiles for minutes, about 8 s for each library, and shows 5 frames in between): more than one a second do, or more than 20
+			if (!m_first || frames < m_still_frames || static_cast<double>(frames - m_still_frames) > std::min(seconds_between(m_still_since, now), 20.0))
+			{
+				m_still_since = now;
+				m_still_frames = frames;
+				m_still_next = c_compile_still_s;
+			}
+
 			const double since_start = seconds_between(m_start, now);
 
 			if (!m_first)
@@ -2201,6 +2190,15 @@ namespace
 				return;
 			}
 
+			// RPCS3-PS5 (AI-assisted): a game that starts a new part of itself is compiled first, sometimes for minutes, and RPCS3's own note about
+			// it is gone after 20 s. In 13 of 1.0's freeze reports (11 consoles) that was the only stop, and the player left before it was over.
+			if (const double still = seconds_between(m_still_since, now); still >= m_still_next && compile_progress())
+			{
+				m_still_next = still + c_compile_period_s;
+				say(fmt::format("RPCS3 %s: %s. The picture may stand still until this is done; it is needed only once.", m_name, compile_state()),
+					m_compile_toasts++ < c_max_compile_toasts);
+			}
+
 			if (const double window = seconds_between(m_window_start, now); window >= m_period)
 			{
 				const u64 n = frames - m_window_frames;
@@ -2232,6 +2230,12 @@ namespace
 		void fatal(const std::string& what)
 		{
 			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 182)));
+		}
+
+		// The same for a crash right after the game did not find one of its own files (ps5_own_files.h): which one, and what to do. (AI-assisted)
+		void file_missing(const std::string& path)
+		{
+			say(fmt::format("RPCS3 %s: the game's file %s is missing: copy or install the game again", m_name, ascii(ps5::ownfiles::shown(path), 90)));
 		}
 
 		void finish(double secs, bool ended, bool died)
@@ -3116,6 +3120,21 @@ namespace
 	{
 		const std::string path = resolve_boot_path(target.path);
 
+		// (AI-assisted) What the launcher tells the person of a game that is not there ("not found" alone gave no reason): the list of games was made
+		// before the drive was taken off, half of the 74 such starts with 1.0, or before the game's folder was moved, renamed or deleted. (A drive that
+		// just dropped out can still be mounted: it answers with an error of its own then, "Device not configured", not with "Not found".)
+		const auto gone_problem = [&target, &path]() -> const char*
+		{
+			fs::stat_t st{};
+			const std::string drive = ps5::hdd0::drive_of(target.path);
+			const bool error = !drive.empty() && !fs::get_stat(path, st) && fs::g_tls_error == fs::error::unknown;
+			const std::string answer = error ? fmt::format("%s", fs::g_tls_error) : std::string();
+			const bool drive_gone = error || (!drive.empty() && !ps5::hdd0::mounted(drive));
+			ps5::log::info("BOOT", "%s", error ? (drive + " does not answer: " + answer).c_str() : drive_gone ? (drive + ": no drive is connected there").c_str() :
+				"it was moved, renamed or deleted since the last look for games");
+			return drive_gone ? shelf::k_problem_drive_gone : shelf::k_problem_files_gone;
+		};
+
 		if (path.empty() || (!fs::is_file(path) && !fs::is_dir(path)))
 		{
 			ps5::log::error("BOOT", "%s: not found (as %s)", target.path.c_str(), path.empty() ? "an unmounted PS3 path" : path.c_str());
@@ -3125,7 +3144,7 @@ namespace
 				ps5::platform::notify("RPCS3: game not found: " + ascii(target.path));
 			}
 
-			return {"not found", false};
+			return {"not found", false, false, false, 0.0, false, gone_problem()};
 		}
 
 		// PS5SX3 TB19: the previous game's dedicated PPU core, if it did not end through the end of this function
@@ -3134,10 +3153,19 @@ namespace
 		// PS5SX3 TB19: a game that exitspawned and then ended on its own left continuous mode on (only RPCS3's Qt window resets it), so its
 		// stop kept its disc image loaded, and the next disc image's load_iso() was a no-op: the next game booted as the earlier one (TB18.8:
 		// Dragon Age: Origins' installer -> eclipse.self, then The Darkness booted as BLUS30649). Off for this boot, and the image dropped.
+		// (AI-assisted) And when the program it started did not boot, what was meant for that one stayed too (BootGame puts back the arguments, the
+		// disc's folder, /dev_hdd1 and the licence key): with 1.0, 13 later starts on 2 consoles ended "Failed to decrypt content", and on 8
+		// consoles another game ran under the earlier program's title ID, or under none. Kill() of a stopped emulator clears these and no more.
 		if (Emu.ContinuousModeEnabled(true))
 		{
-			ps5::log::info("BOOT", "the previous game had exitspawned (continuous mode was still on): its disc image is unloaded before this boot");
+			ps5::log::info("BOOT", "the previous game had exitspawned (continuous mode was still on): its disc image is unloaded before this boot, and "
+				"what it had handed on to the next program is dropped");
 			unload_iso();
+
+			if (Emu.IsStopped(true))
+			{
+				Emu.Kill(false);
+			}
 		}
 
 		// AI-assisted (2026-11-04): a game's steps may have switched "SPU Reservation Commit", "Stats Seconds", "Inaccurate One-Block Lock"
@@ -3190,8 +3218,9 @@ namespace
 		// /dev_hdd0/game/<ID>/...; RPCS3 finds such a game again through games.yml by that ID, and without it looked in dev_hdd0 only
 		// ("Failed to open executable", then a fatal error restoring the game's open files: GTA IV's EU version from the owner's savestate).
 		std::string savestate_title_id;
+		const bool savestate = path.ends_with(".SAVESTAT") || path.ends_with(".SAVESTAT.zst");
 
-		if (path.ends_with(".SAVESTAT") || path.ends_with(".SAVESTAT.zst"))
+		if (savestate)
 		{
 			const std::string dir = fs::get_parent_dir(path);
 			savestate_title_id = dir.substr(dir.find_last_of('/') + 1);
@@ -3213,6 +3242,19 @@ namespace
 		// PS5SX3 TB8: the patches an earlier program had applied are not this boot's (the session log names this boot's below).
 		ps5::patchdefaults::take_applied();
 
+		// A disc image that is not all there (TB5: one console's GTA IV image, whose EBOOT.BIN lay past the end of the file, failed eight boots in
+		// a row with an error that did not say so; 1.0: 60 starts on 39 consoles). When the EBOOT.BIN is there the game starts, and stops or
+		// crashes where it reads a file that is not (43 reports on 28 consoles). So it is looked at before the start: the log says it at once, and
+		// the screen once the game runs. (AI-assisted)
+		const shelf::image_shortage shortage = target.game && !ps5::discplay::is_image_path(path) ? shelf::image_shortage_of(path) : shelf::image_shortage{};
+
+		if (shortage.need)
+		{
+			ps5::log::warning("BOOT", "%s is %llu of the %llu bytes of its disc: %s", path.c_str(), static_cast<unsigned long long>(shortage.have),
+				static_cast<unsigned long long>(shortage.need), !shortage.files ? "only padding after its last file is missing" :
+				fmt::format("%u file(s) missing or cut, the first %s (an incomplete copy, or one that is still being written)", shortage.files, shortage.first).c_str());
+		}
+
 		if (const game_boot_result result = Emu.BootGame(path, savestate_title_id); result != game_boot_result::no_errors)
 		{
 			const std::string why = fmt::format("%s", result);
@@ -3220,14 +3262,15 @@ namespace
 			// PS5SX3 TB25: not after a boot that read the disc: "Firmware is too old" comes from the image's PARAM.SFO, and "Nothing to boot"
 			// after an install disc's packages went in, so a missing key is not what went wrong (TB24.1: 9 starts of decrypted images without a
 			// key file were told "encrypted, its key is missing" instead of the firmware they need, and the shelf's explanation was left out).
-			const bool no_key = result != game_boot_result::firmware_version && result != game_boot_result::nothing_to_boot && iso_without_key(path);
-			u64 iso_have = 0, iso_need = 0;
-			const bool truncated = iso_truncated(path, iso_have, iso_need);
+			// (Nor for an image whose EBOOT.BIN reads: it is not encrypted. 1.0: 11 failed starts on 7 consoles were told so all the same. AI-assisted)
+			const bool truncated = shortage.files != 0 && result != game_boot_result::firmware_version;
+			const bool no_key = !truncated && result != game_boot_result::firmware_version && result != game_boot_result::nothing_to_boot && iso_without_key(path) &&
+				!shelf::image_program_reads(path);
 
 			if (truncated)
 			{
 				ps5::log::error("BOOT", "%s is %llu bytes, but the disc it holds is %llu bytes: an incomplete copy (copy the disc image again)", path.c_str(),
-					static_cast<unsigned long long>(iso_have), static_cast<unsigned long long>(iso_need));
+					static_cast<unsigned long long>(shortage.have), static_cast<unsigned long long>(shortage.need));
 			}
 
 			if (no_key)
@@ -3242,26 +3285,41 @@ namespace
 				: result == game_boot_result::decryption_error ? shelf::start_error::decryption
 				: result == game_boot_result::invalid_file_or_folder ? shelf::start_error::invalid_file
 				: result == game_boot_result::nothing_to_boot ? shelf::start_error::nothing_to_boot : shelf::start_error::other; // (PS5SX3 TB25)
-			const shelf::start_failure failure = truncated || no_key ? shelf::start_failure{} :
-				shelf::explain_start_failure(path, kind, ps5::firmware::installed_version());
+			// (An incomplete image and a missing key are said by the launcher's message too: until 1.0 it had only RPCS3's words for them. AI-assisted)
+			shelf::start_failure failure = truncated ? shelf::start_failure{shelf::incomplete_image_problem(shortage), {}}
+				: no_key ? shelf::start_failure{shelf::k_problem_image_without_key, {}}
+				: shelf::explain_start_failure(path, kind, ps5::firmware::installed_version());
+
+			// (AI-assisted) What is left of "Invalid file or folder" after all that: a program whose beginning is right and whose rest is zeros, a
+			// filler or noise, from a copy or a download that did not finish (1.0: 7 reports of 4 consoles, "Invalid or unsupported PPU executable
+			// format"; one of them played the game from another copy later). It reads the same when its drive dropped out in the middle (1 report):
+			// then the game is not there now. Neither is said of a savestate or of the disc in the drive.
+			if (kind == shelf::start_error::invalid_file && !savestate && !ps5::discplay::is_image_path(path))
+			{
+				if (!fs::is_file(path) && !fs::is_dir(path))
+				{
+					failure.problem = gone_problem();
+				}
+				else if (failure.problem.empty())
+				{
+					failure.problem = shelf::k_problem_damaged;
+				}
+			}
 
 			if (!failure.log.empty())
 			{
-				// (The firmware: <root>/PS3UPDAT.PUP is installed at a start when it is another version than the installed one; the launcher
-				// installs one from a USB drive or the games folder only while there is none, ps5_launcher_packages.cpp.)
+				// (The firmware: <root>/PS3UPDAT.PUP is installed at a start when it is newer than the installed one; the launcher
+				// installs one from a USB drive or the games folder when it is newer than an installed one before 4.92, ps5_launcher_packages.cpp.)
 				ps5::log::error("BOOT", "%s%s", failure.log.c_str(), kind != shelf::start_error::firmware_too_old ? "" :
-					fmt::format(": a PS3UPDAT.PUP of that version or newer at %s is installed at the next start (one on a USB drive or in the games folder "
-						"only while no firmware is installed)", ps5::firmware::pup_path()).c_str());
+					fmt::format(": a PS3UPDAT.PUP of that version or newer on a USB drive or in the games folder is installed at the launcher's next look for "
+						"games, one at %s at the next start", ps5::firmware::pup_path()).c_str());
 			}
 
 			if (target.game)
 			{
 				// TB7: the key's case says what to do (TB6: one player started an encrypted Redump iso without its key four times in 25 minutes,
 				// the pop-up then said "did not boot: Nothing to boot. No .dkey next to the iso?").
-				ps5::platform::notify(truncated ? fmt::format("RPCS3: the disc image is incomplete (%.1f of %.1f GB): copy it again", iso_have / 1e9, iso_need / 1e9)
-					: no_key ? std::string("RPCS3: this disc image is encrypted and its key is missing: put its .dkey file next to it (any name works)")
-					: !failure.problem.empty() ? "RPCS3: " + ascii(failure.problem, 400)
-					: fmt::format("RPCS3: the game did not boot: %s", ascii(why)));
+				ps5::platform::notify(!failure.problem.empty() ? "RPCS3: " + ascii(failure.problem, 400) : fmt::format("RPCS3: the game did not boot: %s", ascii(why)));
 			}
 
 			const bool stopped = stop_emulator();
@@ -3272,6 +3330,12 @@ namespace
 		ps5::log::stage("booted: title ID '%s', PPU decoder %s, SPU decoder %s, renderer %s", Emu.GetTitleID().c_str(),
 			fmt::format("%s", g_cfg.core.ppu_decoder.get()).c_str(), fmt::format("%s", g_cfg.core.spu_decoder.get()).c_str(),
 			fmt::format("%s", g_cfg.video.renderer.get()).c_str());
+
+		if (shortage.files)
+		{
+			ps5::platform::notify(fmt::format("RPCS3: this disc image is not complete (%.1f of %.1f GB): the game can stop or crash where the rest is missing. Copy it again",
+				shortage.have / 1e9, shortage.need / 1e9));
+		}
 
 		// Which executable runs: a disc game boots its update from /dev_hdd0/game/<ID>/ when one is installed, and patches
 		// (patches/patch.yml, on in config/patch_config.yml) match the executable's hash and the app version.
@@ -3381,6 +3445,7 @@ namespace
 		touch_switch dump_touch{std::chrono::hours(24), std::chrono::milliseconds(u64{s_memdump_seconds} * 1000)};
 		auto freeze_report_at = std::chrono::steady_clock::now() + 10s;
 		u32 fast_clock_checks = 0; // m61
+		u32 fast_path_checks = 0;
 		usz next_timed_dump = 0; // m45
 		const std::string title_id = Emu.GetTitleID();
 
@@ -3724,6 +3789,13 @@ namespace
 						{
 							ps5::log::info("CLOCK", "%s", clock.c_str());
 						}
+
+						// PS5SX3 (AI-assisted, 2026-12-31): what the RSX thread's fast paths did so far, after a minute and then every ten: most games are
+						// closed without the line at the end (below), and only these counts say which of the words act in a game.
+						if (const u32 mask = ps5::rsxfast::g_mask.load(); mask && fast_path_checks++ % 60 == 5)
+						{
+							ps5::log::info("RSX", "fast paths (%s) so far: %s", ps5::rsxfast::text(mask).c_str(), ps5::rsxfast::stats_text().c_str());
+						}
 					}
 
 					// m52: frame dumps at fixed times, and what the bursts written since became.
@@ -3794,7 +3866,21 @@ namespace
 						fatal_frames = progress.frames();
 						ps5::log::error("GAME", "RPCS3 logged a fatal error after %.1f s: %s", std::chrono::duration<double>(now - start).count(), fatal.c_str());
 						ps5::sessionlog::event("RPCS3 logged a fatal error: %s", fatal.c_str()); // m79
-						progress.fatal(fatal);
+
+						// PS5SX3 (AI-assisted, 2026-12-31): a crash because the copy lacks a file (ps5_own_files.h): the file's name says more than an address.
+						const std::string missing = fatal.find("Access violation") != std::string::npos ? ps5::ownfiles::g_watch.just_missed(now) : std::string();
+
+						if (missing.empty())
+						{
+							progress.fatal(fatal);
+						}
+						else
+						{
+							ps5::log::error("GAME", "right before that it looked for a file of its own that is not there: %s (most likely the copy is not complete, or not all "
+								"packages of the game are installed)", missing.c_str());
+							ps5::sessionlog::event("not found right before the fatal error: %s", missing.c_str());
+							progress.file_missing(missing);
+						}
 					}
 				}
 				else if (now - fatal_time >= 5s && progress.frames() == fatal_frames)
@@ -3879,6 +3965,14 @@ namespace
 		if (target.game && (ps5::rsxfast::stats().vtx_single || ps5::rsxfast::stats().vtx_multi))
 		{
 			ps5::log::info("RSX", "vertex copies so far: %s", ps5::rsxfast::vertex_text().c_str());
+		}
+
+		// PS5SX3 (AI-assisted, 2026-12-31): RSXThread.cpp, ps5_idle_page_locks. The last number is the times a game would have read old memory, and
+		// stood still if it waited for what was drawn (Blur, James Bond 007: Blood Stone).
+		if (const auto& c = ps5::rsxmem::g_counters; target.game && c.idle_locks.load())
+		{
+			ps5::log::info("RSX", "page locks carried out while the RSX waited for the game, so far: %llu in %llu waits; the game then read such a page in %llu of them",
+				static_cast<unsigned long long>(c.idle_locks.load()), static_cast<unsigned long long>(c.idle_lock_waits.load()), static_cast<unsigned long long>(c.idle_lock_reads.load()));
 		}
 
 		// ps5sx3-tod-rsx round 6: the texture cache's readbacks (ps5/video/ps5_rsx_fast.h).
@@ -4053,6 +4147,7 @@ namespace
 			}
 		}
 
+		ps5::jit_cache::forget_objects(); // (compiled modules kept in memory for want of a file: the next game makes its own)
 		ps5::mem::log_report("after the program", true);
 		ps5::log::info("FD", "after the program: %s; the game files' pool: %s", ps5::fdlimit::census_text().c_str(), ps5::fdpool::global().stats_text().c_str()); // TB15.3
 		// TB6: what the renderer left (its pipelines, staging and pools go with it; RADV's buffers should be back near the boot's).
@@ -4669,6 +4764,8 @@ int main(int argc, char** argv)
 	ps5::framedump::configure(frontend.frame_dump);
 	ps5::frameprof::configure(frontend.frame_profile);
 	ps5::sessionlog::configure(frontend.session_log); // m79 (also closes the last start's session if it had no end)
+	ps5::hangwatch::set_compile_progress(compile_progress); // a game that waits for RPCS3's compiler is not frozen (AI-assisted)
+	ps5::hangwatch::set_held_up(lv2_obj::ps5_threads_without_turn);
 
 	// PS5SX3 TB19.2: for a game ps5_title_quirks.h lists (Blur) whose frames stop: at 6 s and 30 s the home menu's system commands without
 	// the menu (a tester's in-play freeze ended whenever he opened the menu), and when the stop is right after its start, a restart once at
@@ -4733,6 +4830,7 @@ int main(int argc, char** argv)
 	});
 
 	// m73c: the hang watch (ps5/platform/ps5_hangwatch.h)
+	ps5::hangwatch::set_guest_lines(ps5::gueststate::write);
 	ps5::hangwatch::start(frontend.hang_watch_seconds,
 		[]() -> u64
 		{
@@ -4743,14 +4841,9 @@ int main(int argc, char** argv)
 
 	ps5::rsxfast::set(frontend.rsx_fast);
 	ps5::log::info("RSX", "RSX Fast Paths: %s", ps5::rsxfast::text(frontend.rsx_fast).c_str());
-	ps5::watermark::set_enabled(frontend.test_watermark);
 	ps5::sessionreport::set_enabled(frontend.log_upload);
 	ps5::sessionreport::start_upload();
-#ifdef PS5SX3_NO_WATERMARK
-	ps5::log::info("BUILD", "%s (a build without the watermark; %s)", PS5SX3_TEST_BUILD_LABEL, PS5SX3_TEST_BUILD_TEXT);
-#else
-	ps5::log::info("BUILD", "%s (watermark %s; %s)", PS5SX3_TEST_BUILD_LABEL, frontend.test_watermark ? "on" : "off", PS5SX3_TEST_BUILD_TEXT);
-#endif
+	ps5::log::info("BUILD", "%s (a build without the watermark; %s)", PS5SX3_TEST_BUILD_LABEL, PS5SX3_TEST_BUILD_TEXT); // (the report tools read this line)
 	// The HUD (ps5/video/ps5_hud.cpp): the FPS and RES box is in every game. Only the developer's file and the player's switch take it away; each
 	// game's start says what it shows, "[HUD]" again.
 	ps5::log::info("HUD", "the FPS and RES box is in every game (developer's switch %s%s: %s)",
@@ -5088,6 +5181,12 @@ int main(int argc, char** argv)
 
 	const std::string firmware = utils::get_firmware_version();
 	ps5::log::stage("%s", firmware.empty() ? "PS3 firmware not installed" : ("PS3 firmware " + firmware).c_str());
+
+	if (const std::string modified = ps5::firmware::modified_name(); !modified.empty())
+	{
+		ps5::log::info("FW", "the PS3 firmware is a modified one: %s", modified.c_str());
+	}
+
 	sys_log.always()("%s", firmware.empty() ? "Missing Firmware" : ("Firmware version: " + firmware));
 	ps5::mem::log_report("after Emu.Init()", true);
 

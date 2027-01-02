@@ -1388,14 +1388,16 @@ u64 ps5_prof_begin(ppu_thread& ppu, u64 code)
 
 void ps5_prof_end(ppu_thread& ppu, u64 code, u64 began)
 {
-	const u32 slot = ppu.id & (c_thread_slots - 1);
-	s_current[slot].store(0, std::memory_order_relaxed);
-	s_stage[slot].store(0, std::memory_order_relaxed);
-
+	// Off (as in every game but a profiled one), ps5_prof_begin wrote nothing, so there is nothing to clear: the threads' slots share cache
+	// lines, and a store here after every syscall passed those lines between the cores of all the threads that make syscalls. (AI-assisted)
 	if (!began)
 	{
 		return;
 	}
+
+	const u32 slot = ppu.id & (c_thread_slots - 1);
+	s_current[slot].store(0, std::memory_order_relaxed);
+	s_stage[slot].store(0, std::memory_order_relaxed);
 
 	const u64 ns = now_ns() - began;
 	syscall_counter& c = s_syscalls[code];

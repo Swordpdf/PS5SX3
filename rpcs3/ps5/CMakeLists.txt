@@ -88,7 +88,7 @@ endif()
 # service as a disc image of a virtual device, which Loader/ISO.cpp reads; the launcher starts and ends it).
 target_sources(rpcs3_emu PRIVATE memory/vm_ps5.cpp platform/ps5_emu_fixups.cpp platform/ps5_sampler.cpp platform/ps5_fsprobe.cpp video/ps5_gpuprof.cpp video/ps5_framedump.cpp
     platform/ps5_timing.cpp audio/ps5_audio_mixer_stats.cpp platform/ps5_spu_prof.cpp platform/ps5_test_modes.cpp platform/ps5_jitmap.cpp
-    platform/ps5_savedata_pfd.cpp platform/ps5_frameprof.cpp video/ps5_rsx_fast.cpp platform/ps5_sessionlog.cpp video/ps5_watermark.cpp
+    platform/ps5_savedata_pfd.cpp platform/ps5_frameprof.cpp video/ps5_rsx_fast.cpp platform/ps5_sessionlog.cpp
     video/ps5_hud.cpp platform/ps5_patch_defaults.cpp platform/ps5_patch_rows.cpp platform/ps5_cheats.cpp platform/ps5_cheats_runtime.cpp
     platform/ps5_patch_menu.cpp platform/ps5_patch_switches.cpp video/ps5_cheats_page.cpp video/ps5_xmb_draw.cpp video/ps5_xmb_menu.cpp shelf/shelf_font_data.cpp
     filesystem/ps5_memory_cache.cpp filesystem/ps5_install_writer.cpp platform/ps5_jit_cache.cpp platform/ps5_savestate.cpp
@@ -121,13 +121,7 @@ if(RPCS3_PS5_HOST)
     # The host harness draws the in-game menu without a GPU, for run-tests.sh's pictures of it (video/ps5_xmb_shots.cpp).
     target_sources(rpcs3_emu PRIVATE video/ps5_xmb_shots.cpp)
 endif()
-# The HUD of every game (video/ps5_hud.cpp): the FPS and RES box forced on in the performance overlay. Always built, also with the watermark OFF.
-# The testing build's watermark (video/ps5_watermark.cpp): "PS5SX3 TEST BUILD n" and the Discord link in the middle of every game.
-# OFF builds without it (no overlay, no text in the binary).
-option(RPCS3_PS5_TEST_WATERMARK "Show the testing build's watermark in every game (RPCS3-PS5)" ON)
-if(NOT RPCS3_PS5_TEST_WATERMARK)
-    target_compile_definitions(rpcs3_emu PUBLIC PS5SX3_NO_WATERMARK=1)
-endif()
+# The HUD of every game (video/ps5_hud.cpp): the FPS and RES box forced on in the performance overlay. Always built.
 if(WITH_LLVM)
     # With them, the frontend's LLVM self-test (ps5_llvm_selftest.cpp). Both use LLVM's headers, so they are
     # compiled without RTTI, like Utilities/JITLLVM.cpp (LLVM is built without it).

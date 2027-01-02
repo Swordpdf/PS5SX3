@@ -59,6 +59,12 @@ namespace ps5::launcher
 			return hdd0() + ".ps5sx3-versions/" + id + "/";
 		}
 
+		// The game's PARAM.SFO as it was before the update that goes in now (versions_before_update)
+		std::string sfo_copy(const std::string& id)
+		{
+			return vroot(id) + "PARAM.SFO.before";
+		}
+
 		std::string pin_path(const std::string& id)
 		{
 			return ps5::paths::config_dir() + "game-versions/" + id + ".txt";
@@ -158,6 +164,12 @@ namespace ps5::launcher
 				{
 					missing->push_back(v);
 				}
+			}
+
+			// (an update that was tried after them and did not go in left files too)
+			if (!chain.trying.empty())
+			{
+				out.push_back(shelf::without_originals(shelf::parse_version_files(text_of(list_path(id, chain.trying)))));
 			}
 
 			return out;
@@ -414,6 +426,77 @@ namespace ps5::launcher
 		}
 	}
 
+	bool versions_after_cut(const std::string& title_id)
+	{
+		if (!shelf::standard_title_id(title_id) || !fs::is_file(sfo_copy(title_id)))
+		{
+			return false;
+		}
+
+		const std::string version = read_chain(title_id).trying;
+
+		if (version.empty())
+		{
+			return false;
+		}
+
+		const shelf::version_files list = shelf::parse_version_files(text_of(list_path(title_id, version)));
+		const ps5::pkg::cut cut = ps5::pkg::cut_short(list.content_id, version);
+
+		if (cut == ps5::pkg::cut::too_often)
+		{
+			// (the copy goes, so this is said once)
+			ps5::log::warning(k_tag, "%s %s: PS5SX3 was closed in its installation again and again: it is not tried any more, and its files are not all there "
+				"(Triangle > Game version installs it again)", title_id.c_str(), version.c_str());
+			fs::remove_file(sfo_copy(title_id));
+			return false;
+		}
+
+		if (cut == ps5::pkg::cut::none)
+		{
+			return false;
+		}
+
+		// The game's own files that the update was to write over: without them (its USRDIR/EBOOT.BIN is mostly one) it is no game to the shelf.
+		const shelf::move_result back = shelf::put_back_originals(game_dir(title_id), list.originals, vroot(title_id) + "originals");
+
+		if (!back.ok)
+		{
+			ps5::log::warning(k_tag, "%s %s: PS5SX3 was closed in its installation, and %s could not be put back (%s)", title_id.c_str(), version.c_str(),
+				back.error_path.c_str(), errno_text(back.error_number).c_str());
+		}
+
+		bool changed = false;
+
+		if (!shelf::put_back_sfo(game_dir(title_id) + "/PARAM.SFO", sfo_copy(title_id), changed) || !changed)
+		{
+			return false;
+		}
+
+		ps5::log::info(k_tag, "%s %s: PS5SX3 was closed in its installation: the game counts as %s again, so the update is installed again", title_id.c_str(),
+			version.c_str(), shown(read_sfo(title_id).app_ver).c_str());
+		return true;
+	}
+
+	void versions_after_cuts()
+	{
+		for (const auto& entry : fs::dir(hdd0() + ".ps5sx3-versions/"))
+		{
+			if (entry.is_directory)
+			{
+				versions_after_cut(entry.name);
+			}
+		}
+	}
+
+	ps5::pkg::result no_room_for_update()
+	{
+		ps5::pkg::result r;
+		r.text = "the storage is full";
+		r.no_room = true;
+		return r;
+	}
+
 	version_note versions_before_update(const std::string& title_id, const std::string& path, const std::vector<std::string>& listed)
 	{
 		version_note note;
@@ -432,6 +515,23 @@ namespace ps5::launcher
 			ps5::log::info(k_tag, "%s: %s is not an update into dev_hdd0/game/%s/ (%s): no file list kept", title_id.c_str(), path.c_str(), title_id.c_str(),
 				info.valid ? info.target.c_str() : info.error.c_str());
 			return note;
+		}
+
+		versions_after_cut(title_id);
+		note.sfo_kept = shelf::keep_sfo(game_dir(title_id) + "/PARAM.SFO", sfo_copy(title_id));
+
+		if (const int error = errno; !note.sfo_kept)
+		{
+			// No room for a file of a few KB: the update would not go in, and the game would count as updated all the same. (Another reason than
+			// that does not stop the install; it may well go in.)
+			note.no_room = error == ENOSPC || error == EDQUOT;
+			ps5::log::warning(k_tag, "%s %s: the game's PARAM.SFO could not be copied (%s)%s", title_id.c_str(), info.version.c_str(), errno_text(error).c_str(),
+				note.no_room ? ": the update is not installed now, the game stays as it is" : "");
+
+			if (note.no_room)
+			{
+				return note;
+			}
 		}
 
 		shelf::version_files list;
@@ -487,6 +587,7 @@ namespace ps5::launcher
 		}
 
 		list.originals = note.originals;
+		chain.trying = info.version;
 
 		if (!shelf::write_text(list_path(title_id, info.version), shelf::format_version_files(list)) || !write_chain(title_id, chain))
 		{
@@ -510,6 +611,30 @@ namespace ps5::launcher
 
 	void versions_after_update(const version_note& note, bool installed)
 	{
+		// An update that failed after its PARAM.SFO was written counted as installed: it was never tried again, and the next ones went over its
+		// unfinished files. GTA V (NPEB01283): the drive was full in 01.21's DLC.edat; a day later the game was at 01.27 with that file cut short,
+		// and the game's own check of it (a PPU trap) ended every session.
+		if (note.sfo_kept && installed)
+		{
+			fs::remove_file(sfo_copy(note.title_id));
+		}
+		else if (note.sfo_kept)
+		{
+			bool changed = false;
+			const bool ok = shelf::put_back_sfo(game_dir(note.title_id) + "/PARAM.SFO", sfo_copy(note.title_id), changed);
+
+			if (!ok)
+			{
+				ps5::log::warning(k_tag, "%s %s did not install, and the game's PARAM.SFO from before could not be put back (%s)", note.title_id.c_str(),
+					note.version.c_str(), errno_text(errno).c_str());
+			}
+			else if (changed)
+			{
+				ps5::log::info(k_tag, "%s %s did not install: the game counts as %s again, so the update is tried again at the next start",
+					note.title_id.c_str(), note.version.c_str(), shown(read_sfo(note.title_id).app_ver).c_str());
+			}
+		}
+
 		if (!note.recorded)
 		{
 			return;
@@ -536,6 +661,7 @@ namespace ps5::launcher
 		}
 
 		chain.expect = sfo.there ? sfo.app_ver : "-";
+		chain.trying.clear();
 		write_chain(note.title_id, chain);
 	}
 
@@ -822,6 +948,7 @@ namespace ps5::launcher
 			return res;
 		}
 
+		const game_files_change change; // (its downloads end within a moment of a stop)
 		const shelf::version_plan plan = shelf::plan_version(facts, row);
 		const auto start = std::chrono::steady_clock::now();
 		std::string install_list;
@@ -1229,7 +1356,7 @@ namespace ps5::launcher
 				report(progress);
 			};
 
-			const ps5::pkg::result r = ps5::pkg::install(path, opt);
+			const ps5::pkg::result r = note.no_room ? no_room_for_update() : ps5::pkg::install(path, opt);
 			versions_after_update(note, r.ok);
 			res.changed = true;
 

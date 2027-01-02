@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/platform/ps5_frameprof.h"
+#include "ps5/video/ps5_chip_pieces.h"
+#include "VKCommandStream.h"
 #endif
 
 #include "Utilities/mutex.h"
@@ -480,6 +482,10 @@ namespace vk
 
 	void end_renderpass(const vk::command_buffer& cmd)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// Before the pass ends: the driver joins the barriers that follow a pass, and a number between them would part them
+		ps5_chip_sign(cmd, ps5::chip::g_recorder.end_pass(static_cast<VkCommandBuffer>(cmd)));
+#endif
 		vkCmdEndRenderPass(cmd);
 		g_current_renderpass[cmd] = {};
 	}

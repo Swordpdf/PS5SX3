@@ -28,6 +28,13 @@
 //     they are done first, as on a PS3. So a free the grace holds also waits while SPU functions are being compiled (spu_thread::
 //     g_spu_work_count), at most k_memory_free_compile_wait_ms, then k_memory_free_compile_margin_ms more, and in all at most
 //     k_memory_free_compile_budget_ms a run.
+//   - thread_join_compile_wait (after 1.0): neither reached the cause. In 1.0 at least 56 starts of Alice's AI had to compile the jobs'
+//     programs: 46 crashed (27 consoles), and in ten the game went on without that job ("CanGo Task failed init"). 11 reports whose SPU cache
+//     had them all show neither. The game joins the AsyncManager thread, takes
+//     its end as the end of the three jobs, and frees each job's descriptor and then its block: the first descriptor is gone before the
+//     first sys_memory_free, where TB22 waits, and the job reads the allocator's list pointers instead (SPU HALT at 0x07f44, or a DMA from
+//     address 0 further on). So the wait comes before all of them: the thread that joined the AsyncManager thread goes on once no SPU
+//     program has been compiled for k_thread_join_compile_quiet_ms, at the latest after k_thread_join_compile_wait_ms (sys_ppu_thread.cpp).
 //
 // Copyright (C) 2026 swordpdf
 // SPDX-License-Identifier: GPL-2.0-only
@@ -44,6 +51,17 @@ namespace ps5::quirks
 	// after the halt, never before; in the 11 runs that went on it came from the SPU cache. TB22's wait on a free did not reach it.
 	inline constexpr std::string_view k_spu_first_run_compiled[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428",
 		"BLUS30607", "BLES01265", "NPUB30545", "NPEB00625"};
+
+	// PS5SX3 (AI-assisted): Warhawk, LittleBigPlanet 2 and LittleBigPlanet 3 (discs, downloads, special editions). The first job that uses many SPU
+	// programs the game has not run before takes seconds, because each runs in RPCS3's slow first stage until it is compiled. The RSX gave up the
+	// wait for that job's label after 1 s, and the game stood still for good: 1.0, 14 freezes on 8 consoles (Warhawk 8 of its 9, always at the same
+	// place). Only these: in other games the same time-out is followed by normal play about as often as by a stop, and a longer wait would only
+	// hold those up (32 reports went on, 31 stopped).
+	inline constexpr std::string_view k_waits_for_compiler[] = {
+		"BCAS20015", "BCES00008", "BCUS98117", "NPEA00017", "NPUA80077", // Warhawk
+		"BCAS20113", "BCAS20201", "BCES00850", "BCES01086", "BCES01345", "BCES01346", "BCES01693", "BCES01694", "BCJS30058", "BCUS98245", "BCUS98372",
+		"NPEA00324", "NPEA00437", "NPUA80662", // LittleBigPlanet 2
+		"BCAS20322", "BCES01663", "BCES02068", "BCUS81138", "BCUS98362", "NPEA00515", "NPHA80277", "NPUA81116"}; // LittleBigPlanet 3
 
 	// Ridge Racer Unbounded: the discs (US, EU), the European download and its demo.
 	inline constexpr std::string_view k_fifo_get_past_semaphore_acquire[] = {"BLUS30777", "BLES01341", "NPEB01141", "NPEB90430"};
@@ -67,9 +85,32 @@ namespace ps5::quirks
 		return listed(k_spu_first_run_compiled, title_id);
 	}
 
+	// The RSX's wait for a label is not given up while the game's code is being compiled (nv406e.cpp).
+	constexpr bool waits_for_compiler(std::string_view title_id)
+	{
+		return listed(k_waits_for_compiler, title_id);
+	}
+
 	constexpr bool fifo_get_past_semaphore_acquire(std::string_view title_id)
 	{
 		return listed(k_fifo_get_past_semaphore_acquire, title_id);
+	}
+
+	// PS5SX3 (AI-assisted, 2026-12-31): The Chronicles of Riddick: Assault on Dark Athena (US disc, EU discs) never showed a picture: all 48
+	// starts in the reports of TB6 to 1.0 (25 reports, 10 consoles) end with "Access violation reading location 0x4" in its thread "PS3 GCM Init
+	// thread", 3-9 ms after the main thread started it. That thread calls cellGcmInit and then sets up the game's video memory heap, an object
+	// whose first pointer is still 0. The main thread is in the middle of its own start-up then: it had at most 2.7 ms for it, because it waits
+	// in sys_ppu_thread_start until the new thread (of higher priority) blocks, or 5 ms. It goes on for up to 26 ms more and then goes quiet, as
+	// if it waited for this thread. So the game most likely counts on cellGcmInit taking its time, as on a PS3, and the thread sleeps first.
+	// Not proven: that the main thread sets that pointer. If it does not, the crash stays, k_late_thread_us later.
+	inline constexpr std::string_view k_late_thread_games[] = {"BLUS30156", "BLES00311", "BLES00554"};
+	inline constexpr std::string_view k_late_thread_name = "PS3 GCM Init thread";
+	inline constexpr unsigned k_late_thread_us = 250'000;
+
+	// How long a new PPU thread sleeps before its first instruction, in microseconds (0, as in RPCS3: every other game and every other thread).
+	constexpr unsigned thread_start_hold_us(std::string_view title_id, std::string_view thread_name)
+	{
+		return thread_name == k_late_thread_name && listed(k_late_thread_games, title_id) ? k_late_thread_us : 0;
 	}
 
 	// Alice: Madness Returns: the discs (US, EU) and the downloads (US, EU).
@@ -105,6 +146,43 @@ namespace ps5::quirks
 		return spu_compiles != 0 && waited_ms < k_memory_free_compile_budget_ms && memory_free_grace_holds(title_id, size);
 	}
 
+	// (AI-assisted) The thread whose end Alice takes as the end of its AI's SPU jobs, how long no SPU program may have been compiled before
+	// the join returns, and the longest wait. In the 46 crashed starts of 1.0 the jobs asked for 18-61 programs one after the other: the first 0.1 ms
+	// before to 0.7 ms after the thread's end, never more than 6.1 ms with none being compiled, the last done after 85-525 ms (two consoles
+	// whose compiles all stood still for half a second: 629 and 951 ms). With the programs in the cache it costs the quiet time, once a level.
+	inline constexpr std::string_view k_thread_join_compile_wait_thread = "Kynapse AsyncManager Thread";
+	inline constexpr unsigned k_thread_join_compile_quiet_ms = 50;
+	inline constexpr unsigned k_thread_join_compile_wait_ms = 3000;
+
+	// Whether the thread that joined `thread_name` waits for the SPU compiles: the games of memory_free_grace.
+	constexpr bool thread_join_compile_wait(std::string_view title_id, std::string_view thread_name)
+	{
+		return thread_name == k_thread_join_compile_wait_thread && memory_free_grace(title_id);
+	}
+
+	// Whether that wait is over, `waited_ms` after it began and `quiet_ms` after an SPU program was last being compiled.
+	constexpr bool thread_join_compile_wait_over(unsigned waited_ms, unsigned quiet_ms)
+	{
+		return quiet_ms >= k_thread_join_compile_quiet_ms || waited_ms >= k_thread_join_compile_wait_ms;
+	}
+
+	// PS5SX3 (AI-assisted): Battlefield 3 without its update (1.00 on the discs, 1.01 in the download) needs a faster vblank than the PS3's
+	// 60 Hz. These versions stop for good about 5 s after the game's engine takes over the picture: 43 of 43 reports of 1.0 that got there (22
+	// consoles), and none of the 50 sessions with version 1.09 (21 consoles). They flip at HSYNC and time their frames themselves, 3 % shorter
+	// than two vblanks. The first frame that is early for that waits for its vblank, and the game never goes on after it: 21 of 21 logs that show
+	// where the vblanks are stop at that very one. At 1800 Hz two vblanks are over long before the next frame. Upstream RPCS3 #15116 names 1800 Hz
+	// for this game, and only for version 1.00; Need for Speed: The Run, the same engine with the same wait, stopped the same way at 60 Hz and
+	// goes in-game with it (game_configs/config_BLES01298.yml). Not tried with Battlefield 3 on a console.
+	inline constexpr std::string_view k_battlefield_3[] = {"BLES01275", "BLUS30762", "BLJM60384", "BLAS50380", "NPEB00723", "NPUB30742", "NPJB00202",
+		"NPHB00491"};
+	inline constexpr unsigned k_battlefield_3_vblank_rate = 1800;
+
+	// The vblank rate this version of the game needs, 0 for RPCS3's own. Only the two versions the reports show: 1.09 runs at 60 Hz.
+	constexpr unsigned vblank_rate_needed(std::string_view title_id, std::string_view app_version)
+	{
+		return (app_version == "01.00" || app_version == "01.01") && listed(k_battlefield_3, title_id) ? k_battlefield_3_vblank_rate : 0;
+	}
+
 	// PS5SX3 TB22 (every game): RSX's FIFO recovery (rsx::thread::recover_fifo) gives up with "Dead FIFO commands queue state" when the
 	// 20th recovery comes within a window of the oldest of them (2 s, less with a Driver Wake-Up Delay). TB20: every one of the 24 Dead FIFO
 	// crashes is 21 recoveries in the last 2 s (0-4 earlier in the session); in 7 of them the game still flipped frames to the end (Call of
@@ -138,6 +216,25 @@ namespace ps5::quirks
 	constexpr unsigned spu_mmio_head_start_us(std::string_view title_id, bool raw_spu)
 	{
 		return spu_mmio_delay(title_id) ? k_spu_mmio_delay_us : raw_spu ? k_raw_spu_mmio_head_start_us : 0;
+	}
+
+	// PS5SX3 (AI-assisted, 2026-12-31): the movies of Blitz: The League II (BLUS30203, BLES00397) and NBA Ballers: Chosen One (BLUS30135), which share
+	// an old CRI player. For every movie it starts an SPU program that turns the pictures into RGB (thread group "SPU CnvFrm"). The program reports
+	// once, with one atomic access to the game's memory, and then waits for its first order. Of 83 starts of 1.0 on 26 consoles, all 57 whose SPU
+	// programs came from the cache stood still for good within 3 s, at the first movie; all 26 whose programs had to be compiled first played it
+	// (16 consoles have both), and the next movie of such a run, where there was one, stood still (7 of 7). The program that stands still has made
+	// its report (its block weight says so) and gets no order. In the runs that play it is compiled while it runs and has reported by 0.2-0.3 ms after
+	// the group's start; ready-made it needs a few hundredths of a millisecond. Likely, not proven (the game's code is not in a report): that is before
+	// the game has prepared the memory for the report, which is lost. So the program begins 0.3 ms later. Its report then comes a little later than in
+	// the runs that play and long before the game's first order, which it sends 4 ms after the start at the earliest.
+	inline constexpr std::string_view k_movie_converter_games[] = {"BLUS30203", "BLES00397", "BLUS30135"};
+	inline constexpr std::string_view k_movie_converter_group = "SPU CnvFrm";
+	inline constexpr unsigned k_movie_converter_hold_us = 300;
+
+	// How long an SPU thread of the thread group waits before the first instruction of its program (0: not at all)
+	constexpr unsigned spu_start_hold_us(std::string_view title_id, std::string_view group)
+	{
+		return group == k_movie_converter_group && listed(k_movie_converter_games, title_id) ? k_movie_converter_hold_us : 0;
 	}
 
 	// PS5SX3 TB23 (AI-assisted; the owner, 2026-11-21: "#19987 behind a switch"): upstream RPCS3 #19987, backported by hand with TB22's
@@ -200,7 +297,11 @@ namespace ps5::quirks
 	// for good after 3 when the SPU cache is empty, on every console since TB17.2 (27 of 27 such starts in the reports TB17.2-TB19), while
 	// a start with the cache that run leaves behind goes through: TB18-TB19's second starts built 3600-4300 new SPU programs and played).
 	// TB19's spu_first_run_compiled did not change it (8 of 8 TB19 first starts stopped; no "no LLVM code after 2 s" line in any).
-	inline constexpr std::string_view k_restart_on_start_stall[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428"};
+	// PS5SX3 (AI-assisted, 2026-12-31): and James Bond 007: Blood Stone, the same studio's engine with the same stop: in 1.0's reports 9 of its 10
+	// first starts stopped for good at picture 3 and 0 of 25 later ones; no start that went on stood still for a second at its first 10 pictures.
+	// rsx::thread::ps5_idle_page_locks (RSXThread.cpp) is to end that stop itself; this is for the case that it does not.
+	inline constexpr std::string_view k_restart_on_start_stall[] = {"BLES00759", "BLUS30295", "BLJM60244", "NPEB90250", "NPUB90428", // Blur
+		"BLES01017", "BLUS30289"}; // James Bond 007: Blood Stone
 
 	// At most this many frames flipped, then none for k_start_stall_seconds: Blur stops at 3. TB19.7: 12 s, was 20. In the hang logs of
 	// TB3-TB19.6 (runs of Blur alone), 135 of 143 stops at 10 frames or fewer (142 of them at 3) never flipped a frame again; the earliest
@@ -244,7 +345,30 @@ namespace ps5::quirks
 		return frames <= k_start_stall_max_frames && still_seconds >= k_start_stall_seconds;
 	}
 
-	// PS5SX3 TB19.2: the same games get the home menu's system commands (DRAWING_BEGIN, SYSTEM_MENU_OPEN, BGMPLAYBACK_PLAY, then the closing
+	// After 1.0 (AI-assisted): God of War: Ascension's frames stop for good at its first 3D picture, almost only with an empty SPU cache: a disc's
+	// 01.00 in 50 of 166 first starts and in none of 87 later ones. 1.0's reports have 63 such stops on 62 consoles (52 on 01.00, 4 on 01.12),
+	// all after 611 to 969 frames (the US and Asian discs at about 660, the European at about 910). One of its SPU threads coming late is the
+	// likely cause (SPUCommonRecompiler.cpp spu_llvm_worker). As long as a start still stops there, the game is restarted by itself, as Blur (the
+	// hang watch has written the threads down by then, at 8 s): in the reports the next start of the same version got past this place in 15 of 15
+	// cases. (Two consoles without the game's patches stopped here every time: hence two restarts at the most.) A start that goes on never stands
+	// still there: the 175 that were read have no 4 s without a frame between frames 100 and 1700.
+	inline constexpr std::string_view k_restart_on_first_scene_stall[] = {
+		"BCES01741", "BCES01742", "BCUS98232", "BCAS25016", "BCJS37008", "NPEA00445", "NPUA80918", "NPHA80258"};
+	inline constexpr unsigned long long k_first_scene_min_frames = 400;
+	inline constexpr unsigned long long k_first_scene_max_frames = 1100;
+
+	constexpr bool restart_on_first_scene_stall(std::string_view title_id)
+	{
+		return listed(k_restart_on_first_scene_stall, title_id);
+	}
+
+	constexpr bool first_scene_stall_restart(std::string_view title_id, unsigned long long frames, unsigned still_seconds, unsigned restarts_before)
+	{
+		return restart_on_first_scene_stall(title_id) && frames >= k_first_scene_min_frames && frames <= k_first_scene_max_frames &&
+			still_seconds >= k_start_stall_seconds && restarts_before < k_start_stall_max_restarts;
+	}
+
+	// PS5SX3 TB19.2: Blur's IDs get the home menu's system commands (DRAWING_BEGIN, SYSTEM_MENU_OPEN, BGMPLAYBACK_PLAY, then the closing
 	// three; pad_thread::open_home_menu) without the menu, when their frames stop in play. A tester's Blur (#bugs thread, TB18.4-TB19) froze
 	// in career level 2 every time and came back when the home menu (L1+R1+Touch) was opened, which pauses nothing by default ("Pause
 	// Emulation During Home Menu" off): only those commands reach the game. The in-play stops in the reports have the first start's shape
@@ -253,7 +377,7 @@ namespace ps5::quirks
 	{
 		none,
 		menu_nudge, // the home menu's opening commands, its closing ones k_stall_menu_close_after_ms later
-		restart,    // start_stall_restart
+		restart,    // start_stall_restart, first_scene_stall_restart
 	};
 
 	// At 6 s and 30 s of a stop (the tester's menu was open for seconds: closing 2 s later); for a stop at the start the restart at
@@ -264,6 +388,11 @@ namespace ps5::quirks
 	// What to do at the second `still_seconds` of a stop (the hang watch's stall hook calls it once a second).
 	constexpr stall_step stall_step_at(std::string_view title_id, unsigned long long frames, unsigned still_seconds, unsigned restarts_before)
 	{
+		if (still_seconds == k_start_stall_seconds && first_scene_stall_restart(title_id, frames, still_seconds, restarts_before))
+		{
+			return stall_step::restart;
+		}
+
 		if (!restart_on_start_stall(title_id))
 		{
 			return stall_step::none;
@@ -298,9 +427,113 @@ namespace ps5::quirks
 	// CELL_ENOENT on it. The launcher makes it before the boot of a game folder (ps5_launcher.cpp ensure_disc_empty_dir); a disc image has it.
 	inline constexpr std::string_view k_assassin_iso_games[] = {"BLUS30089", "BLES00158", "BLES00199", "BLES00288", "BLKS20049", "BLJM60046"};
 
+	// PS5SX3 (AI-assisted, 2026-12-31): Prince of Persia (2008, the disc; the same engine) has PS3_GAME/USRDIR/POP0_ISO. Without it the 1.00 ends
+	// itself at once (exit status 1), and the 1.01 takes itself for an installed game, does not find its data in dev_hdd0/game/POP0 and crashes
+	// (read of 0x78 at 0x001059d4). 1.0: all 19 starts without the folder ended so, on 5 consoles; all 42 with it went on, on 20.
+	inline constexpr std::string_view k_pop0_iso_games[] = {"BLUS30214", "BLES00389", "BLES00390"};
+
 	// The empty folder (from the disc's top: PS3_GAME/...) the game `title_id`'s disc has and needs, or "" for none.
 	constexpr std::string_view disc_empty_dir(std::string_view title_id)
 	{
-		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") : std::string_view();
+		return listed(k_assassin_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/ASSASSIN_ISO") :
+			listed(k_pop0_iso_games, title_id) ? std::string_view("PS3_GAME/USRDIR/POP0_ISO") : std::string_view();
 	}
+
+	// PS5SX3 (AI-assisted): Def Jam Icon (the discs, EU and US) plays its films with the firmware's MPEG-2 decoder (libvdec.sprx:lle, as RPCS3
+	// recommends for it). RPCS3 builds a game's own SPU code ahead of time, not the firmware's: at the game's first start about 1,200 programs were
+	// built while the first film (EA's logo) ran, its pictures came six times too slowly, after 11 to 15 of them the game's player stopped, and the
+	// picture stood still for 11 s. 1.0: in 27 of 27 first starts, in none of 21 later ones (the SPU cache has the programs then).
+	inline constexpr std::string_view k_film_decoder_ahead[] = {"BLES00042", "BLUS30024"};
+
+	constexpr bool film_decoder_ahead(std::string_view title_id)
+	{
+		return listed(k_film_decoder_ahead, title_id);
+	}
+
+	// PS5SX3 (AI-assisted): a picture without a single draw call, behind which the game has already queued the next, takes no turn on the
+	// display: no frame limiter, no present, its flip event as ever. Top Spin 4 (the discs and the European download) stops for good at its
+	// first video when the RSX is a second or more behind with such pictures as the video starts: the RSX ends in a jump to itself, the video
+	// thread polls with the lock the main thread waits for. Version 1.00 queues about 61 empty pictures a second while it installs its game
+	// data and 59.5 are shown (the progress bar's own redraws take turns too); frame generation at 60 Hz shows 29.9 of the 60 any start queues.
+	// 1.0: 18 of 18 installing starts (18 consoles) and 6 of 7 others with frame generation at 60 Hz (3 consoles) stopped there; the others went on.
+	inline constexpr std::string_view k_late_empty_flips[] = {"BLUS30427", "BLES00668", "NPEB00830"};
+
+	// The commands of one such picture (both versions of the game): more than that from the flip to PUT is another one, or what comes after them.
+	inline constexpr unsigned k_empty_flip_bytes = 0x5c;
+
+	// `fifo_ahead`: the bytes from the flip command to the FIFO's PUT (a PUT before it, once the game has gone back to the FIFO's start, wraps
+	// to a large number).
+	constexpr bool late_empty_flip(std::string_view title_id, unsigned draw_calls, unsigned fifo_ahead)
+	{
+		return draw_calls == 0 && fifo_ahead > k_empty_flip_bytes && listed(k_late_empty_flips, title_id);
+	}
+
+	// PS5SX3 (AI-assisted): Ridge Racer 7, every release. The game fills two command buffers in turn. A frame ends with a wait for the
+	// game's label 0x800, which the next VBLANK resets, and behind the wait stands the jump into the other buffer: written when the frame there
+	// is handed over (PUT), and overwritten soon after, because the game builds the frame after it over the one the RSX has just left (40 us for
+	// a simple picture, 3 ms for a full one). A PS3's RSX has read the jump long before. RPCS3's RSX thread reads it when it gets there; if it is late
+	// and the new frame is longer than the old one, it finds the middle of that frame instead: "FIFO error" lines and a "Dead FIFO" crash, or it
+	// runs on into the unfinished frame and writes the label for a frame it never drew, and picture and game wait for each other for good.
+	// 1.0: 16 of 121 sessions (14 reports, 8 consoles; three consoles have 11 of them). Upstream RPCS3 #9380, #15880.
+	inline constexpr std::string_view k_frame_end_jump_games[] = {"BCES00009", "BLUS30001", "BLJS10001", "BCAS20001", "BCKS10001", "NPEB00513", "NPUB30457"};
+	inline constexpr unsigned k_frame_end_label = 0x800;
+
+	constexpr bool frame_end_jump_game(std::string_view title_id)
+	{
+		return listed(k_frame_end_jump_games, title_id);
+	}
+
+	// Where the RSX goes on at the end of such a frame. It learns the two buffers from the jumps themselves; once enough of them have come in a
+	// row, anything else behind the wait is what the game has built over the jump, and PUT says into which buffer the jump went.
+	struct frame_end_jumps
+	{
+		static constexpr unsigned none = ~0u;
+		static constexpr unsigned enough = 8;             // jumps in a row
+		static constexpr unsigned buffer_bytes = 0x400000; // the game's buffers are 0x3f0000 bytes long
+
+		unsigned buffer[2]{none, none}; // where they begin
+		unsigned jumps = 0;             // in a row
+
+		constexpr bool known() const { return jumps == enough; }
+
+		// The buffer `address` lies in: the last one that begins before it.
+		constexpr int buffer_of(unsigned address) const
+		{
+			const unsigned into[2]{buffer[0] == none ? none : address - buffer[0], buffer[1] == none ? none : address - buffer[1]};
+			const int nearer = into[1] < into[0];
+			return into[nearer] < buffer_bytes ? nearer : -1;
+		}
+
+		// `word` is what the RSX has read at `position`, directly behind the wait, while PUT was at `put` (somewhere else: at PUT it reads
+		// nothing). Returns where the RSX goes on instead of running it, or `none`: it is the jump, or not known to be anything else.
+		constexpr unsigned next(unsigned position, unsigned put, unsigned word)
+		{
+			// The jumps' two forms (RSX_METHOD_OLD_JUMP_CMD, RSX_METHOD_NEW_JUMP_CMD)
+			const unsigned target = (word & 0xe0000003) == 0x20000000 ? word & 0x1ffffffc : (word & 0xe0000003) == 1 ? word & 0xfffffffc : none;
+
+			if (target != none && put - target < buffer_bytes)
+			{
+				if (target != buffer[0] && target != buffer[1])
+				{
+					// The first two; or the game has other buffers now
+					buffer[0] = buffer[1];
+					buffer[1] = target;
+					jumps = 0;
+				}
+
+				jumps += jumps < enough;
+				return none;
+			}
+
+			const int from = buffer_of(position), to = buffer_of(put);
+
+			if (!known() || from < 0 || to < 0 || from == to)
+			{
+				jumps = 0; // not what this knows
+				return none;
+			}
+
+			return buffer[to];
+		}
+	};
 }

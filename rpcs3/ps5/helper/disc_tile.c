@@ -30,6 +30,8 @@
 
 #include <sqlite3.h>
 
+#include "sys_calls.h"
+
 static const char *const k_ids[DT_NSLOTS] = {DT_ID_0, DT_ID_1, DT_ID_2, DT_ID_3};
 #define DT_PROBE_ID "PPSA99339"      /* not a title: ShadowMount+ asked to uninstall it answers 409 while it is busy, else 404 */
 #define DT_SYS_DISC_IDS "('NPXS40144','NPXS40148','NPXS40149','NPXS40150')" /* the system's "Unsupported Disc" tile and its cousins */
@@ -2739,11 +2741,14 @@ int dt_param_json(const char *in, const char *tid, int slot, const char *title, 
 /* Making a tile                                                       */
 /* ------------------------------------------------------------------ */
 /* PS5SX3's folder mirrored into the tile's: every file hard-linked (no space), a file that does not link copied; not its root (rpcs3*),
- * sce_sys, eboot.bin, sce_module (done apart), hidden names, links. Returns the files that could not be put there. */
-static int mirror(const char *from, const char *to, int depth, int *count) {
+ * sce_sys, eboot.bin, sce_module (done apart), hidden names, links. Version 32: `own`: it belongs to PS5SX3 (helper_title_part, asked at the
+ * top); what does not is linked or left out, never copied. Returns the files that could not be put there. */
+static int mirror(const char *from, const char *to, int depth, int own, int *count) {
     DIR *d = opendir(from);
     if (!d) return 1;
     int failed = 0;
+    struct stat sf, stt;
+    const int apart = depth == 0 && stat(from, &sf) == 0 && stat(to, &stt) == 0 && sf.st_dev != stt.st_dev; /* another drive: nothing links */
     struct dirent *e;
     while ((e = readdir(d)) != NULL && !g_helper_stop && !g_stage_cancel) {
         const char *nm = e->d_name;
@@ -2756,14 +2761,21 @@ static int mirror(const char *from, const char *to, int depth, int *count) {
         if ((size_t)snprintf(a, sizeof(a), "%s/%s", from, nm) >= sizeof(a) || (size_t)snprintf(b, sizeof(b), "%s/%s", to, nm) >= sizeof(b)) continue;
         struct stat st;
         if (lstat(a, &st) != 0) continue;
+        if (depth == 0) {
+            own = helper_title_part(nm, S_ISDIR(st.st_mode), (long long)st.st_size);
+            if (apart && !own) {
+                hlog("disc tile: %s/%s is not PS5SX3's: left out of the tile", from, nm);
+                continue;
+            }
+        }
         if (S_ISDIR(st.st_mode)) {
             if (depth >= 4) continue;
             mkdir(b, 0777);
             chmod(b, 0777);
-            failed += mirror(a, b, depth + 1, count);
+            failed += mirror(a, b, depth + 1, own, count);
         } else if (S_ISREG(st.st_mode)) {
             if (++*count > 50000) break;
-            if (link(a, b) == 0) continue;
+            if (link(a, b) == 0 || !own) continue;
             if (copy_file(a, b) == 0) {
                 chmod(b, 0666);
             } else {
@@ -2924,7 +2936,7 @@ static int fill_folder(const char *dir, int link_mode, int *count, const char **
         }
         closedir(dd);
     }
-    const int missed = ok ? mirror(C->title_dir, dir, 0, count) : 0;
+    const int missed = ok ? mirror(C->title_dir, dir, 0, 1, count) : 0;
     if (missed) hlog("disc tile: %d of PS5SX3's files could not be put into the tile's folder (it runs without them)", missed);
     if (ok && !link_mode) { /* the copy is another eboot.bin than PS5SX3's: the root named */
         char line[600];

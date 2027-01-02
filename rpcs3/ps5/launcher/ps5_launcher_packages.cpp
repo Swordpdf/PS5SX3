@@ -25,6 +25,7 @@
 #include "ps5/platform/ps5_pkg_disc_data.h"
 #include "ps5/platform/ps5_pkg_split.h"
 #include "ps5/platform/ps5_pkg_version.h"
+#include "ps5/platform/ps5_platform.h"
 #include "ps5/platform/ps5_updates.h"
 #include "ps5/shelf/shelf_library.h"
 #include "ps5/shelf/shelf_uninstall.h"
@@ -56,6 +57,9 @@ namespace ps5::launcher
 		// PS5SX3 TB18.1: and when updates found in a folder would take their game past the last version its frame-rate patch fits (the log names
 		// the game, the patch, its versions and the files)
 		constexpr const char* k_fps_folder_held = "Updates found in a folder were left out: they would take their game past the last version its frame-rate patch fits (Triangle > Game version updates it anyway)";
+
+		// ... and when packages are installers for a modified PS3 (ps5::pkg::k_outside): one line for all of them, however many. (AI-assisted)
+		constexpr const char* k_modified_ps3_packages = "Packages made for a modified PS3 (CFW) cannot be installed here and were left out (logs/boot.log names them)";
 
 		// RPCS3's marks of a disc's first start, for the log: dev_hdd0/game/<this>/<ID>_v<APP_VER> (a full-width dollar sign, U+FF04; ps5_pkg_disc_data.cpp)
 		constexpr const char* k_locks_folder = "\xEF\xBC\x84locks/";
@@ -118,12 +122,14 @@ namespace ps5::launcher
 			return dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
 		}
 
-		// Folders that hold a game, or RPCS3's own trees: no packages in them, and possibly thousands of files.
+		// Folders that hold a game, or RPCS3's own trees: no packages in them, and possibly thousands of files. And a drive's recycle bin: a package
+		// deleted on a computer stays there for a while, and PS5SX3 1.0 installed it (Mortal Kombat Komplete Edition, just deleted on the shelf
+		// too, came back in part and ended PS5SX3). (AI-assisted)
 		bool skip_folder(const std::string& folder, const std::string& name)
 		{
 			return name == "dev_hdd0" || name == "dev_hdd1" || name == "dev_flash" || name == "dev_flash2" || name == "dev_flash3" || name == "cache" ||
-				name == "shaders" || name == "logs" || name == "PS3_GAME" || name == "USRDIR" || fs::is_file(folder + "PARAM.SFO") ||
-				fs::is_dir(folder + "PS3_GAME");
+				name == "shaders" || name == "logs" || name == "PS3_GAME" || name == "USRDIR" || lower(name) == "$recycle.bin" ||
+				fs::is_file(folder + "PARAM.SFO") || fs::is_dir(folder + "PS3_GAME");
 		}
 
 		void walk(const std::string& dir, int depth, const std::function<bool()>& stop, std::vector<found_file>& packages, std::vector<found_file>& licences,
@@ -170,7 +176,7 @@ namespace ps5::launcher
 				{
 					licences.push_back(std::move(f));
 				}
-				else if (lower(entry.name) == "ps3updat.pup")
+				else if (lower(entry.name).starts_with("ps3updat") && ends_with_nocase(entry.name, ".pup")) // ("PS3UPDAT (1).PUP": what a browser calls a second download)
 				{
 					pups.push_back(std::move(f)); // the PS3's own place for it on a USB drive is PS3/UPDATE/PS3UPDAT.PUP
 				}
@@ -400,16 +406,23 @@ namespace ps5::launcher
 			return t.info.title.empty() ? stem_of(t.file.name) : t.info.title;
 		}
 
+		// PS5SX3 (AI-assisted, 2026-12-31): a downloaded game's update says so: "Installed Angry Birds Trilogy" was its update of 11 MB alone.
+		std::string kind_for_people(const to_install& t)
+		{
+			return ps5::pkg::psn_game_update(t.info.content_type, t.info.category, t.info.patch, t.info.version) ? std::string("Update") : t.info.kind;
+		}
+
 		// "Grand Theft Auto IV update 1.08", "LittleBigPlanet DLC", "Flower".
 		std::string label_of(const to_install& t)
 		{
 			std::string label = name_for_people(t);
+			const std::string kind = kind_for_people(t);
 
-			if (t.info.kind != "Game")
+			if (kind != "Game")
 			{
-				label += " " + lower(t.info.kind);
+				label += " " + lower(kind);
 
-				if (t.info.kind == "Update" && !t.info.version.empty())
+				if (kind == "Update" && !t.info.version.empty())
 				{
 					label += " " + tidy_version(t.info.version);
 				}
@@ -422,7 +435,7 @@ namespace ps5::launcher
 		std::string detail_of(const to_install& t)
 		{
 			constexpr const char* dot = " \xC2\xB7 ";
-			std::string detail = t.info.kind;
+			std::string detail = kind_for_people(t);
 
 			if (!t.info.version.empty() && t.info.kind != "Licence")
 			{
@@ -824,6 +837,8 @@ namespace ps5::launcher
 	// in (Scan for games installs a PUP found on a USB drive, at its top, in PS3/UPDATE/ or in PKG/, or in the games folder; 4.92 is the version
 	// RPCS3 asks for, and Sony's latest is newer).
 	const char* const k_no_firmware = "This game needs the PS3 firmware, which is not installed: put PS3UPDAT.PUP (4.92 or newer) on a USB drive (or in the games folder) and choose Scan for games";
+	// An installed firmware older than this one is replaced by a newer PUP found there (install_new_packages).
+	constexpr double k_firmware_wanted = 4.92;
 
 	void show_writes(package_progress& progress, const ps5::pkg::write_state& writes)
 	{
@@ -1289,36 +1304,64 @@ namespace ps5::launcher
 
 		// The firmware first, when there is none: games need it (without it RPCS3's on-screen fonts are missing and a game ends at its
 		// first frame). A PUP is only read when it is needed: checking one reads all of its 200 MB.
+		// And when an old one is installed and a newer PUP is there: a disc's own PS3_UPDATE/PS3UPDAT.PUP (1.02 to 4.31) had gone in as the
+		// only one around, and no later one ever took its place, so RPCS3 refused every game that needs more ("Firmware is too old": 161
+		// starts on 46 consoles in 1.0). Which one is newer their headers say; one that did not install is not tried again in this run.
+		// (AI-assisted)
 		std::string firmware_line;
+		const double firmware_now = firmware_installed() ? ps5::updates::version_number(ps5::firmware::installed_version()) : -1.0;
 
-		if (!pups.empty() && !firmware_installed() && !stop())
+		if (!pups.empty() && firmware_now < k_firmware_wanted && !stop())
 		{
-			std::string best, best_version;
+			std::string best, best_version, best_failed;
 
 			for (const found_file& f : pups)
 			{
+				const std::string failed = "pup-failed|" + f.path + "|" + std::to_string(f.size) + "|" + std::to_string(f.mtime);
+
+				if (firmware_now >= 0.0 && (told.contains(failed) ||
+					ps5::updates::version_number(ps5::firmware::pup_version_unchecked(f.path)) <= firmware_now))
+				{
+					continue;
+				}
+
 				std::string error;
 				const std::string version = ps5::firmware::pup_version(f.path, &error);
 
 				if (version.empty())
 				{
+					told.insert(failed);
+
 					if (told.insert("pup|" + f.path + "|" + error).second)
 					{
-						ps5::log::warning("FW", "%s is not a usable PS3 firmware file: %s", f.path.c_str(), error.c_str());
+						ps5::log::warning("FW", "%s is not a usable PS3 firmware file: %s (%s)", f.path.c_str(), error.c_str(), ps5::firmware::look_of(f.path).c_str());
+						firmware_line = shelf::k_problem_bad_firmware_file; // (unless another one can be used)
 					}
 
 					continue;
 				}
 
-				if (best.empty() || ps5::updates::version_number(version) > ps5::updates::version_number(best_version))
+				// (AI-assisted) Of two with one number Sony's own ("4.93"), not a modified one ("4.93.2 HFW").
+				const double number = ps5::updates::version_number(version), best_number = ps5::updates::version_number(best_version);
+
+				if (best.empty() || number > best_number || (number == best_number && version.size() < best_version.size()))
 				{
 					best = f.path;
 					best_version = version;
+					best_failed = failed;
 				}
 			}
 
+			pass.bad_pup = best.empty();
+
 			if (!best.empty())
 			{
+				if (firmware_now >= 0.0)
+				{
+					ps5::log::info("FW", "PS3 firmware %s is installed and %s holds %s: it is installed over it", ps5::firmware::installed_version().c_str(),
+						best.c_str(), best_version.c_str());
+				}
+
 				package_progress progress;
 				progress.active = true;
 				progress.index = 1;
@@ -1339,15 +1382,27 @@ namespace ps5::launcher
 				};
 
 				std::string error;
-				firmware_line = ps5::firmware::install_from(best, opt, &error) ? "Installed PS3 firmware " + best_version :
-					"The PS3 firmware did not install: " + error;
+				const bool installed = ps5::firmware::install_from(best, opt, &error);
+				firmware_line = installed ? "Installed PS3 firmware " + best_version : "The PS3 firmware did not install: " + error;
+
+				if (!installed)
+				{
+					told.insert(best_failed);
+				}
+
 				report(package_progress{});
 			}
 		}
 
-		// The licences first: a PSN game installs without its licence, but it starts only with it.
+		// The licences first: a PSN game installs without its licence, but it starts only with it. (So a game's start waits for all of them; the
+		// title's end does not: a collection of thousands takes half a minute.)
 		for (const found_file& f : licence_files)
 		{
+			if (ps5::platform::exit_requested())
+			{
+				break;
+			}
+
 			bool copied = false;
 			std::string error;
 
@@ -1399,6 +1454,7 @@ namespace ps5::launcher
 		std::map<std::string, cached> now;
 		std::vector<to_install> todo;
 		std::vector<std::string> problems; // what to say about packages that cannot be installed at all
+		bool told_modified = false;        // ... of them, some are made for a modified PS3
 
 		for (const found_file& f : packages)
 		{
@@ -1434,6 +1490,8 @@ namespace ps5::launcher
 				if (told.insert("bad|" + f.path + "|" + std::to_string(f.size) + "|" + std::to_string(f.mtime)).second)
 				{
 					ps5::log::info("PKG", "%s: %s: left alone", f.path.c_str(), c.info.error.c_str());
+
+					told_modified |= c.info.error == ps5::pkg::k_outside;
 
 					// A PS3 package that does not read (damaged, a part missing) is worth saying on the screen; another console's is not.
 					// TB22.2: nor is a package in parts that misses some (ps5_pkg_split.h).
@@ -1572,8 +1630,9 @@ namespace ps5::launcher
 			};
 
 			// PS5SX3 TB15.3: an update's file list recorded first, for Game version (ps5_launcher_versions.h)
+			const game_files_change change(t.info.kind == "Update" || (t.info.title_id.size() == 9 && fs::is_file(rpcs3::utils::get_hdd0_game_dir() + t.info.title_id + "/PARAM.SFO")));
 			const version_note note = t.info.kind == "Update" ? versions_before_update(t.info.title_id, t.file.path, {}) : version_note{};
-			const ps5::pkg::result r = ps5::pkg::install(t.file.path, opt);
+			const ps5::pkg::result r = note.no_room ? no_room_for_update() : ps5::pkg::install(t.file.path, opt);
 			versions_after_update(note, r.ok && !r.skipped);
 
 			if (r.ok)
@@ -1596,6 +1655,26 @@ namespace ps5::launcher
 			}
 
 			pass.failed++;
+
+			// (AI-assisted) What it had written goes now, not at the end of the look for games: until then the storage was full for the packages after
+			// it, for the updates, and for whatever PS5SX3 had to write itself.
+			if (r.no_room)
+			{
+				pass.no_room = true;
+				ps5::pkg::empty_partials(stop);
+			}
+
+			// (AI-assisted) An installer for a modified PS3 is remembered as a file that cannot be used, so that it is not tried again at every start
+			// (a build that can install them has to raise k_cache_header, then every file is read again).
+			if (r.outside)
+			{
+				ps5::pkg::info& i = now[t.file.path].info;
+				i.valid = false;
+				i.error = r.text;
+				save_cache(now);
+				told_modified |= told.insert("bad|" + t.file.path + "|" + std::to_string(t.file.size) + "|" + std::to_string(t.file.mtime)).second;
+				continue;
+			}
 
 			if (told.insert("failed|" + t.file.path + "|" + r.text).second)
 			{
@@ -1628,7 +1707,7 @@ namespace ps5::launcher
 			// One game's packages (a run of updates, say) are said as one: "Installed LittleBigPlanet updates 1.19 to 1.30".
 			const std::string& name = name_for_people(*installed_packages.front());
 			const bool one_game = std::all_of(installed_packages.begin(), installed_packages.end(), [&](const to_install* t) { return name_for_people(*t) == name; });
-			const bool all_updates = std::all_of(installed_packages.begin(), installed_packages.end(), [](const to_install* t) { return t->info.kind == "Update"; });
+			const bool all_updates = std::all_of(installed_packages.begin(), installed_packages.end(), [](const to_install* t) { return kind_for_people(*t) == "Update"; });
 
 			if (one_game && all_updates)
 			{
@@ -1653,6 +1732,11 @@ namespace ps5::launcher
 		if (!problems.empty())
 		{
 			add(problems.size() == 1 ? problems.front() : fmt::format("%zu files are not usable packages (logs/boot.log names them)", problems.size()));
+		}
+
+		if (told_modified)
+		{
+			add(k_modified_ps3_packages);
 		}
 
 		if (pass.licences)

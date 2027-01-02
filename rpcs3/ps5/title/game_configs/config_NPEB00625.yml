@@ -1,0 +1,12 @@
+# Alice: Madness Returns (NPEB00625, the European download). Shipped with the title: the launcher writes these into the game's custom
+# configuration, with the options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
+# The same settings as the discs (config_BLES01265.yml has the reasons): without accurate RSX reservation access the game's RSX command
+# stream waits for good on GCM label 248 (0x60300F80), which stays one short.
+# After 1.0 (AI-assisted): RPCS3's config database has no entry for this edition, so it ran without them. Reports of 1.0: 10 of its 14
+# sessions (5 of 7 consoles) froze with that label one short, in 51 minutes of play; the other editions, with the setting, 2 of 130 sessions
+# (55 consoles) in 1,259 minutes.
+Core:
+  Accurate RSX reservation access: true  # required
+Video:
+  # The config database's other setting for the game; not required (no report ties the hang to it alone).
+  Write Color Buffers: true

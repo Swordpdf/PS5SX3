@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -39,7 +40,7 @@ namespace shelf
 		const color k_amber{1.0f, 0.78f, 0.36f, 0.96f};
 
 		const char* k_tab_names[] = {"Library", "Recent", "Favorites", "Settings"};
-		// The account page's keyboard: Triangle switches the letters to capitals. The last row (PS5SX3 PR #3 review) has the symbols
+		// The account page's keyboard: Triangle switches the letters to capitals (rpcn_key). The last row (PS5SX3 PR #3 review) has the symbols
 		// passwords often use.
 		constexpr std::array<std::string_view, 5> k_rpcn_keys = {
 			"1234567890-_",
@@ -49,6 +50,45 @@ namespace shelf
 			"!$%&*()~^,;'",
 		};
 		constexpr int k_rpcn_key_columns = 12;
+
+		// The character a key types. With the capitals nine keys of symbols change too, as they do with Shift: a password made on a PC may have any
+		// character of a PC's keyboard, and { } < > | \ " ` and the space could not be typed. (Not - and _: a username has them, in capitals too.)
+		// (AI-assisted)
+		constexpr char rpcn_key(int x, int y, bool upper)
+		{
+			constexpr std::string_view symbols = "[],.?/'~^";
+			constexpr std::string_view shifted = "{}<>|\\\"` ";
+			const char c = k_rpcn_keys[static_cast<size_t>(y)][static_cast<size_t>(x)];
+
+			if (upper && c >= 'a' && c <= 'z')
+			{
+				return static_cast<char>(c - 'a' + 'A');
+			}
+
+			const size_t i = upper ? symbols.find(c) : std::string_view::npos;
+			return i == std::string_view::npos ? c : shifted[i];
+		}
+
+		static_assert([]()
+		{
+			for (char c = ' '; c <= '~'; c++)
+			{
+				bool typed = false;
+
+				for (int key = 0; key < static_cast<int>(k_rpcn_keys.size()) * k_rpcn_key_columns; key++)
+				{
+					typed |= rpcn_key(key % k_rpcn_key_columns, key / k_rpcn_key_columns, false) == c || rpcn_key(key % k_rpcn_key_columns, key / k_rpcn_key_columns, true) == c;
+				}
+
+				if (!typed)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}(), "the account page's keyboard types every printable ASCII character");
+
 		// The account page's rows: server, username, password, token, DNS server (PS5SX3 TB19.7), secondary DNS (TB23), save, test, friends
 		// (TB19.7), back. The first k_rpcn_fields are typed on the keyboard.
 		constexpr int k_rpcn_rows = 10;
@@ -100,6 +140,12 @@ namespace shelf
 
 		// What the row and the page say when the libraries cannot be chosen. localize() finds their French by these very texts.
 		constexpr const char* k_libs_missing = "The PS3 firmware is not installed. Put PS3UPDAT.PUP on a USB drive (or in the games folder) and choose Scan for games.";
+		// ... and where the file comes from, after it on the empty library page. (AI-assisted)
+		constexpr const char* k_firmware_source = "Sony offers that file on playstation.com: it is the PS3 system software update.";
+		// The last line of the places the empty library page lists (after the first two or three of them). (AI-assisted)
+		constexpr const char* k_or_usb_top = "or at the top of a USB drive";
+		// Before the names of the disc images there that are no PS3 game's, and of archives. (AI-assisted)
+		constexpr const char* k_unreadable_images = "Found, but not readable as a PS3 game";
 		constexpr const char* k_libs_incomplete = "The PS3 firmware is incomplete. Put PS3UPDAT.PUP in RPCS3's Files folder (Settings, About) and restart RPCS3.";
 		// PS5SX3 TB9 (the owner: the shelf's choices win): not a reason any more but a note under the help of every row of the options sheet (and on
 		// the libraries page): the options chosen go over such a file when the game boots (shelf_state.h, options_over_own_config).
@@ -1189,6 +1235,7 @@ namespace shelf
 	void ui::set_games(const std::vector<game_entry>* games)
 	{
 		m_games = games;
+		m_names_ready.assign(games ? games->size() : 0, 0);
 		m_art.set_games(games);
 		m_sorted.clear();
 		// (TB10: the disc's game is an index in the old list: none until the program gives the disc again)
@@ -1526,6 +1573,43 @@ namespace shelf
 		}
 
 		return 0;
+	}
+
+	void ui::prepare_names(text_atlas& atlas)
+	{
+		constexpr int ahead = 12; // (what the art cache asks the tiles for)
+
+		if (!m_games || !idle() || m_cat_x.t < 1.0f || std::fabs(m_xmb_scroll.target - m_xmb_scroll.x) > 0.01f)
+		{
+			return;
+		}
+
+		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+		const std::vector<int>& order = art_order();
+		const int center = art_center();
+
+		for (int i = 0; i <= 2 * ahead; i++)
+		{
+			const int pos = center + (i % 2 ? (i + 1) / 2 : -(i / 2)); // the nearest first: 0, 1, -1, 2, -2, ...
+
+			if (pos < 0 || pos >= static_cast<int>(order.size()) || m_names_ready[static_cast<size_t>(order[static_cast<size_t>(pos)])])
+			{
+				continue;
+			}
+
+			// The faces draw_xmb_item draws a game's row in: its name, the focused one's, and the line under that one.
+			const size_t game = static_cast<size_t>(order[static_cast<size_t>(pos)]);
+			const game_entry& g = (*m_games)[game];
+			const std::string line = g.problem.empty() ? game_line(g, "  ·  ") : problem_text(g.problem);
+
+			if (!atlas.warm(face::semibold, g.title.c_str(), until) || !atlas.warm(face::display_bold, g.title.c_str(), until) ||
+				!atlas.warm(face::medium, line.c_str(), until))
+			{
+				return; // (the rest in the next frames)
+			}
+
+			m_names_ready[game] = 1;
+		}
 	}
 
 	const game_entry* ui::current() const
@@ -2659,12 +2743,7 @@ namespace shelf
 
 				if (pressed(button::cross) && value->size() < limit)
 				{
-					char c = k_rpcn_keys[static_cast<size_t>(m_rpcn_key_y)][static_cast<size_t>(m_rpcn_key_x)];
-					if (m_rpcn_shift && c >= 'a' && c <= 'z')
-					{
-						c = static_cast<char>(c - 'a' + 'A');
-					}
-					value->push_back(c);
+					value->push_back(rpcn_key(m_rpcn_key_x, m_rpcn_key_y, m_rpcn_shift));
 					m_sounds.push_back(sound::tick);
 				}
 
@@ -4817,14 +4896,19 @@ namespace shelf
 					}
 
 					p.fill(key, 10.0f, selected ? color(0.957f, 0.965f, 0.98f, 0.96f) : color(1, 1, 1, 0.10f));
-					char ch[2] = {k_rpcn_keys[static_cast<size_t>(ky)][static_cast<size_t>(kx)], 0};
+					const char ch[2] = {rpcn_key(kx, ky, m_rpcn_shift), 0};
+					const color ink = selected ? k_ink : k_text_hi;
 
-					if (m_rpcn_shift && ch[0] >= 'a' && ch[0] <= 'z')
+					if (ch[0] == ' ')
 					{
-						ch[0] = static_cast<char>(ch[0] - 'a' + 'A');
+						// The space's sign, a flat bracket open at the top (the fonts have none).
+						p.fill({key.cx() - 10.0f, key.cy(), 2.0f, 8.0f}, 0.0f, ink);
+						p.fill({key.cx() - 10.0f, key.cy() + 6.0f, 20.0f, 2.0f}, 0.0f, ink);
+						p.fill({key.cx() + 8.0f, key.cy(), 2.0f, 8.0f}, 0.0f, ink);
+						continue;
 					}
 
-					p.text_mid(face::semibold, ch, key.cx(), key.cy() + 1.0f, 21.0f, selected ? k_ink : k_text_hi, align::center);
+					p.text_mid(face::semibold, ch, key.cx(), key.cy() + 1.0f, 21.0f, ink, align::center);
 				}
 			}
 
@@ -5342,6 +5426,25 @@ namespace shelf
 		}
 
 		p.pop_alpha();
+	}
+
+	// What the empty library page says first while the PS3 firmware is missing: why, what to do, and where the file comes from. (AI-assisted)
+	std::string ui::firmware_missing_text() const
+	{
+		return (m_firmware_bad_file.empty() ? localize(k_libs_missing) + " " : localize(m_firmware_bad_file) + ". ") + localize(k_firmware_source);
+	}
+
+	// The files found that are no PS3 game (disc images, archives), on the same page: two names, and that there are more. (AI-assisted)
+	std::string ui::unreadable_images_text() const
+	{
+		std::string names;
+
+		for (size_t i = 0; i < m_unreadable_images.size() && i < 2; i++)
+		{
+			names += (i ? ", " : "") + m_unreadable_images[i];
+		}
+
+		return localize(k_unreadable_images) + formats(language()).colon + names + (m_unreadable_images.size() > 2 ? ", …" : "");
 	}
 
 	void ui::draw_empty(painter& p, float a)
@@ -10326,6 +10429,28 @@ namespace shelf
 			line(ring_box.cy() - 8.0f, [&] { p.text_shadowed(face::display_bold, title, tx, ring_box.cy() + 2.0f, 30.0f, k_white, align::left, -0.3f); });
 			float y = ring_box.cy() + 40.0f;
 
+			if (!m_folder && !m_scanning && m_firmware_missing)
+			{
+				for (const std::string& firmware_line : p.wrap(face::medium, firmware_missing_text(), 21.0f, 900.0f, 4))
+				{
+					line(y, [&] { p.text_mid(face::medium, firmware_line, tx, y, 21.0f, k_amber); });
+					y += 31.0f;
+				}
+
+				y += 8.0f;
+			}
+
+			if (places && !m_unreadable_images.empty())
+			{
+				for (const std::string& images_line : p.wrap(face::medium, unreadable_images_text(), 21.0f, 900.0f, 2))
+				{
+					line(y, [&] { p.text_mid(face::medium, images_line, tx, y, 21.0f, k_amber); });
+					y += 31.0f;
+				}
+
+				y += 8.0f;
+			}
+
 			for (const std::string& body_line : p.wrap(face::regular, body, 21.0f, 900.0f, 4))
 			{
 				line(y, [&] { p.text_mid(face::regular, body_line, tx, y, 21.0f, k_text_mid); });
@@ -10336,11 +10461,13 @@ namespace shelf
 			{
 				y += 8.0f;
 
-				for (size_t i = 0; i < m_places.size() && i < 4; i++)
+				for (size_t i = 0; i < m_places.size() && i < (m_firmware_missing ? 2 : 3); i++)
 				{
 					line(y, [&] { p.text_mid(face::medium, m_places[i], tx, y, 21.0f, k_text_hi); });
 					y += 31.0f;
 				}
+
+				line(y, [&] { p.text_mid(face::medium, localize(k_or_usb_top), tx, y, 21.0f, k_text_hi); });
 			}
 
 			p.pop_alpha();
@@ -10407,8 +10534,19 @@ namespace shelf
 		if (grow > 0.02f && !sub.empty())
 		{
 			const bool problem = it.kind == xmb_kind::game && !(*m_games)[static_cast<size_t>(it.index)].problem.empty();
+			float sub_y = box.cy() + 22.0f * grow;
 			p.push_alpha(grow);
-			p.text_mid(face::medium, p.fit(face::medium, sub, 20.0f, max_w), tx, box.cy() + 22.0f * grow, 20.0f, problem ? k_amber : sub_color);
+
+			// A game that cannot start says why in full, on up to three lines: such a line ends with what to do about it, and one line cut
+			// that off in every language ("... put PS3UPDAT.PUP (4.92 or newer) on a USB drive (or in th..."). (AI-assisted)
+			const std::vector<std::string> lines = problem ? p.wrap(face::medium, sub, 20.0f, max_w, 3) :
+				std::vector<std::string>{p.fit(face::medium, sub, 20.0f, max_w)};
+
+			for (size_t i = 0; i < lines.size(); i++)
+			{
+				sub_y += i ? 28.0f : 0.0f;
+				p.text_mid(face::medium, lines[i], tx, sub_y, 20.0f, problem ? k_amber : sub_color);
+			}
 
 			// PS5SX3 friends step 2: a friend's About me under what they are doing.
 			if (it.kind == xmb_kind::friend_entry)
@@ -10421,10 +10559,11 @@ namespace shelf
 			}
 
 			// TB13: a game running on a configuration file of its own: its recommended settings are off, and Triangle restores them.
-			if (it.kind == xmb_kind::game && (*m_games)[static_cast<size_t>(it.index)].own_config)
+			// (Under a reason of three lines it would run into the next game's name.)
+			if (it.kind == xmb_kind::game && (*m_games)[static_cast<size_t>(it.index)].own_config && lines.size() < 3)
 			{
 				p.text_mid(face::medium, p.fit(face::medium, localize("Your own settings: recommended settings are off · Triangle to restore"), 20.0f, max_w), tx,
-					box.cy() + 22.0f * grow + 30.0f, 20.0f, k_amber);
+					sub_y + 30.0f, 20.0f, k_amber);
 			}
 
 			p.pop_alpha();
@@ -10746,7 +10885,7 @@ namespace shelf
 				"The disc is being copied to the console: it can be played when the copy is done.");
 			break;
 		case disc_view::state::needs_key:
-			text = localize("This disc needs its disc key") + formats(language()).colon + m_disc.key_name;
+			text = localize("This disc needs its disc key") + formats(language()).colon + (m_disc.key_any ? m_disc.folder : m_disc.key_name);
 			break;
 		default:
 			text = disc_error_text();
@@ -11114,6 +11253,16 @@ namespace shelf
 			break;
 		}
 		case disc_view::state::needs_key:
+			if (m_disc.key_any)
+			{
+				// (AI-assisted, helper 32) what a disc key is, and where to put it: any name does. Under it the disc's title and ID, which the key's
+				// game and region have to be.
+				para("A PS3 disc is encrypted and needs its disc key: a small .dkey file, which Redump lists for each game and region. Put it in the games folder or at the top of a USB drive, under any name. It is found by itself; the disc can stay in.");
+				whole(m_disc.folder);
+				whole(localize("Folder") + colon + m_disc.games_dir);
+				break;
+			}
+
 			para(m_disc.asking ? "Put its disc key in the games folder under one of these names. Then choose to play it from the disc or copy it; the disc can stay in." :
 				m_disc.play_chosen ? "Put its disc key in the games folder under one of these names. The game can be played from the disc when the file is there; the disc can stay in." :
 				"Put its disc key in the games folder under one of these names. The copy starts by itself when the file is there; the disc can stay in.");
@@ -11129,7 +11278,8 @@ namespace shelf
 			}
 			else if (e == disc_error::key_wrong)
 			{
-				para("Check that the disc key file is this disc's (the same game and region), then put the disc in again.");
+				para(m_disc.key_any ? "Check that the disc key file is this disc's (the same game and region). Once the right one is there, the disc goes on by itself." :
+					"Check that the disc key file is this disc's (the same game and region), then put the disc in again.");
 				whole(m_disc.key_name);
 			}
 			else if (e == disc_error::key_unreadable)
@@ -11188,6 +11338,18 @@ namespace shelf
 			break;
 		default:
 			break;
+		}
+
+		// (AI-assisted) The PS3 firmware is needed for the disc too: said here at once, not when its key is there and the game is started (1084
+		// consoles with 1.0 had a disc waiting for its key and no firmware; the disc's lines spoke of the key alone).
+		if (m_firmware_missing && (m_disc.st == disc_view::state::needs_key || m_disc.st == disc_view::state::ready))
+		{
+			if (warn_from)
+			{
+				*warn_from = lines.size();
+			}
+
+			para(m_firmware_bad_file.empty() ? std::string_view(k_libs_missing) : std::string_view(m_firmware_bad_file));
 		}
 
 		return lines;
@@ -13292,6 +13454,7 @@ namespace shelf
 		m_upd_card.target = 0.0f;
 		show_toast(why == update_failure::no_loader ? localize("No ELF loader answered on port 9021: installing an update needs a jailbreak with an ELF loader. Nothing was changed.") :
 			why == update_failure::no_installer ? localize("The installer is not in PS5SX3's folder (PS5SX3-Installer.elf): install the update by hand.") :
+			why == update_failure::elsewhere ? localize("Updates go to /data/homebrew/PPSA99303, but this PS5SX3 runs from another folder: copy the new version's files over the old ones in that other folder by hand.") :
 			format_text(formats(language()).update_start_failed, detail.c_str()), 9.0f);
 		m_sounds.push_back(sound::denied);
 	}
@@ -14051,7 +14214,8 @@ namespace shelf
 	{
 		if (pl.current && !m_gd.root_missing)
 		{
-			return m_gd.missing ? localize("Not connected") : localize("In use") + "  ·  " + size_text(m_gd.current_bytes);
+			// (AI-assisted, 2026-12-31: no figure while a size is not known yet, here and below: with very many files that takes minutes)
+			return m_gd.missing ? localize("Not connected") : localize("In use") + (m_gd.current_bytes ? "  ·  " + size_text(m_gd.current_bytes) : std::string());
 		}
 
 		if (!pl.there)
@@ -14062,7 +14226,7 @@ namespace shelf
 		// TB15: all of PS5SX3's data is here (the game data elsewhere)
 		if (pl.root_here && !m_gd.root_missing)
 		{
-			return localize("PS5SX3 data") + "  ·  " + size_text(m_gd.root_bytes);
+			return localize("PS5SX3 data") + (m_gd.root_bytes ? "  ·  " + size_text(m_gd.root_bytes) : std::string());
 		}
 
 		if (pl.kind == game_data_place::fs::fat32)
@@ -14481,7 +14645,8 @@ namespace shelf
 				const gd_choice c = choices[static_cast<size_t>(i)];
 				label = localize(c == gd_choice::move ? "Move my game data" : c == gd_choice::empty ? "Start empty" : c == gd_choice::move_all ? "Move everything" :
 					"Use the console's storage");
-				value = c == gd_choice::move && !m_gd.missing ? size_text(m_gd.current_bytes) : c == gd_choice::move_all ? size_text(m_gd.root_bytes) : std::string();
+				const uint64_t bytes = c == gd_choice::move && !m_gd.missing ? m_gd.current_bytes : c == gd_choice::move_all ? m_gd.root_bytes : 0;
+				value = bytes ? size_text(bytes) : std::string();
 				dim = (c == gd_choice::move && (m_gd.missing || !gd_move_fits())) || (c == gd_choice::move_all && (!gd_all_fits() || !m_gd.root_why_not.empty()));
 			}
 			else if (rows[static_cast<size_t>(i)] < 0)

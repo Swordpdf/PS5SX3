@@ -3,9 +3,16 @@
 
 #include "Emu/RSX/Utils/algorithm.hpp"
 #include "Emu/system_config.h"
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/memory/vm_ps5.h"
+#endif
 
 namespace vk
 {
+#ifdef RPCS3_PLATFORM_PS5
+	bool is_uninterruptible(); // VKHelpers.h
+#endif
+
 	// PS5SX3 TB19.6: which failed allocation gets the memory-pressure relief and one more try. RPCS3 does that for
 	// VK_ERROR_OUT_OF_DEVICE_MEMORY only; RADV on the PS5 answers VK_ERROR_INITIALIZATION_FAILED when the kernel refuses the allocation's
 	// mapping into the GPU window, and every C-RSX-VRAM report TB18.7-TB19.4 died on that error at the first failure with direct memory
@@ -13,12 +20,58 @@ namespace vk
 	static bool recoverable_alloc_error(VkResult error_code)
 	{
 #ifdef RPCS3_PLATFORM_PS5
+		if (is_uninterruptible())
+		{
+			// PS5SX3 (AI-assisted): a texture is half uploaded or a pipeline half made: nothing can be given back now, and VKGSRender::on_vram_exhausted would
+			// end the game with "Verification failed (object: 0x0)" (5 of 1.0's reports), which names neither the memory nor what wanted it.
+			// It ends all the same, but with "Out of video memory" and the line below; a caller that can do without gets its null.
+			return false;
+		}
+
 		return error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY || error_code == VK_ERROR_INITIALIZATION_FAILED ||
 			error_code == VK_ERROR_OUT_OF_HOST_MEMORY;
 #else
 		return error_code == VK_ERROR_OUT_OF_DEVICE_MEMORY;
 #endif
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): an allocation failed for good: what it was for, what RPCS3 holds, how much of the allocator's blocks is in use, and what
+	// the console has free. 1.0's line had the size alone, so that its reports could not tell whether the memory was gone, in pieces that were too
+	// small, or held by blocks that are mostly empty.
+	static void log_failed_allocation(VmaAllocator allocator, const memory_allocation_request& request, VkResult error_code)
+	{
+		static atomic_t<u32> s_lines{0};
+
+		if (!request.throw_on_fail && s_lines++ >= 20)
+		{
+			return; // the caller goes on without it, and may ask again at every draw
+		}
+
+		VmaTotalStatistics statistics{};
+		vmaCalculateStatistics(allocator, &statistics);
+		const VmaDetailedStatistics& blocks = statistics.total;
+
+		const char* const kind =
+			request.pool == VMM_ALLOCATION_POOL_SYSTEM ? "a buffer" :
+			request.pool == VMM_ALLOCATION_POOL_SURFACE_CACHE ? "a render target" :
+			request.pool == VMM_ALLOCATION_POOL_TEXTURE_CACHE ? "a texture" :
+			request.pool == VMM_ALLOCATION_POOL_SCRATCH ? "a scratch image or buffer" : "something else";
+
+		const auto held = [](vmm_allocation_pool pool)
+		{
+			return vmm_get_application_pool_usage(pool) / 0x100000;
+		};
+
+		rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x %s (%s; RPCS3 holds %lluM: render targets %lluM, textures %lluM, buffers %lluM, scratch %lluM; "
+			"the allocator's %u blocks have %lluM, %lluM of it in use, the rest in %u pieces of %lluM at most; the console's largest free block has %lluM, all of them about %lluM)",
+			request.size, static_cast<u32>(error_code), is_uninterruptible() ? "in the middle of a texture's upload or a pipeline's making, where nothing can be given back" :
+			"after the memory-pressure relief", kind, vmm_ps5_total_usage() / 0x100000, held(VMM_ALLOCATION_POOL_SURFACE_CACHE), held(VMM_ALLOCATION_POOL_TEXTURE_CACHE),
+			held(VMM_ALLOCATION_POOL_SYSTEM), held(VMM_ALLOCATION_POOL_SCRATCH), blocks.statistics.blockCount, blocks.statistics.blockBytes / 0x100000,
+			blocks.statistics.allocationBytes / 0x100000, blocks.unusedRangeCount, blocks.unusedRangeSizeMax / 0x100000, ps5::mem::largest_free_direct_block() / 0x100000,
+			ps5::mem::free_direct_bytes() / 0x100000);
+	}
+#endif
 
 	memory_type_info::memory_type_info(u32 index, u64 size)
 	{
@@ -208,6 +261,23 @@ namespace vk
 		// Allow fastest possible allocation on start
 		set_fastest_allocation_flags();
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): render targets get blocks of their own. They come and go by the gigabyte (God of War: Ascension, GTA IV, Resistance), and
+		// a few small textures left in the same blocks kept nearly all of that memory from going back to the console: each of 1.0's 28 reports
+		// of video memory running out had 0.4 to 5.3 GB (half of them more than 2.4 GB) reserved in blocks but unused in the minute before. A
+		// pool takes no memory before its first target, and gives a target larger than half a block memory of its own, as the common blocks do.
+		for (const auto& type : dev.get_memory_mapping().device_local)
+		{
+			VmaPoolCreateInfo pool_info = {};
+			pool_info.memoryTypeIndex = type;
+
+			if (vmaCreatePool(m_allocator, &pool_info, &m_ps5_target_pools[type]) != VK_SUCCESS)
+			{
+				m_ps5_target_pools[type] = VK_NULL_HANDLE; // the common blocks, as in upstream
+			}
+		}
+#endif
+
 		// Determine the rebar heap. We will exclude it from stats
 		const auto& memory_map = dev.get_memory_mapping();
 		if (memory_map.device_bar_total_bytes !=
@@ -228,6 +298,16 @@ namespace vk
 
 	void mem_allocator_vma::destroy()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		for (auto& pool : m_ps5_target_pools)
+		{
+			if (pool)
+			{
+				vmaDestroyPool(m_allocator, pool);
+				pool = VK_NULL_HANDLE;
+			}
+		}
+#endif
 		vmaDestroyAllocator(m_allocator);
 	}
 
@@ -247,6 +327,9 @@ namespace vk
 				mem_req.alignment = request.alignment;
 				create_info.memoryTypeBits = 1u << memory_type_index;
 				create_info.flags = m_allocation_flags;
+#ifdef RPCS3_PLATFORM_PS5
+				create_info.pool = request.pool == VMM_ALLOCATION_POOL_SURFACE_CACHE ? m_ps5_target_pools[memory_type_index] : VK_NULL_HANDLE;
+#endif
 
 				error_code = vmaAllocateMemory(m_allocator, &mem_req, &create_info, &vma_alloc, nullptr);
 				if (error_code == VK_SUCCESS)
@@ -297,7 +380,7 @@ namespace vk
 					return vma_alloc;
 				}
 			}
-			rsx_log.error("Video memory: an allocation of %llu bytes failed with 0x%x after the memory-pressure relief", request.size, static_cast<u32>(error_code));
+			log_failed_allocation(m_allocator, request, error_code);
 #endif
 		}
 
@@ -384,7 +467,13 @@ namespace vk
 
 	void mem_allocator_vma::set_fastest_allocation_flags()
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted): the fastest strategy puts every new object into the emptiest block, so that no block ever gets empty and goes back to
+		// the console. The best fit fills the fullest block first and takes the same time (0.2 us either way in the host test).
+		m_allocation_flags = VMA_ALLOCATION_CREATE_STRATEGY_BEST_FIT_BIT;
+#else
 		m_allocation_flags = VMA_ALLOCATION_CREATE_STRATEGY_MIN_TIME_BIT;
+#endif
 	}
 
 	mem_allocator_vk::mem_handle_t mem_allocator_vk::alloc(const memory_allocation_request& request)

@@ -41,6 +41,11 @@ namespace ps5::pkg
 		std::string target_app_ver;
 		bool patch = false;
 
+		// PS5SX3 (AI-assisted, 2026-12-31): its content type is 5 (a game's own program and data), not an update's 4. A disc made into packages
+		// has such a one, in parts of 4 GB when it is big, for the game's data with its updates in it: GD and with the patch flag like an update,
+		// and with the last update's PARAM.SFO, so it names the update before that as the version it goes onto (games_own_data below).
+		bool game_exec = false;
+
 		// dev_hdd0/game/<TITLE_ID>/PARAM.SFO, when it opened
 		bool installed = false;
 		std::string installed_title_id;
@@ -137,6 +142,9 @@ namespace ps5::pkg
 		// PS5SX3 TB19.9: a patch whose title is installed in a folder of another name (version_facts::other_folder)
 		other_folder_newer,     // install, into that folder: above that game's version, whatever its target app version names
 		other_folder_not_newer, // skip: that game is at the patch's version or above (it went in there before)
+
+		// PS5SX3 (AI-assisted, 2026-12-31): a game's own data (version_facts::game_exec), whose target app version is not the installed one
+		games_own_data,         // install: nothing above its own version is installed (the set's other parts, or the official updates, are at it)
 	};
 
 	struct version_decision
@@ -189,7 +197,9 @@ namespace ps5::pkg
 			if (f.patch && !f.from_disc && !f.other_folder.empty() && f.other_category == "HG" && version_number(f.app_ver, version) &&
 				version_number(f.other_app_ver, held))
 			{
-				return version > held ? version_decision{install, other_folder_newer, false, f.other_folder} : version_decision{skip, other_folder_not_newer};
+				// (the second part of a game's own data finds its game at the version the first one gave it)
+				return version > held || (f.game_exec && version == held) ? version_decision{install, other_folder_newer, false, f.other_folder} :
+					version_decision{skip, other_folder_not_newer};
 			}
 
 			if (f.target_app_ver.empty())
@@ -209,6 +219,11 @@ namespace ps5::pkg
 				double target = 0, disc = 0;
 				const bool same = version_number(f.target_app_ver, target) && version_number(f.disc_app_ver, disc) && target == disc;
 				return {install, same ? disc_target_is_disc : disc_made_for_disc};
+			}
+
+			if (f.game_exec)
+			{
+				return {install, games_own_data};
 			}
 
 			return {refuse, needs_installed};
@@ -275,6 +290,20 @@ namespace ps5::pkg
 			return version > installed ? version_decision{install, disc_newer} : version_decision{skip, disc_not_newer};
 		}
 
+		if (f.game_exec)
+		{
+			// Modern Warfare 3 (BLUS30838) in four packages: an 18 MB starter and the game itself, 10.5 GB in three parts at 01.24 "for 01.23". All
+			// three were refused, with nothing installed and with the official 01.24 there too, and the game crashed on its first missing file.
+			double version = 0;
+
+			if (!version_number(f.app_ver, version))
+			{
+				return {refuse, app_ver_not_a_number};
+			}
+
+			return version >= installed ? version_decision{install, games_own_data} : version_decision{refuse, older};
+		}
+
 		return {refuse, target_not_installed};
 	}
 
@@ -318,6 +347,25 @@ namespace ps5::pkg
 		}
 
 		return held < mine ? update_presence::older : update_presence::there;
+	}
+
+	// PS5SX3 (AI-assisted, 2026-12-31): the update of a downloaded (PSN) game. Its package is HG and GameExec (content type 5) like the game's own,
+	// so its kind is "Game" (ps5_pkg.cpp, kind_of); the patch flag and a version above 1.00 tell it. The 119 such packages (59 titles) in 169
+	// reports of 1.0 are updates by their sizes and their games' own packages; the whole games repacked with the flag there are at 1.00
+	// (TMNT, NPUB30107; PROTOTYPE 2, NPUB30801).
+	inline bool psn_game_update(std::uint32_t content_type, std::string_view category, bool patch, const std::string& version)
+	{
+		double number = 0;
+		return content_type == 0x05 && category == "HG" && patch && version_number(version, number) && number > 1.0;
+	}
+
+	// Whether a downloaded game's own package (`id` at `version`), installed just now, went in over what a marker stands for: a newer version of the
+	// same title, its update. The folder holds the older files then, while the marker went on saying that the update is installed: it never came
+	// back, and the launcher fetched it again at every start for nothing (1.0: Grand Theft Auto IV, NPUB30702). (AI-assisted)
+	inline bool went_over_update(const std::string& id, const std::string& version, const std::string& marker_id, const std::string& marker_version)
+	{
+		double mine = 0, theirs = 0;
+		return !id.empty() && id == marker_id && version_number(version, mine) && version_number(marker_version, theirs) && theirs > mine;
 	}
 
 	// PS5SX3 TB18: the order the launcher's pass installs the packages it found in (ps5/launcher/ps5_launcher_packages.cpp): by title, then
@@ -431,6 +479,23 @@ namespace ps5::pkg
 		}
 
 		return {};
+	}
+
+	// PS5SX3 (AI-assisted, 2026-12-31): the packages Emulator::Load found in those folders (`folders`, in its order, "" for one that is not there),
+	// each folder's by name, as a disc and its image list them. A copied folder lists its files as the drive holds them, and the Killzone Trilogy
+	// disc (BCUS98116) needs the order: INSDIR/DATA000.PKG is Killzone 2's update 1.28 with its data, DATA001.PKG the small 1.29 made for it. On
+	// one of the four consoles with such a copy whose log shows it the 1.29 went in first, the 1.28 was then left out as older (disc_not_newer), and
+	// the game crashed at every start for want of its data, for good: RPCS3's mark of the first start was there.
+	inline void sort_disc_packages(std::vector<std::string>& packages, const std::vector<std::string>& folders)
+	{
+		auto first = packages.begin();
+
+		for (const std::string& folder : folders)
+		{
+			const auto last = std::find_if(first, packages.end(), [&](const std::string& path) { return folder.empty() || !path.starts_with(folder); });
+			std::sort(first, last);
+			first = last;
+		}
 	}
 
 	// Whether a name in dev_hdd0/game/<full-width $>locks/ is RPCS3's mark of a first start of the title's disc: "<ID>_v<APP_VER>" (any version,

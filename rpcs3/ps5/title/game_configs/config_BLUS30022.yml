@@ -1,13 +1,18 @@
 # Street Homecourt (BLUS30022, the US release of BLES00038). Shipped with the title: the launcher writes these into the game's custom configuration, with the
 # options chosen for the game over them; a configuration file you made yourself is never replaced.
-# Both TB5 runs (one console, 2026-10-17) stopped with "SPU Interrupts not implemented (mask=0x20)" on its SPU_KERNEL threads, 4 s and
-# 157 s in: the game enables SPU interrupts, which only RPCS3's SPU interpreters handle (the same engine and error as FIFA Street 3,
-# BLES00188/BLUS30099). RPCS3's config database sets "SPU Decoder: Interpreter (static)" for this serial.
-# PS5SX3 TB16.5: the dynamic interpreter instead (the one RPCS3's error names; built with LLVM, which the title has): a TB16.3 tester
-# had it under 10 fps on the static one. And libvdec from the firmware: with RPCS3's own (HLE) one the game stayed on EA's HD intro
-# video for 30 minutes; with the firmware's it started (the same tester; RPCS3's database sets libvdec LLE for other EA games too).
-# PS5SX3 TB17.1: a TB17 run of BLUS30022 stopped the same way ("SPU Interrupts not implemented"): the same settings as BLES00038.
+# The game enables SPU interrupts (mask 0x20, on its SPU_KERNEL threads; the same engine as FIFA Street 3, BLES00188/BLUS30099). Until 1.0 only
+# RPCS3's SPU interpreters handled them: the recompiler stopped with "SPU Interrupts not implemented" (TB5 twice, TB17), the static
+# interpreter had the game under 10 fps (a TB16.3 tester), the dynamic one plays its games at 16 to 18 fps (1.0: 16 consoles, up to 27 minutes).
+# The recompiler with "MFC Commands Shuffling Limit: 1" ("Delay each odd MFC command" in RPCS3) instead: upstream PR #19873, which this build
+# has, gave the recompiler SPU interrupts with that option, RPCS3 closed this game's issue (#13545) with it, and its config database names the
+# option and no decoder for BLES00038. Both are required ("# required"): the recompiler without the option stops the game, as in 1.0 with the
+# game's "Recommended settings" switch off (3 of 3 sessions). Not yet run on a PS5: if a report shows this game stopping with them, the way back
+# is SPU Decoder: "Interpreter (dynamic)" with MFC Commands Shuffling Limit: 0 (without the 0 the database's 1 stays, and 1.0 ended on an access
+# violation at 0x3dbd8 with that pair, after 73 to 114 s in all 5 sessions of 3 consoles; spu_thread::cpu_work() should be past that now).
+# libvdec from the firmware (TB16.5): with RPCS3's own (HLE) one the game stayed on EA's HD intro video for 30 minutes; with the firmware's
+# it started (the TB16.3 tester; RPCS3's database sets libvdec LLE for other EA games too).
 Core:
-  SPU Decoder: "Interpreter (dynamic)"
+  SPU Decoder: "Recompiler (LLVM)"  # required
+  MFC Commands Shuffling Limit: 1  # required
   Libraries Control:
     - libvdec.sprx:lle

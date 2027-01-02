@@ -223,7 +223,7 @@ vertex_program_utils::vertex_program_metadata vertex_program_utils::analyse_vert
 			case RSX_VEC_OPCODE_TXL:
 			{
 				result.referenced_textures_mask |= (1 << d2.tex_num);
-				break;
+				[[ fallthrough ]];
 			}
 			default:
 			{
@@ -605,6 +605,53 @@ usz fragment_program_utils::get_fragment_program_ucode_size(const void* ptr)
 	}
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+u16 fragment_program_utils::get_referenced_inputs_mask(v128 inst)
+{
+	// The register types of the three sources, as in is_any_src_constant. This runs for each instruction of a program when it is bound, so all
+	// three at once and without branches.
+	const __m128i types = _mm_and_si128(inst, _mm_set1_epi32(0x300));
+	const __m128i is_input = _mm_cmpeq_epi32(types, _mm_set1_epi32(RSX_FP_REGISTER_TYPE_INPUT << 8));
+	const bool any_input = !!(_mm_movemask_ps(_mm_castsi128_ps(is_input)) & 0b1110);
+
+	const u32 input = 1u << OPDEST::from_be32(inst._u32[0]).src_attr_reg_num;
+
+	// [A0 + N] addressing: the loop counter picks the input
+	const bool is_indexed = SRC2{ .HEX = OPDEST::from_be32(inst._u32[3]).HEX }.use_index_reg;
+
+	return static_cast<u16>((is_indexed ? 0xFFFF : input) & (0u - any_input));
+}
+
+u16 fragment_program_utils::get_referenced_inputs_mask(const RSXFragmentProgram& program)
+{
+	const void* instbuffer = program.get_data();
+	u16 result = 0;
+	for (u32 instIndex = 0; instIndex < (program.ucode_length / 16); instIndex++)
+	{
+		const auto inst = v128::loadu(instbuffer, instIndex);
+		result |= get_referenced_inputs_mask(inst);
+
+		// Skip constants
+		if (const auto is_flow_control = !!(inst._u32[2] & 0x800000);
+			!is_flow_control && is_any_src_constant(inst))
+		{
+			instIndex++;
+		}
+	}
+	return result;
+}
+
+void fragment_program_utils::clear_unreferenced_input_state(RSXFragmentProgram& program, u16 referenced_inputs_mask)
+{
+	// Low half: TEX_COORD_CONTROL, high half: point sprite control
+	const u32 texcoords_mask = (referenced_inputs_mask >> 4) & 0x3FF;
+	program.texcoord_control_mask &= texcoords_mask | (texcoords_mask << 16);
+
+	// COL0, COL1
+	program.two_sided_lighting = program.two_sided_lighting && (referenced_inputs_mask & 0x6);
+}
+#endif
+
 fragment_program_utils::fragment_program_metadata fragment_program_utils::analyse_fragment_program(const void* ptr)
 {
 	fragment_program_utils::fragment_program_metadata result{};
@@ -630,11 +677,18 @@ fragment_program_utils::fragment_program_metadata fragment_program_utils::analys
 			result.program_start_offset = index * 16;
 			result.program_ucode_length = 16;
 			result.is_nop_shader = true;
+#ifdef RPCS3_PLATFORM_PS5
+			result.referenced_inputs_mask = get_referenced_inputs_mask(inst);
+#endif
 			return result;
 		}
 
 		index++;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	u32 referenced_inputs_mask = 0;
+#endif
 
 	while (true)
 	{
@@ -647,6 +701,10 @@ fragment_program_utils::fragment_program_metadata fragment_program_utils::analys
 		// from past its end at the next boot (Call of Duty 3's boot crashes in TB24.1 came while its cache loaded).
 		const auto opcode_hi = (inst._u32[2] >> 23u) & 0x1u; // SRC1::from_be32(inst._u32[2]).opcode_hi
 		const auto opcode = static_cast<rsx::assembler::FP_opcode>(d0.opcode | (opcode_hi << 6));
+
+#ifdef RPCS3_PLATFORM_PS5
+		referenced_inputs_mask |= get_referenced_inputs_mask(inst);
+#endif
 
 		switch (opcode)
 		{
@@ -701,6 +759,10 @@ fragment_program_utils::fragment_program_metadata fragment_program_utils::analys
 			break;
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	result.referenced_inputs_mask = static_cast<u16>(referenced_inputs_mask);
+#endif
 
 	result.program_ucode_length = (index - (result.program_start_offset / 16)) * 16;
 	return result;
@@ -803,9 +865,9 @@ namespace rsx
 
 			if (sanitize)
 			{
-				//Convert NaNs and Infs to 0
+				// Zero NaNs as a host driver workaround, realhw keeps NaN and Inf as is
 				const auto masked = _mm_and_si128(shuffled_vector, _mm_set1_epi32(0x7fffffff));
-				const auto valid = _mm_cmplt_epi32(masked, _mm_set1_epi32(0x7f800000));
+				const auto valid = _mm_cmplt_epi32(masked, _mm_set1_epi32(0x7f800001));
 				const auto result = _mm_and_si128(shuffled_vector, valid);
 				_mm_stream_si128(utils::bless<__m128i>(dst), result);
 			}
@@ -831,7 +893,7 @@ namespace rsx
 				const u32 value = reinterpret_cast<const u32*>(data)[i];
 				const u32 shuffled = ((value >> 8) & 0xff00ff) | ((value << 8) & 0xff00ff00);
 
-				if (sanitize && (shuffled & 0x7fffffff) >= 0x7f800000)
+				if (sanitize && (shuffled & 0x7fffffff) > 0x7f800000)
 				{
 					dst[i] = 0.f;
 				}

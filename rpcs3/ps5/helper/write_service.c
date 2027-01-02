@@ -27,6 +27,8 @@
 #include <sys/mount.h> /* statfs() and its f_fstypename */
 #endif
 
+#include "sys_calls.h"
+
 _Static_assert(sizeof(ws_request) == 24, "ws_request is 24 bytes");
 _Static_assert(sizeof(ws_reply) == 24, "ws_reply is 24 bytes");
 
@@ -149,7 +151,10 @@ static int open_absolute(const char *path, size_t keep, int mkdirs) {
         if (next < 0 && errno == ENOENT && mkdirs && (size_t)(p - path) >= keep) {
             if (mkdirat(fd, name, 0777) != 0 && errno != EEXIST) { const int e = errno; close(fd); return -e; }
             next = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (next >= 0) fchmod(next, 0777);
+            if (next >= 0) {
+                fchmod(next, 0777);
+                hlog("write service: made the folder %.*s", (int)((size_t)(p - path) + len), path);
+            }
         }
         if (next < 0) { const int e = errno; close(fd); return -e; }
         close(fd);
@@ -380,6 +385,12 @@ static int do_roots(conn *c, const ws_request *q, uint64_t *taken) {
             hlog("write service: connection %u: %s does not open (errno %d)", c->id, path, -fd);
             if (!first_err) first_err = -fd;
             continue;
+        }
+        /* version 32: one that is there but closed to the title, which runs as another user (a player made it with a file manager) */
+        struct stat st;
+        if ((q->flags & WS_MKDIRS) && fstat(fd, &st) == 0 && (st.st_mode & 0777) != 0777 && fchmod(fd, 0777) == 0) {
+            const unsigned was = (unsigned)(st.st_mode & 0777);
+            if (fstat(fd, &st) == 0 && (st.st_mode & 0777) == 0777) hlog("write service: %s was closed to PS5SX3 (mode %03o): opened", path, was);
         }
         c->extra[i] = fd;
         *taken |= 1ull << i;

@@ -471,12 +471,23 @@ namespace rpcn
 				{
 					if (want_conn)
 					{
+#ifdef RPCS3_PLATFORM_PS5
+						u32 waiting = 0;
+						{
+							std::lock_guard lock(mutex_connected);
+							want_conn = false;
+							connect(g_cfg_rpcn.get_host());
+							waiting = std::exchange(waiting_connected, 0);
+						}
+						sem_connected.release(waiting); // each thread that waits, see rpcn_client.h
+#else
 						want_conn = false;
 						{
 							std::lock_guard lock(mutex_connected);
 							connect(g_cfg_rpcn.get_host());
 						}
 						sem_connected.release();
+#endif
 					}
 
 					break;
@@ -487,11 +498,21 @@ namespace rpcn
 					if (want_auth)
 					{
 						bool result_login;
+#ifdef RPCS3_PLATFORM_PS5
+						u32 waiting = 0;
+						{
+							std::lock_guard lock(mutex_authentified);
+							result_login = login(g_cfg_rpcn.get_npid(), g_cfg_rpcn.get_password(), g_cfg_rpcn.get_token());
+							waiting = std::exchange(waiting_authentified, 0);
+						}
+						sem_authentified.release(waiting);
+#else
 						{
 							std::lock_guard lock(mutex_authentified);
 							result_login = login(g_cfg_rpcn.get_npid(), g_cfg_rpcn.get_password(), g_cfg_rpcn.get_token());
 						}
 						sem_authentified.release();
+#endif
 
 						if (!result_login)
 						{
@@ -1322,6 +1343,13 @@ namespace rpcn
 			default: state = rpcn_state::failure_id; break;
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3: the server closes the connection right after it refuses a login, and the reader thread takes that up inside
+			// wolfSSL while disconnect() freed the same objects here: the title died a second after "Attempting to login!" (1.0,
+			// wolfSSL_SSL_CTX_remove_session). As in connect(): both threads are waiting before anything is freed. (AI-assisted)
+			connected = false;
+			std::lock_guard lock_read(mutex_read), lock_write(mutex_write);
+#endif
 			disconnect();
 			return false;
 		}
@@ -3124,6 +3152,9 @@ namespace rpcn
 			}
 
 			want_conn = true;
+#ifdef RPCS3_PLATFORM_PS5
+			waiting_connected++;
+#endif
 			sem_rpcn.release();
 		}
 
@@ -3148,6 +3179,9 @@ namespace rpcn
 			}
 
 			want_auth = true;
+#ifdef RPCS3_PLATFORM_PS5
+			waiting_authentified++;
+#endif
 			sem_rpcn.release();
 		}
 

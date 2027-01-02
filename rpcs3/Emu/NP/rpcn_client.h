@@ -225,7 +225,14 @@ namespace rpcn
 		atomic_t<bool> want_conn    = false;
 		atomic_t<bool> want_auth    = false;
 		u32 binding_address = 0;
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3: two threads can wait for the same sign-in, the game's (sceNpInit) and np_handler::ps5_say_presence() 15 s into every game. Each is
+		// counted (under the mutex below) and gets a wake-up of its own: one release for both left the other waiting for ever. (AI-assisted)
+		std::counting_semaphore<> sem_connected, sem_authentified;
+		u32 waiting_connected = 0, waiting_authentified = 0;
+#else
 		std::binary_semaphore sem_connected, sem_authentified;
+#endif
 		std::mutex mutex_connected, mutex_authentified;
 
 		std::binary_semaphore sem_reader, sem_writer, sem_rpcn;

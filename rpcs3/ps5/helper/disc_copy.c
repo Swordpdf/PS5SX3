@@ -1120,28 +1120,54 @@ void clean_name(const char *in, char *out, size_t max) {
     out[o] = 0;
 }
 
+/* What a key file holds, as the shelf reads a disc image's (Loader/ISO_keys.h, parse_key): the key's 16 bytes, or 32 hexadecimal digits with
+ * line breaks and a UTF-8 BOM around them, "0x" before them, spaces, tabs or dashes between them. Version 32: and UTF-16 text (what Windows
+ * PowerShell writes a line to a file as). */
 int read_disc_key(const char *path, uint8_t key[16]) {
-    uint8_t b[128];
-    size_t n = 0;
-    if (!read_small_file(path, b, sizeof(b), &n)) return 0;
+    uint8_t b[260];
+    size_t n = 0, s = 0;
+    if (!read_small_file(path, b, sizeof(b), &n) || n == sizeof(b)) return 0;
     if (n == 16) { memcpy(key, b, 16); return 1; }
-    /* the hexadecimal form, with a UTF-8 BOM, spaces or line breaks around it (a key typed on a PC) */
-    size_t s = 0;
-    if (n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) s = 3;
+    if (n > 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF))) { /* UTF-16: each digit with a 0 beside it */
+        size_t o = 0;
+        for (size_t i = 2; i < n; i++)
+            if (b[i]) b[o++] = b[i];
+        n = o;
+    } else if (n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) {
+        s = 3;
+    }
     while (s < n && (b[s] == ' ' || b[s] == '\t' || b[s] == '\r' || b[s] == '\n')) s++;
     while (n > s && (b[n - 1] == ' ' || b[n - 1] == '\t' || b[n - 1] == '\r' || b[n - 1] == '\n' || b[n - 1] == 0)) n--;
-    if (n - s != 32) return 0;
-    for (int i = 0; i < 16; i++) {
-        unsigned v = 0;
-        for (int h = 0; h < 2; h++) {
-            const int ch = b[s + (size_t)i * 2 + (size_t)h];
-            const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
-            if (d < 0) return 0;
-            v = v << 4 | (unsigned)d;
-        }
-        key[i] = (uint8_t)v;
+    if (n - s > 2 && b[s] == '0' && (b[s + 1] == 'x' || b[s + 1] == 'X')) s += 2;
+    unsigned digits = 0;
+    for (; s < n; s++) {
+        const int ch = b[s];
+        const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+        if (d < 0 && (ch == ' ' || ch == '\t' || ch == '-')) continue;
+        if (d < 0 || digits == 32) return 0;
+        if (digits % 2) key[digits / 2] |= (uint8_t)d;
+        else key[digits / 2] = (uint8_t)(d << 4);
+        digits++;
     }
-    return 1;
+    return digits == 32;
+}
+
+/* Version 32: what a file that is not a key holds, for the log: its size and its kind, never what it says. */
+void disc_key_look(const char *path, char *out, size_t max) {
+    uint8_t b[260];
+    size_t n = 0;
+    unsigned hex = 0, text = 0, zero = 0;
+    struct stat st;
+    const long long size = stat(path, &st) == 0 ? (long long)st.st_size : -1;
+    if (!read_small_file(path, b, sizeof(b), &n)) n = 0;
+    for (size_t i = 0; i < n; i++) {
+        hex += (b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'f') || (b[i] >= 'A' && b[i] <= 'F');
+        text += (b[i] >= 32 && b[i] < 127) || b[i] == '\r' || b[i] == '\n' || b[i] == '\t';
+        zero += b[i] == 0;
+    }
+    snprintf(out, max, "%lld bytes, %s, %u hexadecimal digit(s) among the first %zu", size,
+             n == 0 ? "nothing read" : n > 3 && !memcmp(b, "PK\3\4", 4) ? "a zip file" : n > 1 && b[0] == 0x1F && b[1] == 0x8B ? "a gzip file (an .ird?)" :
+             b[0] == '<' ? "a web page" : zero == n ? "all zeros" : text == n ? "text" : "not text", hex, n);
 }
 
 /* `rel` under `dir`, each part matched without regard to case (the PS5 shows some names of a disc in lower case). 1 when it is there. */
@@ -1188,3 +1214,9 @@ static int executable_encrypted(const char *root) {
 
 int disc_executable_encrypted(const char *disc_root) { return executable_encrypted(disc_root); }
 int copy_executable_encrypted(const char *folder) { return executable_encrypted(folder); }
+
+int disc_executable_head(const char *disc_root, uint8_t head[16]) {
+    char p[1200];
+    size_t n = 0;
+    return find_nocase(disc_root, "PS3_GAME/USRDIR/EBOOT.BIN", p, sizeof(p)) && read_small_file(p, head, 16, &n) && n == 16;
+}

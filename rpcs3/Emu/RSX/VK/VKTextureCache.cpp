@@ -9,9 +9,11 @@
 
 #ifdef RPCS3_PLATFORM_PS5
 #include "ps5/logging/ps5_log.h"
+#include "ps5/video/ps5_copy_region.h"
 #include "ps5/video/ps5_typeless_scratch.h"
 
 #include <atomic>
+#include <numeric>
 
 namespace
 {
@@ -30,6 +32,53 @@ namespace
 			"scratch image, over the GPU's limit of %u (resolution scale %u %%): asked for its %ux%u region instead (shown once a run)",
 			static_cast<int>(src_format), static_cast<int>(dst_format), upstream.width, upstream.height, limit,
 			static_cast<u32>(rsx::get_current_renderer()->resolution_scaling_config.scale_percent), asked.width, asked.height);
+	}
+
+	// PS5SX3: keeps one region of texture_cache::copy_transfer_regions_impl inside its two images (ps5_copy_region.h). False: nothing is left of it.
+	template <typename Section>
+	bool ps5_fit_section(const vk::image* dst, Section& section, u16 src_x, u16 src_y, u16& src_w, u16& src_h, int src_step)
+	{
+		const auto src = section.src;
+		const int dst_width = std::max<int>(dst->width() >> section.level, 1);
+		const int dst_height = std::max<int>(dst->height() >> section.level, 1);
+
+		int from_w = src_w, from_h = src_h, to_w = section.dst_w, to_h = section.dst_h;
+		const auto fitted = std::max(
+			ps5::copy_region::fit(src_x, from_w, src->width(), section.dst_x, to_w, dst_width, src_step),
+			ps5::copy_region::fit(src_y, from_h, src->height(), section.dst_y, to_h, dst_height));
+
+		if (fitted == ps5::copy_region::result::fits) [[likely]]
+		{
+			return true;
+		}
+
+		if (ps5::copy_region::note(fitted, !src_w || !src_h || !section.dst_w || !section.dst_h))
+		{
+			const auto& scale = rsx::get_current_renderer()->resolution_scaling_config;
+			const std::string text = fmt::format("texture copy from 0x%x: %u,%u %ux%u of %ux%u (VkFormat %d) to %u,%u %ux%u of %ux%u (VkFormat %d), scale %u %% over %u",
+				section.base_addr, src_x, src_y, src_w, src_h, src->width(), src->height(), static_cast<int>(src->format()),
+				section.dst_x, section.dst_y, section.dst_w, section.dst_h, dst_width, dst_height, static_cast<int>(dst->format()), scale.scale_percent, scale.min_scalable_dimension);
+
+			if (fitted == ps5::copy_region::result::rounded)
+			{
+				ps5::log::info("RSX", "a region was a row or column larger than its image and is trimmed: %s", text.c_str());
+			}
+			else
+			{
+				rsx_log.error("A region does not fit into its image and is %s: %s", fitted == ps5::copy_region::result::cut ? "cut" : "left out", text);
+			}
+		}
+
+		if (fitted == ps5::copy_region::result::outside)
+		{
+			return false;
+		}
+
+		src_w = static_cast<u16>(from_w);
+		src_h = static_cast<u16>(from_h);
+		section.dst_w = static_cast<u16>(to_w);
+		section.dst_h = static_cast<u16>(to_h);
+		return true;
 	}
 }
 #endif
@@ -483,7 +532,7 @@ namespace vk
 			}
 		};
 
-		for (const auto& section : sections_to_transfer)
+		for (auto section : sections_to_transfer) // PS5SX3: a copy, ps5_fit_section may change it
 		{
 			if (!section.src)
 			{
@@ -524,6 +573,14 @@ namespace vk
 			{
 				surface->transform_samples_to_pixels(src_x, src_w, src_y, src_h);
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			if (const int src_bpp = vk::get_format_texel_width(section.src->format());
+				!ps5_fit_section(dst, section, src_x, src_y, src_w, src_h, typeless ? static_cast<int>(dst_bpp) / std::gcd(src_bpp, static_cast<int>(dst_bpp)) : 1))
+			{
+				continue;
+			}
+#endif
 
 			if (typeless) [[unlikely]]
 			{
@@ -1694,6 +1751,19 @@ namespace vk
 
 		return any_released;
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted), VKTextureCache.h
+	void texture_cache::ps5_replace_render_target(vk::render_target* from, vk::render_target* to)
+	{
+		std::lock_guard lock(m_cache_mutex);
+
+		for (auto It = m_storage.range_begin(from->get_memory_range(), rsx::section_bounds::full_range, true); It != m_storage.range_end(); ++It)
+		{
+			It->ps5_replace_render_target(from, to);
+		}
+	}
+#endif
 
 	void texture_cache::on_frame_end()
 	{

@@ -33,14 +33,21 @@
 #include "util/vm.hpp"
 
 #ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): the texts that a program's registers point to, for the crash dump (spu_thread::dump_regs)
+#include "ps5/platform/ps5_spu_text.h"
+
 // RPCS3-PS5 (m35): fast returns (ps5.yml "SPU Fast Returns") use the stack mirror in Safe mode too (rpcs3/ps5/platform/ps5_spu_prof.h).
 extern bool ps5_spu_fast_returns();
 
 // PS5SX3 (AI-assisted, 2026-11-04): ps5.yml "SPU Reservation Commit" (Lock or CAS16) and its [RSV] counters, by the SPU thread's range lock
 // slot (ps5/platform/ps5_rsv_commit.h)
 #include "ps5/platform/ps5_rsv_commit.h"
+// PS5SX3 (AI-assisted, 2026-12-31): what the SPU threads run while the picture stands still (ps5_spu_dump_lines)
+#include "ps5/platform/ps5_spu_dump.h"
 // PS5SX3 TB22: the head start after a PPU write to an SPU's mailbox or signal register (spu_mmio_head_start_us)
 #include "ps5/platform/ps5_title_quirks.h"
+// PS5SX3 (AI-assisted): the crash dump names the game's SPU program (spu_thread::dump_misc)
+#include "ps5/platform/ps5_guest_state_text.h"
 #define PS5_RSV(rl, ...) ps5::rsv::count(static_cast<u32>((rl) - vm::g_range_lock_set), __VA_ARGS__)
 #else
 #define PS5_RSV(rl, ...) static_cast<void>(0)
@@ -944,11 +951,28 @@ void spu_thread::dump_regs(std::string& ret, std::any& /*custom_data*/) const
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): the words of the check with which a program stopped itself, mostly in r4 to r6
+		if (const std::string text = ps5::sputext::at(ls, i3); !text.empty())
+		{
+			fmt::append(ret, " -> \"%s\"", text);
+		}
+		else
+#endif
 		if (i3 >= 0x80 && is_exec_code(i3, { ls, SPU_LS_SIZE }))
 		{
 			dis_asm.disasm(i3);
 			fmt::append(ret, " -> %s", dis_asm.last_opcode);
 		}
+#ifdef RPCS3_PLATFORM_PS5
+		else if (i3 >= 0x80 && i3 <= SPU_LS_SIZE - 16 && i3 % 8 == 0)
+		{
+			// Data. God of War: Ascension's sound program takes an address from its table of buffers, and it is two sound samples: how much of
+			// the table is overwritten?
+			const auto data = _ptr<u32>(i3);
+			fmt::append(ret, " -> [%08x %08x %08x %08x]", data[0], data[1], data[2], data[3]);
+		}
+#endif
 
 		if (std::any_of(std::begin(array), std::end(array), [](f64 v){ return v != 0; }))
 		{
@@ -1028,6 +1052,48 @@ void spu_thread::dump_regs(std::string& ret, std::any& /*custom_data*/) const
 		fmt::append(ret, "[0x%02x] %08x %08x %08x %08x\n", i * sizeof(lsa_saved[0])
 			, lsa_saved[i + 0], lsa_saved[i + 1], lsa_saved[i + 2], lsa_saved[i + 3]);
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): what main memory has now at the place of the last transfer. Need for Speed ProStreet's jobs stop at
+	// data that is 0xEE all over: if the right data is there by now, the job started before it was written; if it is 0xEE there too, the
+	// game had already given the memory back.
+	const u32 last_cmd = mfc_regs_saved.cmd & ~(MFC_BARRIER_MASK | MFC_FENCE_MASK);
+	const u32 last_lsa = mfc_regs_saved.lsa & 0x3fff0;
+	const u32 last_size = mfc_regs_saved.size & 0x7ff0;
+
+	if ((last_cmd == MFC_GET_CMD || last_cmd == MFC_PUT_CMD) && last_size && last_lsa + last_size <= SPU_LS_SIZE &&
+		vm::check_addr(mfc_regs_saved.eal, vm::page_readable, last_size))
+	{
+		const auto mem = vm::get_super_ptr<u32>(mfc_regs_saved.eal);
+		const bool is_same = std::memcmp(mem, ls + last_lsa, last_size) == 0;
+
+		fmt::append(ret, "\nMain memory now, at 0x%08x (the last transfer, 0x%x bytes): %s in the local storage\n"
+			, mfc_regs_saved.eal, last_size, is_same ? "the same as" : "not what is");
+
+		for (u32 i = 0; i < std::min<u32>(last_size, 32) / 4; i += 4)
+		{
+			fmt::append(ret, "[0x%02x] %08x %08x %08x %08x\n", i * 4, mem[i + 0], mem[i + 1], mem[i + 2], mem[i + 3]);
+		}
+	}
+
+	// The program jumped to a place without code, so the code around PC (cpu_thread::dump_all) says nothing. LR is where the last call returns
+	// to, and the wrong jump is mostly not far from there (Hitman: Absolution: to address 0, on two consoles with the same registers).
+	const u32 last_pc = saved_pc & 0x3fffc;
+	const u32 last_lr = gpr_saved[0]._u32[3];
+
+	if (last_lr % 4 == 0 && last_lr < SPU_LS_SIZE && last_lr != last_pc && !is_exec_code(last_pc, { ls, SPU_LS_SIZE }) &&
+		is_exec_code(last_lr, { ls, SPU_LS_SIZE }))
+	{
+		dis_asm.change_mode(cpu_disasm_mode::interpreter);
+		ret += "\nCode around LR:\n";
+
+		for (u32 i = last_lr - std::min<u32>(last_lr, 24 * 4), end = std::min<u32>(last_lr + 40 * 4, SPU_LS_SIZE); i < end; i += 4)
+		{
+			dis_asm.disasm(i);
+			fmt::append(ret, "%s\n", dis_asm.last_opcode);
+		}
+	}
+#endif
 }
 
 std::string spu_thread::dump_callstack() const
@@ -1309,6 +1375,28 @@ void spu_thread::dump_misc(std::string& ret, std::any& custom_data) const
 			break;
 		}
 	}
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): which of the game's SPU programs this is, which neither the registers nor the code around PC say; and for one that
+	// ran into empty memory (STOP code 0) where that begins.
+	const auto word = [this](u32 at) -> u32 { return _ref<u32>(at); };
+	const u32 spurs = group && index < group->args.size() ? static_cast<u32>(group->args[index][1]) : 0;
+	ps5::gueststate::text lines;
+
+	if (const auto program = ps5::gueststate::find_spu_program(spurs, word); program.spurs)
+	{
+		lines.add("\n");
+		add_spu_program(lines, program);
+	}
+
+	if (!word(pc & 0x3fffc))
+	{
+		lines.add("\nMemory: ");
+		add_empty_memory(lines, pc, word);
+	}
+
+	ret += lines.c_str();
+#endif
 }
 
 void spu_thread::cpu_on_stop()
@@ -1555,6 +1643,16 @@ void spu_thread::cpu_task()
 	{
 		// Update thread name (spu_thread::lv2_id update)
 		thread_ctrl::set_name(*group->threads[group->threads_map[index]], thread_name);
+
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): the movie converter of Blitz: The League II and NBA Ballers: Chosen One begins a little later
+		// (ps5_title_quirks.h): the game missed its first report and the movie never began. A signal sent meanwhile stays in its channel
+		if (const u32 hold = ps5::quirks::spu_start_hold_us(Emu.GetTitleID(), group->name))
+		{
+			spu_log.notice("PS5SX3: thread group \"%s\": the program begins %u us later", group->name, hold);
+			thread_ctrl::wait_for_accurate(hold);
+		}
+#endif
 	}
 
 	constexpr u32 invalid_spurs = 0u - 0x80;
@@ -1620,7 +1718,15 @@ void spu_thread::cpu_task()
 		{
 			if (state) [[unlikely]]
 			{
+#ifdef RPCS3_PLATFORM_PS5
+				is_outside_interpreter = true;
+				const bool stopped = check_state();
+				is_outside_interpreter = false;
+
+				if (stopped)
+#else
 				if (check_state())
+#endif
 					break;
 			}
 
@@ -1673,18 +1779,20 @@ void spu_thread::cpu_work()
 		current_bp_pc = umax;
 	}
 
-	const auto timeout = +g_cfg.core.mfc_transfers_timeout;
+	u32 shuffle_count = g_cfg.core.mfc_transfers_shuffling;
 
-	if (u32 shuffle_count = g_cfg.core.mfc_transfers_shuffling)
+	if (shuffle_count)
 	{
 		// If either MFC size exceeds limit or timeout has been reached execute pending MFC commands
-		if (mfc_size > shuffle_count || (timeout && get_system_time() - mfc_last_timestamp >= timeout))
+		if (!mfc_queued_ops_timeout)
 		{
 			work_left = do_mfc(false, false);
+			mfc_queued_ops_timeout = work_left ? g_cfg.core.mfc_shuffling_instructions : 0;
 		}
 		else
 		{
 			work_left = mfc_size != 0; // TODO: Optimize
+			mfc_queued_ops_timeout--;
 		}
 	}
 
@@ -1729,6 +1837,17 @@ void spu_thread::cpu_work()
 
 	if (gen_interrupt)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): with work pending the dynamic interpreter goes back to cpu_task() after every instruction but a branch,
+		// so most interrupts are found there, where no interpreter runs that could be left: g_escape returned through its dead stack frame, and
+		// the SPU program began again at its entry point with the registers it had (Street Homecourt: an access violation at 0x3dbd8 after a
+		// minute and a half). The loop in cpu_task() goes on at the new PC by itself.
+		if (is_outside_interpreter)
+		{
+			return;
+		}
+
+#endif
 		// Interrupt! escape everything and restart execution
 		spu_runtime::g_escape(this);
 	}
@@ -2989,6 +3108,11 @@ bool spu_thread::do_dma_check(const spu_mfc_cmd& args)
 
 bool spu_thread::do_list_transfer(spu_mfc_cmd& args)
 {
+	if (args.size == 0)
+	{
+		return true;
+	}
+
 	perf_meter<"MFC_LIST"_u64> perf0;
 
 	// Amount of elements to fetch in one go
@@ -3565,6 +3689,28 @@ static void ps5_rsv_demote(spu_thread& spu, u32 addr, u32 why, u32 mask, u32 com
 static bool ps5_cas16_range_lock(atomic_t<u64, 128>* range_lock, u32 addr)
 {
 	return ps5::rsv::cas16_range_lock(*range_lock, vm::g_range_lock_bits[1], addr, [](u32 a) { return vm::check_addr(a, vm::page_readable, 128); }, [] {});
+}
+
+// After 1.0 (AI-assisted): an SPU thread that waits for its reservation (SPU_RdEventStat) looks at it every 0.1 ms. A look that comes 3 ms or more
+// after the last one means that the thread did not get its CPU back in time: another one had it. The log says so (100 lines a run at most), to
+// settle what stops God of War: Ascension's first start (spu_llvm_worker, SPUCommonRecompiler.cpp): with the compile workers at low priority it
+// should be rare.
+struct ps5_late_looks
+{
+	atomic_t<u32> lines = 0;
+};
+
+static void ps5_look_late(u64& last_look)
+{
+	const u64 now = get_system_time();
+	const u64 since = now - last_look;
+	last_look = now;
+
+	if (since >= 3000 && g_fxo->get<ps5_late_looks>().lines++ < 100) [[unlikely]]
+	{
+		spu_log.warning("PS5: this SPU thread slept %.1f ms instead of 0.1 ms: another thread had its CPU (%u SPU function(s) being compiled)",
+			since / 1000., +spu_thread::g_spu_work_count);
+	}
 }
 #endif
 
@@ -4349,12 +4495,54 @@ bool spu_thread::do_mfc(bool can_escape, bool must_finish)
 		{
 			// Exit early, not all pending commands have to be executed at a single iteration
 			// Update last timestamp so the next MFC timeout check will use the current time
-			mfc_last_timestamp = get_system_time();
+			mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
 			return true;
 		}
 	}
 
 	return false;
+}
+
+// RPCS3-PS5 (PS5SX3): a command that "MFC Commands Shuffling Limit" holds back is executed after some more blocks, by the next command or by reading
+// the tag status. A thread that sleeps, stops or polls a channel gets to none of these: the PPU (or another SPU) would wait for the data while this
+// thread waits for the answer. Called before every such wait; is_polling only counts, like the entry of a block. (AI-assisted)
+void spu_thread::finish_postponed_mfc(bool is_polling)
+{
+	if (!mfc_size || !g_cfg.core.mfc_transfers_shuffling)
+	{
+		return;
+	}
+
+	if (is_polling && mfc_queued_ops_timeout > 1)
+	{
+		mfc_queued_ops_timeout--;
+		return;
+	}
+
+	do_mfc(false);
+	rearm_mfc_work();
+}
+
+// RPCS3-PS5 (PS5SX3): for when no command is held back any more. The recompiler looks for interrupts only where it counts mfc_queued_ops_timeout down,
+// so with interrupts on it must not end at 0: at the next block for one that is due, otherwise after the usual number of blocks. The interpreters
+// look in cpu_work() and need the 0 (a new command sets their pending flag only then). (AI-assisted)
+void spu_thread::rearm_mfc_work()
+{
+	mfc_queued_ops_timeout = 0;
+
+	if (interrupts_enabled && g_cfg.core.mfc_transfers_shuffling && g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+	{
+		mfc_queued_ops_timeout = ch_events.load().count ? 1 : +g_cfg.core.mfc_shuffling_instructions;
+	}
+}
+
+// RPCS3-PS5 (PS5SX3): before a channel is waited for. An interrupt that is due comes first, and the channel instruction runs again after its handler.
+void spu_thread::interrupt_before_wait()
+{
+	if (g_cfg.core.mfc_transfers_shuffling && check_mfc_interrupts(pc))
+	{
+		spu_runtime::g_escape(this);
+	}
 }
 
 bool spu_thread::check_mfc_interrupts(u32 next_pc)
@@ -4687,7 +4875,7 @@ bool spu_thread::process_mfc_cmd()
 	while (mfc_size >= 16) [[unlikely]]
 	{
 		// Reset MFC timestamp in the case of full queue
-		mfc_last_timestamp = 0;
+		mfc_queued_ops_timeout = 0;
 
 		if (test_stopped())
 		{
@@ -4723,6 +4911,9 @@ bool spu_thread::process_mfc_cmd()
 	case MFC_GETLLAR_CMD:
 	{
 		perf_meter<"GETLLAR"_u64> perf0;
+
+		// Reading a line again and again is waiting for somebody, at the fourth time it can sleep below
+		finish_postponed_mfc(getllar_spin_count < 3);
 
 		const u32 addr = ch_mfc_cmd.eal & -128;
 		const auto& data = vm::_ref<spu_rdata_t>(addr);
@@ -5335,6 +5526,8 @@ bool spu_thread::process_mfc_cmd()
 	{
 		if (ch_mfc_cmd.size <= 0x4000) [[likely]]
 		{
+			bool do_mfc_now = false;
+
 			if (do_dma_check(ch_mfc_cmd)) [[likely]]
 			{
 				if (!g_cfg.core.mfc_transfers_shuffling)
@@ -5347,8 +5540,22 @@ bool spu_thread::process_mfc_cmd()
 					return true;
 				}
 
-				if (!state.test_and_set(cpu_flag::pending))
-					mfc_last_timestamp = get_system_time();
+				if (!mfc_queued_ops_timeout)
+				{
+					if (g_cfg.core.spu_decoder != spu_decoder_type::llvm)
+					{
+						state += cpu_flag::pending;
+					}
+
+					mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
+				}
+			}
+
+			// RPCS3-PS5 (PS5SX3): only with the option, a command behind a stalled list waits as before without it
+			if (g_cfg.core.mfc_transfers_shuffling && g_cfg.core.mfc_transfers_shuffling < mfc_size + 1)
+			{
+				// Cannot be postponed anymore
+				do_mfc_now = true;
 			}
 
 			mfc_queue[mfc_size++] = ch_mfc_cmd;
@@ -5357,6 +5564,16 @@ bool spu_thread::process_mfc_cmd()
 			if (ch_mfc_cmd.cmd & MFC_BARRIER_MASK)
 			{
 				mfc_barrier |= std::rotl<u32>(1, ch_mfc_cmd.tag);
+			}
+
+			if (do_mfc_now)
+			{
+				// RPCS3-PS5 (PS5SX3): the recompiler stores neither pc nor the registers before this command and cannot leave the block here,
+				// so an interrupt that is due is taken at the next block instead
+				const bool can_escape = g_cfg.core.spu_decoder != spu_decoder_type::llvm;
+
+				do_mfc(can_escape);
+				rearm_mfc_work();
 			}
 
 			return true;
@@ -5388,6 +5605,8 @@ bool spu_thread::process_mfc_cmd()
 			//	std::memcpy(dump.data, _ptr<u8>(ch_mfc_cmd.eah & 0x3fff0), std::min<u32>(ch_mfc_cmd.size, 128));
 			//}
 
+			bool do_mfc_now = false;
+
 			if (do_dma_check(cmd)) [[likely]]
 			{
 				if (!g_cfg.core.mfc_transfers_shuffling)
@@ -5399,8 +5618,21 @@ bool spu_thread::process_mfc_cmd()
 				}
 				else
 				{
-					if (!state.test_and_set(cpu_flag::pending))
-						mfc_last_timestamp = get_system_time();
+					if (!mfc_queued_ops_timeout)
+					{
+						if (g_cfg.core.spu_decoder != spu_decoder_type::llvm)
+						{
+							state += cpu_flag::pending;
+						}
+
+						mfc_queued_ops_timeout = g_cfg.core.mfc_shuffling_instructions;
+					}
+
+					if (g_cfg.core.mfc_transfers_shuffling < mfc_size + 1)
+					{
+						// Cannot be postponed anymore
+						do_mfc_now = true;
+					}
 				}
 			}
 
@@ -5410,6 +5642,12 @@ bool spu_thread::process_mfc_cmd()
 			if (cmd.cmd & MFC_BARRIER_MASK)
 			{
 				mfc_barrier |= std::rotl<u32>(1, cmd.tag);
+			}
+
+			if (do_mfc_now)
+			{
+				do_mfc();
+				rearm_mfc_work();
 			}
 
 			if (check_mfc_interrupts(pc + 4))
@@ -5798,9 +6036,14 @@ void spu_thread::set_interrupt_status(bool enable)
 		// Detect enabling interrupts with events masked
 		if (auto mask = ch_events.load().mask; mask & SPU_EVENT_INTR_BUSY_CHECK)
 		{
-			if (g_cfg.core.spu_decoder != spu_decoder_type::_static && g_cfg.core.spu_decoder != spu_decoder_type::dynamic)
+			const spu_decoder_type decoder = g_cfg.core.spu_decoder;
+
+			// The recompiler looks for these events only in the code "MFC Commands Shuffling Limit" adds to every block. RPCS3-PS5 (PS5SX3):
+			// upstream asks for that option with the interpreters too; they check in cpu_work() and keep working without it here.
+			if (decoder != spu_decoder_type::_static && decoder != spu_decoder_type::dynamic && (decoder != spu_decoder_type::llvm || !g_cfg.core.mfc_transfers_shuffling))
 			{
-				fmt::throw_exception("SPU Interrupts not implemented (mask=0x%x): Use [%s] SPU decoder", mask, spu_decoder_type::dynamic);
+				fmt::throw_exception("SPU Interrupts not implemented (mask=0x%x): Use [%s] SPU decoder, or [%s] with \"MFC Commands Shuffling Limit: 1\"",
+					mask, spu_decoder_type::dynamic, spu_decoder_type::llvm);
 			}
 
 			spu_log.trace("SPU Interrupts (mask=0x%x) are using CPU busy checking mode", mask);
@@ -5809,6 +6052,12 @@ void spu_thread::set_interrupt_status(bool enable)
 			if (state.none_of(cpu_flag::pending))
 			{
 				state += cpu_flag::pending;
+			}
+
+			// RPCS3-PS5 (PS5SX3): the mask can be written while interrupts are still off, then only this starts the recompiler's search
+			if (decoder == spu_decoder_type::llvm && !mfc_queued_ops_timeout)
+			{
+				mfc_queued_ops_timeout = utils::aligned_div<u32>(g_cfg.core.mfc_shuffling_instructions, 10);
 			}
 		}
 	}
@@ -5871,6 +6120,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 	{
 		if (channel.get_count() == 0)
 		{
+			finish_postponed_mfc();
+			interrupt_before_wait();
 			state += cpu_flag::wait + cpu_flag::temp;
 		}
 
@@ -5903,6 +6154,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 	{
 		if (ch_in_mbox.get_count() == 0)
 		{
+			finish_postponed_mfc();
+			interrupt_before_wait();
 			state += cpu_flag::wait;
 		}
 
@@ -5941,9 +6194,23 @@ s64 spu_thread::get_ch_value(u32 ch)
 
 	case MFC_RdTagStat:
 	{
-		if (state & cpu_flag::pending)
+		// May be more accurate but causes crashing on MFC commands postponing
+		// if (u32 out; ch_tag_stat.try_read(out))
+		// {
+		// 	ch_tag_stat.set_value(0, false);
+		// 	return out;
+		// }
+
+		if (state & cpu_flag::pending || mfc_queued_ops_timeout || (mfc_size && g_cfg.core.mfc_transfers_shuffling))
 		{
-			do_mfc();
+			// RPCS3-PS5 (PS5SX3): an interrupt that is due now is taken before the channel is read, not after an instruction that has not run
+			do_mfc(false);
+			rearm_mfc_work();
+
+			if (check_mfc_interrupts(pc))
+			{
+				spu_runtime::g_escape(this);
+			}
 		}
 
 		if (u32 out; ch_tag_stat.try_read(out))
@@ -6016,6 +6283,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 	case SPU_RdEventStat:
 	{
 		const u32 mask1 = ch_events.load().mask;
+
+		finish_postponed_mfc();
 
 		auto events = get_events(mask1, false, true);
 
@@ -6366,11 +6635,18 @@ s64 spu_thread::get_ch_value(u32 ch)
 #else
 					static thread_local bool s_tls_try_notify = false;
 					s_tls_try_notify = false;
+#ifdef RPCS3_PLATFORM_PS5
+					static thread_local u64 s_tls_last_look = 0;
+					s_tls_last_look = get_system_time();
+#endif
 
 					const auto wait_cb = mask1 != SPU_EVENT_LR ? nullptr : +[](u64 attempts) -> bool
 					{
 						const auto _this = static_cast<spu_thread*>(cpu_thread::get_current());
 						AUDIT(_this->get_class() == thread_class::spu);
+#ifdef RPCS3_PLATFORM_PS5
+						ps5_look_late(s_tls_last_look);
+#endif
 
 						const auto old = +_this->state;
 
@@ -6440,6 +6716,9 @@ s64 spu_thread::get_ch_value(u32 ch)
 						{
 							atomic_wait_engine::set_one_time_use_wait_callback(wait_cb);
 							utils::bless<atomic_t<u32>>(&wait_var->raw().wait_flag)->wait(flag_val, atomic_wait_timeout{100'000});
+#ifdef RPCS3_PLATFORM_PS5
+							ps5_look_late(s_tls_last_look);
+#endif
 						}
 
 						vm::reservation_notifier_end_wait(*wait_var);
@@ -6515,6 +6794,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
 	{
 		// Reset GETLLAR metadata
 		last_getllar_addr = umax;
+
+		finish_postponed_mfc();
 
 		if (get_type() >= spu_type::raw)
 		{
@@ -6712,6 +6993,8 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
 
 	case SPU_WrOutMbox:
 	{
+		finish_postponed_mfc();
+
 		if (state & cpu_flag::pending)
 		{
 			do_mfc();
@@ -6881,6 +7164,11 @@ bool spu_thread::set_ch_value(u32 ch, u32 value)
 			}
 		}
 
+		if (!mfc_queued_ops_timeout && interrupts_enabled && value & SPU_EVENT_TM && g_cfg.core.mfc_transfers_shuffling)
+		{
+			mfc_queued_ops_timeout = utils::aligned_div<u32>(g_cfg.core.mfc_shuffling_instructions, 10);
+		}
+
 		return true;
 	}
 
@@ -6985,6 +7273,8 @@ bool spu_thread::stop_and_signal(u32 code)
 			state.npc = (pc + 4) | +interrupts_enabled;
 		});
 	};
+
+	finish_postponed_mfc();
 
 	if (get_type() >= spu_type::raw)
 	{
@@ -8035,6 +8325,112 @@ void fmt_class_string<spu_channel_4_t>::format(std::string& out, u64 arg)
 		out += '\n';
 	}
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): what the SPU threads run while the RSX has had nothing to do for seconds (ps5/platform/ps5_spu_dump.h), for
+// rsx::thread::ps5_report_long_empty_fifo.
+std::vector<std::string> ps5_spu_dump_lines()
+{
+	std::vector<ps5::spudump::thread_state> threads;
+
+	for (u32 look = 1; look <= ps5::spudump::c_looks; look++)
+	{
+		if (look > 1)
+		{
+			std::this_thread::sleep_for(1ms);
+		}
+
+		// Tried, not waited for as idm::select() does: a freeze can be a deadlock on this very lock (LittleBigPlanet)
+		std::shared_lock ids(id_manager::g_mutex, std::try_to_lock);
+
+		for (u32 tries = 0; !ids && tries < 50; tries++)
+		{
+			std::this_thread::sleep_for(1ms);
+			ids.try_lock();
+		}
+
+		if (!ids)
+		{
+			return {"PS5: the SPU threads: not listed, another thread keeps the id table locked"};
+		}
+
+		idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu)
+		{
+			if (spu.state & (cpu_flag::stop + cpu_flag::exit + cpu_flag::suspend))
+			{
+				return; // its group does not run
+			}
+
+			auto t = std::find_if(threads.begin(), threads.end(), [&](const auto& seen) { return seen.id == id; });
+
+			if (t == threads.end())
+			{
+				if (look > 1)
+				{
+					return;
+				}
+
+				const auto name = spu.spu_tname.load();
+				t = threads.emplace(threads.end());
+				t->id = id;
+				t->name = fmt::format("%s [%s]", name ? name->c_str() : "", spu_block_hash_short{+spu.block_hash});
+				t->weight = spu.block_counter;
+			}
+
+			if (spu.start_time)
+			{
+				t->waits_in = spu.current_func;
+			}
+
+			if (const u32 pc = spu.pc & 0x3fffc; std::find(t->places.begin(), t->places.end(), pc) == t->places.end())
+			{
+				t->places.push_back(pc);
+			}
+
+			if (look < ps5::spudump::c_looks || t->waits_in)
+			{
+				return;
+			}
+
+			t->weight = spu.block_counter - t->weight;
+			t->command = spu.ch_mfc_cmd.cmd;
+			t->lsa = spu.ch_mfc_cmd.lsa;
+			t->eal = spu.ch_mfc_cmd.eal;
+			t->size = spu.ch_mfc_cmd.size;
+
+			for (u32 i = 0; i < 128; i++)
+			{
+				t->registers[i] = spu.gpr[i]._u32[3];
+			}
+
+			for (const u32 from : ps5::spudump::code_starts(t->places))
+			{
+				auto& piece = t->code.emplace_back();
+				piece.from = from;
+
+				for (u32 i = 0; i < ps5::spudump::c_words; i++)
+				{
+					piece.words[i] = spu._ref<u32>(from + i * 4);
+				}
+			}
+
+			if (const u32 line = spu.raddr ? spu.raddr : spu.last_getllar_addr; line != umax)
+			{
+				t->line = line;
+				std::memcpy(t->line_read.data(), spu.rdata, 128);
+
+				if (vm::check_addr(line, vm::page_readable, 128))
+				{
+					std::memcpy(t->line_now.data(), vm::get_super_ptr(line), 128);
+					t->line_readable = true;
+				}
+			}
+		}, idm::unlocked);
+	}
+
+	return ps5::spudump::describe(threads);
+}
+#endif
 
 DECLARE(spu_thread::g_raw_spu_ctr){};
 DECLARE(spu_thread::g_raw_spu_id){};

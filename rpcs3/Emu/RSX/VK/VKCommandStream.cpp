@@ -13,6 +13,13 @@
 #include "Emu/RSX/RSXThread.h"
 #include "Emu/system_config.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "VKGSRender.h"
+#include "ps5/platform/ps5_guest_state_text.h"
+#include "ps5/video/ps5_chip_pieces.h"
+#include "ps5/video/ps5_vkq.h"
+#endif
+
 namespace vk
 {
 	// global submit guard to prevent race condition on queue submit
@@ -87,6 +94,79 @@ namespace vk
 		queue_submit_impl(*packet);
 	}
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): the memory the graphics chip leaves its numbers in (ps5/video/ps5_chip_pieces.h)
+	static std::unique_ptr<vk::buffer> g_ps5_chip_memory;
+
+	void ps5_chip_start(const vk::render_device& dev)
+	{
+		// Not with the Vulkan Command Worker: it records the graphics thread's commands on a thread of its own, and does not know this one
+		if (_vkCmdWriteBufferMarkerAMD && !ps5::vkq::installed())
+		{
+			g_ps5_chip_memory = std::make_unique<vk::buffer>(dev, 4096, dev.get_memory_mapping().host_visible_coherent, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+				VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMM_ALLOCATION_POOL_SYSTEM);
+			ps5::chip::g_recorder.reset(static_cast<volatile u32*>(g_ps5_chip_memory->map(0, VK_WHOLE_SIZE)));
+		}
+	}
+
+	void ps5_chip_stop()
+	{
+		ps5::chip::g_recorder.reset(nullptr);
+
+		if (g_ps5_chip_memory)
+		{
+			g_ps5_chip_memory->unmap();
+			g_ps5_chip_memory.reset();
+		}
+	}
+
+	void ps5_chip_sign(VkCommandBuffer cmd, u32 number)
+	{
+		if (number)
+		{
+			_vkCmdWriteBufferMarkerAMD(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ps5_chip_memory->value, 0, number);
+		}
+	}
+#endif
+
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted): has the graphics chip finished what it was given? The hang watch asks when a game's picture stops
+	// (ps5/platform/ps5_guest_state.h). The driver is asked here, because it may not answer while another thread's submit does not come back.
+	static void ps5_answer_hang_watch()
+	{
+		ps5::gueststate::chip_question& chip = ps5::gueststate::g_chip;
+		const u32 question = chip.asked;
+
+		if (question == chip.answered)
+		{
+			return;
+		}
+
+		if (const auto render = dynamic_cast<VKGSRender*>(rsx::get_current_renderer()))
+		{
+			for (u32 look = 0; look < 2; look++)
+			{
+				chip.drawing[look] = render->ps5_drawing_work();
+				chip.copying[look] = render->ps5_copying_work();
+
+				if (look == 0 && (chip.drawing[0].unfinished || chip.copying[0].unfinished))
+				{
+					thread_ctrl::wait_for(200'000);
+				}
+			}
+
+			chip.answered = question;
+		}
+	}
+
+	void driver_manager_t::ps5_ask()
+	{
+		ps5::gueststate::g_chip.asked++;
+		m_wake_event++;
+		m_wake_event.notify_one();
+	}
+#endif
+
 	void driver_manager_t::operator()()
 	{
 		while (thread_ctrl::state() != thread_state::aborting)
@@ -103,6 +183,9 @@ namespace vk
 				m_completed_signal.notify_all();
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			ps5_answer_hang_watch();
+#endif
 			thread_ctrl::wait_on(m_wake_event, wake_token);
 		}
 	}
@@ -147,3 +230,17 @@ namespace vk
 		}
 	}
 }
+
+#ifdef RPCS3_PLATFORM_PS5
+bool ps5_ask_graphics_chip()
+{
+	const auto manager = g_fxo->try_get<vk::driver_manager_thread>();
+
+	if (manager)
+	{
+		manager->ps5_ask();
+	}
+
+	return manager != nullptr;
+}
+#endif

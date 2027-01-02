@@ -5,6 +5,9 @@
 // ps5.yml, PS5 section:
 //   RSX Fast Paths: "dynstate views"   the names below, separated by spaces or commas; "all" for every one; "" or "none": RPCS3's own paths
 //
+//   Without the key a game gets what the title ships (title/ps5-defaults.yml): the list of its own Title Steps, else, for every game,
+//   fifo dynstate views. (AI-assisted)
+//
 //   fifo      RSX FIFO Fetch Accuracy's atomic mode reads each command word through an out-of-line function that returns a pair; the words
 //             of a window it has already copied are read inline instead (the copy, the reservation checks and the refill are unchanged).
 //   dynstate  VKGSRender::update_draw_state sets the blend constants, the stencil masks and references and the line width again before
@@ -77,7 +80,7 @@
 //             vring the ring grows once, at a frame's first draw, to 24 of the largest frames (rounded up to 64 MiB, from 256 to 512
 //             MiB), and the vertex arrays' texel buffer view covers the whole ring (so that entries anywhere in it need no new view).
 //             The frames still in flight forget their record of the old ring's position (VKGSRender's frame contexts), which the ring's
-//             allocator would otherwise apply to the new one.
+//             allocator would otherwise apply to the new one. PS5SX3 (AI-assisted): only while the console has the memory (vring_may_grow).
 //   thash     (PS5SX3 ps5sx3-tod-rsx; "all" leaves it out) Textures smaller than 4 KiB cannot be page-protected, so RPCS3 checks them by
 //             hashing their bytes at every texture cache lookup (buffered_section::sync): one multiply chain, about 4 cycles for 8 bytes,
 //             2.1% of the RSX thread at the R&C Tools of Destruction bench spot. With thash the hash runs four independent lanes (about 1
@@ -285,6 +288,7 @@ namespace ps5::rsxfast
 		// load_program (and those the hint spared), and the hints dropped: for a dirty microcode (analyse_current_rsx_pipeline), for other
 		// properties after a state change (get_current_fragment_program).
 		u64 vring_grows = 0, vring_bytes = 0, vring_view_bytes = 0;
+		u64 vring_waits = 0, vring_wait_us = 0; // PS5SX3 (AI-assisted): the full ring used again after a wait for the GPU (vring_may_grow)
 		u64 thash_checks = 0;
 		u64 fp_lookups = 0, fp_hinted = 0, fp_ucode_dirty = 0, fp_state_dirty = 0;
 		u64 fpack_words = 0; // round 3: FIFO words taken by "fpack"'s loop (of fifo_inline)
@@ -351,6 +355,20 @@ namespace ps5::rsxfast
 		}
 
 		return want;
+	}
+
+	// PS5SX3 (AI-assisted): whether the attribute ring of `have` bytes may become one of `want`, `largest_free` being the console's largest free
+	// block of memory. False: the full ring is used again as soon as the GPU is done with it (VKGSRender::ps5_attrib_ring_room).
+	// A larger ring is a new allocation of its whole size, made while the old one is still in use. Some games need it and have the memory (The
+	// House of the Dead: Overkill grows to 832 MiB and runs well). But the Ratchet & Clank games have moments with hundreds of draws of nearly
+	// 65536 vertices, up to 1.5 MiB each: the ring grew up to ten times within a frame or two, 64 MiB a time, with every older ring still there,
+	// until the console had no block for the next one. 11 reports from 6 consoles in 1.0 end so ("Out of video memory", 576 to 896 MiB asked
+	// for). So from 256 MiB on (of 93 games looked at, only those two series went over it) a ring grows only while 1.5 GiB stay free besides,
+	// the line below which the renderer calls the console's memory short (vk::vmm_determine_memory_load_severity), and never past upstream's
+	// limit of 1 GiB, where "growing" is one more ring of the same size. A smaller ring grows while there is a block for it.
+	inline bool vring_may_grow(u64 have, u64 want, u64 largest_free)
+	{
+		return want <= (1024ull << 20) && largest_free >= want + (have < (256ull << 20) ? 0 : 1536ull << 20);
 	}
 
 	// ps5sx3-tod-rsx "thash": a hash of `bytes` bytes for the texture cache's small sections (buffered_section::sync). Four FNV-1a lanes

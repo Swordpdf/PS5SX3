@@ -597,6 +597,23 @@ error_code _cellSysutilGetSystemParamInt()
 	return CELL_OK;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// PS5SX3 (AI-assisted, 2026-12-31): the language for a game made with this SDK. Portuguese (Brazil) and English (UK) came with firmware 4.00,
+// Turkish with 4.30; before, a PS3 of these players was set to Portuguese or English (US). An older game does not know the new numbers, and one
+// that uses the number as an index reads past its table: Super Rub'a'Dub (SDK 1.50 and 2.20) stopped at every start with either language of
+// 4.00, and plays with English (US) on the same console. Twisted Metal and Ridge Racer Unbounded (both 3.70, shelf::for_game) are like it.
+static CellSysutilLang language_for_sdk(CellSysutilLang language, u32 sdk_ver)
+{
+	switch (language)
+	{
+	case CELL_SYSUTIL_LANG_PORTUGUESE_BR: return sdk_ver < 0x400000 ? CELL_SYSUTIL_LANG_PORTUGUESE_PT : language;
+	case CELL_SYSUTIL_LANG_ENGLISH_GB: return sdk_ver < 0x400000 ? CELL_SYSUTIL_LANG_ENGLISH_US : language;
+	case CELL_SYSUTIL_LANG_TURKISH: return sdk_ver < 0x430000 ? CELL_SYSUTIL_LANG_ENGLISH_US : language;
+	default: return language;
+	}
+}
+#endif
+
 error_code cellSysutilGetSystemParamInt(CellSysutilParamId id, vm::ptr<s32> value)
 {
 	cellSysutil.warning("cellSysutilGetSystemParamInt(id=0x%x(%s), value=*0x%x)", id, id, value);
@@ -612,6 +629,13 @@ error_code cellSysutilGetSystemParamInt(CellSysutilParamId id, vm::ptr<s32> valu
 	{
 	case CELL_SYSUTIL_SYSTEMPARAM_ID_LANG:
 		*value = g_cfg.sys.language;
+#ifdef RPCS3_PLATFORM_PS5
+		if (const CellSysutilLang known = language_for_sdk(g_cfg.sys.language, g_ps3_process_info.sdk_ver); known != g_cfg.sys.language)
+		{
+			cellSysutil.notice("ID_LANG: %s is newer than this game's SDK (0x%x), the game is told %s", g_cfg.sys.language, g_ps3_process_info.sdk_ver, known);
+			*value = known;
+		}
+#endif
 		break;
 
 	case CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN:

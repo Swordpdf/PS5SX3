@@ -138,6 +138,9 @@ namespace vk
 		optional_features_support.external_memory_host     = device_extensions.is_supported(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
 		optional_features_support.synchronization_2        = device_extensions.is_supported(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
 		optional_features_support.unrestricted_depth_range = device_extensions.is_supported(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
+#ifdef RPCS3_PLATFORM_PS5
+		optional_features_support.ps5_buffer_marker        = device_extensions.is_supported(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
+#endif
 #ifdef __APPLE__
 		optional_features_support.portability              = device_extensions.is_supported(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
 #endif
@@ -594,6 +597,13 @@ namespace vk
 		{
 			requested_extensions.push_back(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
 		}
+
+#ifdef RPCS3_PLATFORM_PS5
+		if (pgpu->optional_features_support.ps5_buffer_marker)
+		{
+			requested_extensions.push_back(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
+		}
+#endif
 		
 #ifdef __APPLE__
 		if (pgpu->optional_features_support.portability)

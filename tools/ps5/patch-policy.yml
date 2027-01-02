@@ -248,12 +248,10 @@ depends:
 # Patches the test builds' crash reports tie to a crash (or, since TB15.1, their session logs to a game that runs wrong with the patch on): held
 # back in the recommended profile, for the serials named (all of the patch's serials when there is no `serials`). `id` names the hold in the
 # verdicts ("reported:<id>"); `why` is the evidence.
+# inFamous BCUS98119's Disable Shadows was held here from TB6 to 1.0, because the database's word for that disc crashed the game. PS5SX3's
+# corrected one (game_patches/ps5sx3_patches.yml, same hash and name, Patch Version 1.1) takes its place in the title; 11 consoles of 1.0 had it
+# switched on by hand for 42 sessions and 8.5 hours without that crash, so the row is back in the list. (AI-assisted)
 reported:
-  - id: infamous-us-shadows
-    hash: PPU-412a9bf323b4743de21658a286f71dbe82cad807
-    name: 'Disable Shadows'
-    serials: [BCUS98119]
-    why: 'TB5 (2026-10-17): 2 of the 3 runs of inFamous BCUS98119 with this patch on crashed (2 consoles, 157 s and 410 s in), both in main_thread reading 0x490 at 0x00257a34, five instructions before the word the patch writes (0x00257a48). The patch switches shadows off for speed only. TB19.7: the word (li r3,0x3e8) also leaves 1000 in r3, which shadow mode 2 hands to 0x2559a8 as a pointer (0x3e8 + 0xa8 = 0x490); game_patches/ps5sx3_patches.yml replaces the patch for this executable (same name, Patch Version 1.1, a nop), and it stays off by default until a tester has run the corrected one.'
   - id: splatterhouse-60fps
     hash: PPU-0e747cbf4d807d363b085d983fff749c2c9cbdee
     name: '60 FPS'
@@ -342,11 +340,12 @@ fps:
     - id: ntsc_fixup
       pattern: 'requires?\s+["''“]?v-?blank ntsc fixup["''”]?\s+(?:to be\s+)?(?:enabled|on)\b'
       set: {'Video/Vblank NTSC Fixup': 'true'}
-    # "Maximum framerate with the patch is half the Vblank frequency." / "the patch does set the frame limit to be half of the VBlank frequency":
-    # the patch counts two vblanks to a frame, so a 60 FPS game needs twice the vblank rate.
+    # "Maximum framerate with the patch is half the Vblank frequency." / "the patch does set the frame limit to be half of the VBlank frequency" /
+    # "Cap is vblank rate/2." (Drakengard 3 in RPCS3's list of 2026-12-31): the patch counts two vblanks to a frame, so a 60 FPS game needs twice the
+    # vblank rate.
     - id: half_vblank
       derived: true
-      pattern: 'maximum\s+(?:frame\s*rate|framerate|fps)(?:\s+with\s+(?:the|this)\s+patch)?\s+is\s+half\s+(?:of\s+)?(?:the\s+)?v-?blank|(?:frame\s*limit|framerate\s+limit)\s+to\s+be\s+half\s+of\s+the\s+v-?blank'
+      pattern: 'maximum\s+(?:frame\s*rate|framerate|fps)(?:\s+with\s+(?:the|this)\s+patch)?\s+is\s+half\s+(?:of\s+)?(?:the\s+)?v-?blank|(?:frame\s*limit|framerate\s+limit)\s+to\s+be\s+half\s+of\s+the\s+v-?blank|\bcap\s+is\s+v-?blank\s+(?:rate|frequency)\s*/\s*2\b'
       set: {'Video/Vblank Rate': '{target*2}'}
   # A requirement without a value to set.
   hold:
@@ -357,6 +356,25 @@ fps:
   # A requirement that names an option the pairing does not set (only in a sentence no rule read, with a word that makes it a requirement).
   unsupported: '(?=.*\b(?:requires?|required|must|needs? to|has to|have to|enable[ds]?|disable[ds]?)\b)(?=.*\b(?:anti.?aliasing|msaa|resolution scale|(?:write|read) colou?r buffers?|stretch to display|shader (?:mode|interpreter)|(?:ppu|spu) decoder|accurate (?:rsx|spu)|second frame limit|console language|extracted game files)\b)'
   config_values_hold: 'the patch has a configurable value tied to the display''s frame rate (the pairing cannot choose it)'
+  # Frame-rate patches that say nothing in RPCS3's list although they do nothing without a setting: the words RPCS3's authors have for the same patch of
+  # another version or game, read by the rules above. Only while the patch has no Notes of its own (theirs win). (AI-assisted)
+  missing_notes:
+    - hash: PPU-d8376f500c89feb12500754ba0ec1483c4aeb5da
+      name: '60 FPS'
+      notes: 'Set VBlank to 120'
+      why: 'Army of TWO: The Devil''s Cartel 01.01. The Notes are those of the same patch for the game''s demo (PPU-17a273d6). In 1.0''s reports all 51 sessions with the patch (42 reports, 27 consoles) ran with Vblank Rate 60 at a median of 31 fps or less, with room left: the graphics thread was busy for a third of the time.'
+    - hash: PPU-534e146dfb4206ec2ae9272e00ff73c7739451f8
+      name: '60 FPS'
+      notes: 'Set Vblank Frequency to 120 Hz, otherwise the game stays at 30 FPS with slow controls.'
+      why: 'Need for Speed Rivals 01.00. The Notes are those of RPCS3''s patch for 01.03 (PPU-f0ddbfed, in its list of 2026-12-31), which writes the same values. All 4 sessions with the patch (4 consoles) stayed at 30 fps.'
+    - hash: PPU-82ad502dc7b001917942c412905c4c02f69a8423
+      name: 'Unlock FPS'
+      notes: 'Maximum framerate with the patch is half the Vblank frequency.'
+      why: 'Batman: Arkham City from the PlayStation Store. The Notes are those of Arkham Asylum''s patch, the same one instruction. All 13 sessions with the patch (11 reports, 7 consoles) stayed at 29.9 fps.'
+    - hash: PPU-51b2e261b4195fd5d4b645c2cdd46b0588825202
+      name: 'Unlock FPS'
+      notes: 'Maximum framerate with the patch is half the Vblank frequency.'
+      why: 'Batman: Arkham City''s demo. One console ran this patch with both rates: 29.9 fps with Vblank Rate 60, up to 60 with 120.'
   # A sentence that names a frame-rate setting and an instruction, that no rule read and that is not one of the reviewed ones, is "unparsed": the patch is
   # held back and listed (make-patch-defaults.py --strict fails). The reviewed ones are advice for going beyond the patch's frame rate, or the game's own
   # options, or facts: they set nothing.
@@ -366,6 +384,8 @@ fps:
     - 'to\s+(?:go|get|reach)\s+(?:above|over|beyond|higher)'            # "... to go above 60 FPS"
     - 'to\s+(?:increase|raise|exceed|unlock)\b'                          # "Increase Vblank ... to increase the framerate cap"; "set vblank to unlock framerate"
     - 'your desired|match your|for\s+\d+\+\s*fps|increase to go higher'  # "Set vblank to your desired FPS", "Increase VBlank for 30+ FPS"
+    - 'to change the frame\s*rate cap'                                   # "Modify the vblank rate setting to change the framerate cap." (Drakengard 3)
+    - 'up to the v-?blank frequency set'                                  # "Unlocks the frame rate up to the Vblank Frequency set in RPCS3": 60 fps at 60 Hz
     - 'cap the (?:maximum )?framerate'                                    # "Use Framelimit or VSync option to cap the framerate."
     - 'image quality'                                                     # the game's own option (Gran Turismo 5: "Flicker Reduction")
     - 'not recommended'                                                   # "Vblank rate can be modified ... However, it's not recommended"

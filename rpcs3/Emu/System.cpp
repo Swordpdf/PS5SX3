@@ -76,6 +76,7 @@
 #include "ps5/filesystem/ps5_memory_cache.h"
 #include "ps5/platform/ps5_boot_update.h" // PS5SX3 TB23: a disc game's updates after its first start's own data
 #include "ps5/platform/ps5_custom_config.h"
+#include "ps5/platform/ps5_pkg_disc_data.h"
 #include "ps5/platform/ps5_pkg_version.h"
 #include "ps5/platform/ps5_stop_rules.h"
 #include "ps5/platform/ps5_savestate.h"
@@ -1119,6 +1120,16 @@ void Emulator::DeactivateBigPictureMode() const
 	g_big_picture_mode_active = false;
 }
 
+#ifdef RPCS3_PLATFORM_PS5
+// RPCS3-PS5: whether a file starts as a PS3 program does, a SELF or an ELF. (AI-assisted)
+static bool is_ps3_program(const std::string& path)
+{
+	u32 magic = 0;
+	const fs::file file(path);
+	return file && file.read(magic) && (magic == "SCE\0"_u32 || magic == "\177ELF"_u32);
+}
+#endif
+
 game_boot_result Emulator::GetElfPathFromDir(std::string& elf_path, const std::string& path)
 {
 	if (!fs::is_dir(path))
@@ -1133,6 +1144,25 @@ game_boot_result Emulator::GetElfPathFromDir(std::string& elf_path, const std::s
 		"/USRDIR/ISO.BIN.EDAT",
 		"/PS3_GAME/USRDIR/EBOOT.BIN",
 	};
+
+#ifdef RPCS3_PLATFORM_PS5
+	// RPCS3-PS5: a file at the top of the folder that is no PS3 program is passed over for the game's own. On a USB drive, where upper and lower
+	// case are one (exFAT), it is the eboot.bin of a PS5 app the game's folder was put into or made into: 11 reports of 8 consoles in 1.0 ended
+	// "Invalid or unsupported file format" there, and one of these folders started from the console's own drive, another by its PS3_GAME. The
+	// shelf's boot_file_of_folder (shelf_scan.cpp) does the same. (AI-assisted)
+	if (const std::string top = path + boot_list[0]; fs::is_file(top) && !is_ps3_program(top))
+	{
+		for (usz i = 1; i < std::size(boot_list); i++)
+		{
+			if (std::string elf = path + boot_list[i]; fs::is_file(elf))
+			{
+				ps5::log::info("BOOT", "%s is no PS3 program (a PS5 app's?): %s is started", top.c_str(), elf.c_str());
+				elf_path = std::move(elf);
+				return game_boot_result::no_errors;
+			}
+		}
+	}
+#endif
 
 	for (std::string elf : boot_list)
 	{
@@ -1713,6 +1743,14 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			{
 				m_path = disc;
 				m_path += std::string_view(argv[0]).substr(9);
+
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: a savestate of a disc game's folder without its disc (below): games.yml has the folder. (AI-assisted)
+				if (constexpr auto ps3_game = "/dev_bdvd/PS3_GAME/"sv; disc.empty() && !inherited_ps3_game_path.empty() && argv[0].starts_with(ps3_game))
+				{
+					m_path = inherited_ps3_game_path + "/" + argv[0].substr(ps3_game.size());
+				}
+#endif
 			}
 			else if (argv[0].starts_with("/host_root/"sv))
 			{
@@ -2176,7 +2214,7 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 		// Detect boot location
 		const std::string hdd0_game = vfs::get("/dev_hdd0/game/");
-		const bool from_hdd0_game   = IsPathInsideDir(m_path, hdd0_game);
+		bool from_hdd0_game         = IsPathInsideDir(m_path, hdd0_game);
 
 		if (game_boot_result error = VerifyPathCasing(m_path, hdd0_game, from_hdd0_game); error != game_boot_result::no_errors)
 		{
@@ -2194,6 +2232,17 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			std::string sfb_dir;
 			GetBdvdDir(bdvd_dir, sfb_dir, m_game_dir, elf_dir);
 
+#ifdef RPCS3_PLATFORM_PS5
+			// RPCS3-PS5: PS3_DISC.SFB and PS3_GAME copied straight into dev_hdd0/game, without a folder of the game around them. There is no
+			// folder to move to the games folder then: the move below took its name from behind the end of the path, and 11 starts on 3
+			// consoles of 1.0 ended there in abort(). The game starts where it is, as from any other place. (AI-assisted)
+			if (from_hdd0_game && !sfb_dir.empty() && sfb_dir.size() < hdd0_game.size())
+			{
+				sys_log.warning("PS5: the disc of %s lies straight in /dev_hdd0/game/: started from there", m_title_id);
+				from_hdd0_game = false;
+			}
+#endif
+
 			if (!sfb_dir.empty() && from_hdd0_game)
 			{
 				// Booting disc game from wrong location
@@ -2207,11 +2256,24 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				{
 					sys_log.success("Disc game %s moved to special location '%s'", m_title_id, dst_dir);
 					m_path = games_common + m_path.substr(hdd0_game.size());
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5: as a start within this one, or it is refused ("Booting is restricted at the time being": 3 starts on 2 consoles of
+					// 1.0, two of which went through on the next try). (AI-assisted)
+					return Load(m_title_id, is_disc_patch, recursion_count + 1);
+#else
 					return Load(m_title_id);
+#endif
 				}
 
 				sys_log.error("Failed to move disc game %s to '%s' (%s)", m_title_id, dst_dir, fs::g_tls_error);
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: dev_hdd0 and the games folder can be on two drives (Settings, Game data location), and a rename does not move a folder
+				// from one to the other ("Device mismatch": 5 starts on 2 consoles in 1.0). It starts where it is, as from any other place.
+				// (AI-assisted)
+				from_hdd0_game = false;
+#else
 				return game_boot_result::wrong_disc_location;
+#endif
 			}
 			else if (launching_from_disc_archive)
 			{
@@ -2257,6 +2319,20 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 			}
 		}
 
+#ifdef RPCS3_PLATFORM_PS5
+		// RPCS3-PS5: a disc game's folder without the disc around it: PARAM.SFO and USRDIR at its top (PS3_GAME under another name, or only what was
+		// in it), or a PS3_GAME without a PS3_DISC.SFB next to it. Upstream ends such a start below ("Failed to mount disc directory": 31 starts
+		// on 22 consoles in 1.0, of games that run from their disc's folder or image for others). It is mounted as a disc game in dev_hdd0/game
+		// is: as the PS3_GAME of an empty disc. (AI-assisted)
+		if (m_cat == "DG" && !from_hdd0_game && bdvd_dir.empty() && disc.empty() && inherited_ps3_game_path.empty() && m_path.starts_with(m_sfo_dir + "/"))
+		{
+			inherited_ps3_game_path = m_sfo_dir;
+			sys_log.warning("PS5: no disc around the game folder of %s: '%s' is its PS3_GAME", m_title_id, m_sfo_dir);
+			ps5::log::info("BOOT", "%s: a disc game's folder without its disc (no PS3_DISC.SFB with a PS3_GAME folder): %s is started as its PS3_GAME",
+				m_title_id.c_str(), m_sfo_dir.c_str());
+		}
+#endif
+
 		// Check /dev_bdvd/
 		if (disc.empty() && !bdvd_dir.empty() && fs::is_dir(bdvd_dir))
 		{
@@ -2268,8 +2344,20 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 
 			if (const std::string sfb_path = vfs::get("/dev_bdvd/PS3_DISC.SFB"); !IsValidSfb(sfb_path))
 			{
-				sys_log.error("Invalid disc directory for the disc game %s. (%s)", m_title_id, sfb_path);
-				return game_boot_result::invalid_file_or_folder;
+#ifdef RPCS3_PLATFORM_PS5
+				// RPCS3-PS5: an image made of a folder without it has the game all the same, and nothing reads the file after this (10 starts on 4
+				// consoles in 1.0). Not when its PARAM.SFO does not read either: a disc in the drive that stopped answering, or noise. (AI-assisted)
+				if (launching_from_disc_archive && !psf::get_string(psf::load_object(vfs::get("/dev_bdvd/PS3_GAME/PARAM.SFO")), "TITLE_ID").empty())
+				{
+					sys_log.warning("PS5: no valid PS3_DISC.SFB in the disc image of %s: started without it", m_title_id);
+					ps5::log::info("BOOT", "%s: its disc image has no valid PS3_DISC.SFB: started without it", m_title_id.c_str());
+				}
+				else
+#endif
+				{
+					sys_log.error("Invalid disc directory for the disc game %s. (%s)", m_title_id, sfb_path);
+					return game_boot_result::invalid_file_or_folder;
+				}
 			}
 
 			const auto game_psf = psf::load_object(vfs::get("/dev_bdvd/PS3_GAME/PARAM.SFO"));
@@ -2677,6 +2765,8 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				// RPCS3-PS5 (PS5SX3 TB9): these are the disc's own packages: the version checks for updates do not refuse them (one that what is
 				// installed is already past stays out instead), see ps5/platform/ps5_pkg_version.h. Nine discs never started because of those
 				// refusals, Gran Turismo 5 and Minecraft among them.
+				// By name in each folder: a disc's second update can need the first (the Killzone Trilogy disc). (AI-assisted)
+				ps5::pkg::sort_disc_packages(pkgs, {ins_dir, pkg_dir, extra_dir});
 				const ps5::pkg::disc_packages disc_own(pkgs, psf::get_string(disc_psf_obj, "TITLE_ID"), psf::get_string(disc_psf_obj, "APP_VER"));
 
 				// Installed only when the callback ran and said so. The main thread skips a call queued before the emulator stopped, and then the
@@ -2703,6 +2793,11 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				}
 			}
 
+#ifdef RPCS3_PLATFORM_PS5
+			// The game's first start from its disc (asked before the mark below is written)
+			const bool ps5_first_start = !ps5::pkg::disc_marked(hdd0_game, m_title_id);
+#endif
+
 			if (!lock_file)
 			{
 				// Create lock file to prevent double installation
@@ -2713,10 +2808,13 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 #ifdef RPCS3_PLATFORM_PS5
 			// PS5SX3 TB23: this start installed the disc's own data just now (the game's first start from its disc): its updates, which waited
 			// for that, go in before the executable is chosen ("Updates found" below switches to the update's) and before anything compiles, so
-			// the game's modules are compiled once (ps5/platform/ps5_boot_update.h; the launcher's function, none outside a launcher run)
-			if (!pkgs.empty() && recursion_count == 0 && !m_ar)
+			// the game's modules are compiled once (ps5/platform/ps5_boot_update.h; the launcher's function, none outside a launcher run).
+			// After 1.0: at the first start of a few discs without own data too, whose first version crashes far more often than their update
+			// (ps5::bootupdate::before_first_run). The launcher keeps the updates of every disc game back until the mark above is there.
+			// (AI-assisted)
+			if (((ps5_first_start && ps5::bootupdate::before_first_run(m_title_id)) || !pkgs.empty()) && recursion_count == 0 && !m_ar)
 			{
-				ps5::bootupdate::run(m_title_id);
+				ps5::bootupdate::run(m_title_id, !pkgs.empty());
 			}
 #endif
 		}
@@ -2956,6 +3054,15 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 					m_dir = "/dev_hdd0/game/" + dirname + "/";
 					sys_log.notice("Boot path: %s", m_dir);
 				}
+#ifdef RPCS3_PLATFORM_PS5
+				else if (m_cat == "DG" && !inherited_ps3_game_path.empty() && m_path.starts_with(inherited_ps3_game_path))
+				{
+					// RPCS3-PS5: a disc game's folder without its disc (above). (AI-assisted)
+					const std::string_view tail = std::string_view(m_path).substr(inherited_ps3_game_path.size());
+					argv[0] = "/dev_bdvd/PS3_GAME/" + unescape(fmt::trim_front_sv(tail, fs::delim));
+					m_dir = "/dev_bdvd/PS3_GAME/";
+				}
+#endif
 				else if (!bdvd_dir.empty() && fs::is_dir(bdvd_dir))
 				{
 					// Disc games are on /dev_bdvd/
@@ -3632,6 +3739,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
 
 	sys_log.notice("The game was requested to exit. Waiting for its reaction...");
 
+#ifdef RPCS3_PLATFORM_PS5
+	// PS5SX3 (AI-assisted, 2026-12-31): a crash from here on is the game's clean-up failing (ps5_log.h)
+	ps5::log::rpcs3_exit_requested();
+#endif
+
 	auto perform_kill = [read_counter, allow_autoexit, this, info = old_emu_id]()
 	{
 		bool read_sysutil_signal = false;
@@ -3680,6 +3792,16 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
 			{
 				return true;
 			}
+
+#ifdef RPCS3_PLATFORM_PS5
+			// PS5SX3 (AI-assisted, 2026-12-31): one of its threads crashed while the game ended itself. That froze the others, so it never ends
+			// by itself: not the rest of the 6 s of waiting.
+			if (GetStatus(false) == system_state::frozen)
+			{
+				sys_log.notice("The game crashed while it was closing. Terminating it now.");
+				return true;
+			}
+#endif
 
 			if (read_sysutil_signal && kill_timeout_ms - elapsed_ms <= 1'500)
 			{
@@ -4358,7 +4480,12 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 					ar(m_path.substr(iso_device::virtual_device_name.size() + 1));
 					ar(iso_dev->get_loaded_iso());
 				}
-				else if (auto dir = vfs::get("/dev_bdvd/PS3_GAME"); fs::is_dir(dir) && !fs::is_file(fs::get_parent_dir(dir) + "/PS3_DISC.SFB"))
+				else if (auto dir = vfs::get("/dev_bdvd/PS3_GAME"); fs::is_dir(dir) && !fs::is_file(fs::get_parent_dir(dir) + "/PS3_DISC.SFB")
+#ifdef RPCS3_PLATFORM_PS5
+					// RPCS3-PS5: not of a disc game's folder outside dev_hdd0 (Load), which has no other path than that one. (AI-assisted)
+					&& IsPathInsideDir(m_path, vfs::get("/dev_hdd0/"))
+#endif
+				)
 				{
 					// Fake /dev_bdvd/PS3_GAME detected, use HDD0 for m_path restoration
 					ensure(vfs::unmount("/dev_bdvd/PS3_GAME"));
@@ -5607,7 +5734,13 @@ bool Emulator::IsValidSfb(const std::string& path)
 
 	if (sfb_file)
 	{
+#ifdef RPCS3_PLATFORM_PS5
+		// PS5SX3 (AI-assisted, 2026-12-31): read<u32>() throws when the read fails. With the disc in the drive and no answer from the PS5SX3 Helper
+		// that closed PS5SX3 in the middle of a game's start; now the start fails, and the shelf says why.
+		if (u32 magic = 0; sfb_file.size() < 4 || !sfb_file.read(magic) || magic != ".SFB"_u32)
+#else
 		if (sfb_file.size() < 4 || sfb_file.read<u32>() != ".SFB"_u32)
+#endif
 		{
 			sys_log.error("PS3_DISC.SFB file may be truncated or corrupted. (path='%s')", path);
 			return false;

@@ -4,6 +4,10 @@
 
 #include "../VKResourceManager.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include "ps5/video/ps5_typeless_scratch.h"
+#endif
+
 #include <util/asm.hpp>
 #include "util/logs.hpp"
 
@@ -124,8 +128,14 @@ namespace vk
 	{
 		auto create_texture = [&]()
 		{
+#ifdef RPCS3_PLATFORM_PS5
+			// The same, but never an image without a width or a height: it gets no memory, and the game ended over it (AI-assisted)
+			u32 new_width = ps5::typeless_scratch::made_side(requested_width);
+			u32 new_height = ps5::typeless_scratch::made_side(requested_height);
+#else
 			u32 new_width = utils::align(requested_width, 256u);
 			u32 new_height = utils::align(requested_height, 256u);
+#endif
 
 			return new vk::image(*g_render_device, g_render_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
 				VK_IMAGE_TYPE_2D, format, new_width, new_height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_UNDEFINED,

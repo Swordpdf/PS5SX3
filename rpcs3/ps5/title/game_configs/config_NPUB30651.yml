@@ -1,0 +1,10 @@
+# FIFA Street (NPUB30651, the American download). Shipped with the title: the launcher writes these into the game's custom configuration,
+# with the options chosen for the game over them (a configuration file the person wrote themselves replaces all of it).
+# After 1.0 (AI-assisted): RPCS3's config database has settings for the game's three other editions (game_configs_wiki) and none for this one,
+# although it is the same program at version 1.01 as the European download NPEB00822 (the same executable hash). These are their two settings.
+# Write Color Buffers: without it the crowd's colours are wrong and players' portraits are broken (RPCS3 #16371). With it the sound crackles
+# at another frame limit than PS3 Native: the one console that had turned it on here by hand, with the frame limit Off, lost 1 to 7 % of the
+# sound in each of its four sessions; the other editions, with both settings, 0.08 % (the median of 63 sessions). None is required, as there.
+Video:
+  Write Color Buffers: true
+  Frame limit: "PS3 Native"

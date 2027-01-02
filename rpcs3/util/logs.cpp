@@ -419,15 +419,17 @@ void logs::message::broadcast(const char* fmt, const fmt_type_info* sup, ...) co
 	const u64 stamp = get_stamp();
 
 #ifdef RPCS3_PLATFORM_PS5
-	// PS5SX3 TB19: a line of a call site over its limit this second is dropped before it is formatted (never a fatal or an error line); the
-	// first one kept in a later second is preceded by one line that says how many were dropped. The key is this message's address (its
-	// channel and level) with the format string's.
+	// PS5SX3 TB19: a line of a call site over its limit this second is dropped before it is formatted (never a fatal line); the first one
+	// kept in a later second is preceded by one line that says how many were dropped. The key is this message's address (its channel and
+	// level) with the format string's. Error lines have a limit of their own, five times as high: they were held back by the console's
+	// serial port until they stopped going to klog (ps5/logging/ps5_log.cpp, put_everywhere). (AI-assisted)
 	u64 dropped_before = 0;
 
-	if (static_cast<level>(*this) > level::error)
+	if (static_cast<level>(*this) >= level::error)
 	{
 		const uptr key = (reinterpret_cast<uptr>(fmt) * 0x9E3779B97F4A7C15ull) ^ reinterpret_cast<uptr>(this);
-		const ps5::logrepeat::verdict verdict = s_log_repeat.admit(key ? key : 1, stamp / 1'000'000);
+		const ps5::logrepeat::verdict verdict = s_log_repeat.admit(key ? key : 1, stamp / 1'000'000,
+			static_cast<level>(*this) == level::error ? ps5::logrepeat::errors_per_second : ps5::logrepeat::per_second);
 
 		if (!verdict.keep)
 		{

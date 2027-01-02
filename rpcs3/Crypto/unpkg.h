@@ -413,6 +413,14 @@ public:
 	// RPCS3-PS5 (PS5SX3 TB24): the title ID of a "[GO]" package (ps5/platform/ps5_pkg_games.h: a disc folder in dev_hdd0/GAMES/<ID>/, put
 	// into PS5SX3's games/<ID>/ instead), empty for every other package. Known once extract_data has named the folders.
 	const std::string& games_folder_title() const { return m_games_id; }
+
+	// RPCS3-PS5: extract_data did not install the package because the storage has no room for its files. (AI-assisted)
+	bool no_room() const { return m_no_room; }
+
+	// RPCS3-PS5: extract_data did not install the package because it puts files outside its own folder (an installer for a modified PS3), and
+	// where they belong, for the log (ps5/platform/ps5_pkg_games.h, places_of). (AI-assisted)
+	bool leaves_folder() const { return m_leaves_folder; }
+	std::string places();
 #endif
 
 	fs::file& file()
@@ -451,6 +459,9 @@ private:
 	std::string m_into_game;   // PS5SX3 TB19.9: into_game_folder()
 	std::string m_games_id;        // PS5SX3 TB24: games_folder_title()
 	bool m_games_complete = false; // PS5SX3 TB24: every file of that package is in its games/<ID>/ already, with its size
+	bool m_no_room = false; // no_room()
+	bool m_leaves_folder = false; // leaves_folder()
+	bool read_names(const std::vector<PKGEntry>& entries, std::vector<std::string>& names);
 	void find_games_folder();      // PS5SX3 TB24: sets both (set_install_path)
 #endif
 
