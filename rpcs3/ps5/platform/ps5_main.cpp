@@ -138,6 +138,7 @@ u64 ps5_set_fast_system_time(bool on);
 #include "Utilities/File.h"
 #include "Utilities/Thread.h"
 #include "Utilities/JIT.h"
+#include "Utilities/deferred_op.hpp"
 #include "util/logs.hpp"
 #include "util/sysinfo.hpp"
 #include "util/tsc.hpp"
@@ -390,8 +391,7 @@ namespace
 		bool log_upload = true; // "Log Upload": the previous runs' reports go to the testers' relay (ps5/platform/ps5_session_report.h)
 		bool plain_sdata = true; // m78 "SDATA Plain Opens": a game's plain opens of its own SDATA files read them decrypted, except .sdat/.edat ones (sys_fs.cpp)
 		std::string game_data_folder; // PS5SX3 TB14 "Game Data Folder": where dev_hdd0 is (ps5/filesystem/ps5_hdd0.h); empty: the shelf's choice
-		bool bench_notifications = true; // m51 "Bench Notifications": a boot.txt game's frame rate every "Progress Seconds", and each switch to
-		                                 // a test mode or a step, also as a system notification (false: the log only)
+		bool bench_notifications = true; // "Bench Notifications" sets the Debug pop-ups default and controls FPS, step and mode pop-ups for boot.txt.
 		u32 save_state_touch_seconds = 0; // "Save State Touch Seconds": two fingers held this long on the touch pad save the game's state and close it (0: off)
 		u32 memory_dump_seconds = 0; // m43 "Memory Dump Seconds": L3 + R3 held this long write a dump of the game's memory (0: off)
 		std::vector<ps5::memtools::freeze> freezes; // m43 "Freeze": values held fixed while a game runs (ps5/platform/ps5_memtools.h)
@@ -1103,6 +1103,7 @@ namespace
 				read_mask(node, "PS5/Other Threads CPUs", s.other_threads_cpus);
 			}
 			s.launcher = ps5::launcher::read_settings(ps5);
+			s.launcher.game_notifications = s.bench_notifications;
 
 			// A list of steps ("Steps", or a game's under "Title Steps"), in the order of their times.
 			const auto read_steps = [](const YAML::Node& list, const std::string& where, std::vector<config_step>& out)
@@ -2028,6 +2029,13 @@ namespace
 		return files_done < g_progr_ftotal.load() || modules_done < g_progr_ptotal.load() ? u64{1} + files_done + modules_done : 0;
 	}
 
+	enum class game_notices
+	{
+		errors,
+		progress,
+		with_fps,
+	};
+
 	// A game on the Null renderer draws nothing, so how it goes is told in notifications: that it booted, when it
 	// first flipped a frame, and the frame rate after that. A frame is one flip of the RSX
 	// (rsx::thread::int_flip_index); the game paces itself by the vertical blank, so at most 60 a second.
@@ -2049,7 +2057,7 @@ namespace
 		double m_period = 20.0;
 		u32 m_toasts = 0;
 		bool m_first = false;
-		bool m_fps_toasts = true; // the frame rate every period as a notification (else it goes to the log only)
+		game_notices m_notices = game_notices::with_fps;
 		double m_quiet_next = c_quiet_s;
 		double m_compile_next = 15.0;
 		u32 m_compile_toasts = 0;
@@ -2103,7 +2111,7 @@ namespace
 		{
 			ps5::log::info("GAME", "%s", text.c_str());
 
-			if (toast && m_toasts < c_max_toasts)
+			if (toast && m_notices != game_notices::errors && m_toasts < c_max_toasts)
 			{
 				m_toasts++;
 				ps5::platform::notify(text);
@@ -2111,7 +2119,7 @@ namespace
 		}
 
 	public:
-		void start(clock::time_point now, u32 period_seconds, bool fps_toasts = true)
+		void start(clock::time_point now, u32 period_seconds, game_notices notices)
 		{
 			m_name = ascii(Emu.GetTitleID().empty() ? std::string("game") : Emu.GetTitleID(), 16);
 			m_start = m_window_start = now;
@@ -2119,7 +2127,9 @@ namespace
 			m_period = period_seconds ? period_seconds : 20;
 			m_toasts = 0;
 			m_first = false;
-			m_fps_toasts = fps_toasts;
+			// A game's own configuration can select Null even when the launcher uses Vulkan.
+			m_notices = notices == game_notices::errors && g_cfg.video.renderer == video_renderer::null
+				? game_notices::progress : notices;
 			m_quiet_next = c_quiet_s;
 			m_compile_next = 15.0;
 			m_compile_toasts = 0;
@@ -2204,7 +2214,7 @@ namespace
 			{
 				const u64 n = frames - m_window_frames;
 				say(fmt::format("RPCS3 %s: %.1f fps (%llu frames in %.0f s)", m_name, static_cast<double>(n) / window,
-					static_cast<unsigned long long>(n), window), m_fps_toasts);
+					static_cast<unsigned long long>(n), window), m_notices == game_notices::with_fps);
 				m_window_start = now;
 				m_window_frames = frames;
 			}
@@ -2230,13 +2240,17 @@ namespace
 		// RPCS3 logged a fatal error (a thread died): say what it was, once.
 		void fatal(const std::string& what)
 		{
-			say(fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 182)));
+			const auto text = fmt::format("RPCS3 %s: fatal error: %s", m_name, ascii(what, 182));
+			say(text, false);
+			ps5::platform::notify(text);
 		}
 
 		// The same for a crash right after the game did not find one of its own files (ps5_own_files.h): which one, and what to do. (AI-assisted)
 		void file_missing(const std::string& path)
 		{
-			say(fmt::format("RPCS3 %s: the game's file %s is missing: copy or install the game again", m_name, ascii(ps5::ownfiles::shown(path), 90)));
+			const auto text = fmt::format("RPCS3 %s: the game's file %s is missing: copy or install the game again", m_name, ascii(ps5::ownfiles::shown(path), 90));
+			say(text, false);
+			ps5::platform::notify(text); // an error: also with the Debug pop-ups off
 		}
 
 		void finish(double secs, bool ended, bool died)
@@ -3020,9 +3034,7 @@ namespace
 		return note;
 	}
 
-	// m51: "Bench Notifications" (ps5.yml, default true). The owner saw the picture break up at each switch of a bench's test modes; a
-	// switch also sends a system notification (and "Progress Seconds" another at the same pace), so a bench can go without them to
-	// tell whether the system's notifications are what breaks it up.
+	// Step and test mode pop-ups follow the launcher setting for the duration of a game.
 	bool s_bench_notifications = true;
 
 	// Applies an entry of "Steps" (ps5.yml) to RPCS3's configuration while the game runs.
@@ -3174,13 +3186,11 @@ namespace
 		std::chrono::steady_clock::time_point m_since;
 	};
 
-	// Boots one program or game and serves it until it ends or its time is up (0 seconds: until the title is asked
-	// to leave). A game also reports its progress on the screen, and gets the steps of ps5.yml. `leave` (the launcher's
-	// chord on the controller) is asked all the while, and stops the program when it says yes. `fps_toasts` false keeps
-	// the frame rate out of the notifications (a person playing does not want one every 20 seconds); it is logged.
+	// Run until the program exits, the launcher requests a stop or a nonzero timeout expires.
+	// Games log progress regardless of the notification setting.
 	program_result run_program(const boot_target& target, u32 seconds, u32 progress_seconds, u32 profile_seconds, const std::vector<config_step>& steps,
-		const std::vector<test_mode>& modes, u32 mode_seconds, u32 save_touch_seconds, program_output& tty, const std::function<bool()>& leave = {},
-		bool fps_toasts = true)
+		const std::vector<test_mode>& modes, u32 mode_seconds, u32 save_touch_seconds, program_output& tty, const std::function<bool()>& leave,
+		game_notices notices)
 	{
 		const std::string path = resolve_boot_path(target.path);
 
@@ -3396,7 +3406,7 @@ namespace
 
 		if (target.game)
 		{
-			progress.start(start, progress_seconds, fps_toasts);
+			progress.start(start, progress_seconds, notices);
 			ps5::prof::start(profile_seconds); // 0 = off
 		}
 
@@ -5233,14 +5243,17 @@ int main(int argc, char** argv)
 
 		program_output tty(false);
 		ps5::launcher::hooks hooks;
-		hooks.run_game = [&](const std::string& path, const std::function<bool()>& leave)
+		hooks.run_game = [&](const std::string& path, bool game_notifications, const std::function<bool()>& leave)
 		{
 			boot_target target;
 			target.path = path;
 			target.game = true;
 
+			const bool previous = std::exchange(s_bench_notifications, game_notifications);
+			const utils::deferred_op restore([previous] { s_bench_notifications = previous; });
+			const auto notices = game_notifications ? game_notices::progress : game_notices::errors;
 			program_result result = run_program(target, 0, frontend.progress_seconds, frontend.profile_seconds, frontend.steps, frontend.test_modes, frontend.test_mode_seconds,
-				frontend.save_state_touch_seconds, tty, leave, false);
+				frontend.save_state_touch_seconds, tty, leave, notices);
 			double seconds = result.seconds;
 
 			// PS5SX3 TB12: the home menu saved the state and the game goes on, or it loads a state: the game stopped, and its state boots here,
@@ -5253,7 +5266,7 @@ int main(int argc, char** argv)
 				ps5::log::stage("launcher: the game's savestate %s boots", next.path.c_str());
 				std::this_thread::sleep_for(300ms); // (what the last renderer's driver threads let go of, before the next one starts)
 				result = run_program(next, 0, frontend.progress_seconds, frontend.profile_seconds, frontend.steps, frontend.test_modes, frontend.test_mode_seconds,
-					frontend.save_state_touch_seconds, tty, leave, false);
+					frontend.save_state_touch_seconds, tty, leave, notices);
 				seconds += result.seconds;
 			}
 
@@ -5799,7 +5812,7 @@ int main(int argc, char** argv)
 			ps5::audio::reset_force_stereo();
 			const program_result result = run_program(target, target.game ? frontend.game_seconds : frontend.boot_seconds, frontend.progress_seconds, frontend.profile_seconds,
 				target.game ? frontend.steps : std::vector<config_step>{}, target.game ? frontend.test_modes : std::vector<test_mode>{}, frontend.test_mode_seconds,
-				target.game ? frontend.save_state_touch_seconds : 0, tty, {}, frontend.bench_notifications);
+				target.game ? frontend.save_state_touch_seconds : 0, tty, {}, frontend.bench_notifications ? game_notices::with_fps : game_notices::progress);
 			outcomes.push_back((target.game ? "game " : "") + target.path + ": " + result.text);
 
 			if (!target.game)
