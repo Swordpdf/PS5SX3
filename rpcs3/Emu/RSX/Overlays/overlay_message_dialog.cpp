@@ -9,6 +9,10 @@
 #include "Emu/IdManager.h"
 #include "Utilities/Thread.h"
 
+#ifdef RPCS3_PLATFORM_PS5
+#include <cmath>
+#endif
+#include <optional>
 #include <thread>
 
 namespace rsx
@@ -424,6 +428,17 @@ namespace rsx
 			}
 		}
 
+		static s32 taskbar_value(f32 value)
+		{
+#ifdef RPCS3_PLATFORM_PS5
+			// A guest increment is unsigned. After conversion to f32 it can
+			// exceed the signed taskbar API even when the bar itself clamps.
+			return std::isfinite(value) ? static_cast<s32>(std::clamp<f64>(value, INT32_MIN, INT32_MAX)) : 0;
+#else
+			return static_cast<s32>(value);
+#endif
+		}
+
 		u32 message_dialog::progress_bar_count() const
 		{
 			return num_progress_bars;
@@ -431,7 +446,7 @@ namespace rsx
 
 		void message_dialog::progress_bar_set_taskbar_index(s32 index)
 		{
-			taskbar_index = index;
+			with_progress([&] { taskbar_index = index; });
 		}
 
 		error_code message_dialog::progress_bar_set_message(u32 index, std::string msg)
@@ -449,10 +464,14 @@ namespace rsx
 			if (index >= num_progress_bars)
 				return CELL_MSGDIALOG_ERROR_PARAM;
 
-			::at32(progress_bars, index).inc(value);
+			const bool report = with_progress([&]
+			{
+				::at32(progress_bars, index).inc(value);
+				return index == static_cast<u32>(taskbar_index) || taskbar_index == -1;
+			});
 
-			if (index == static_cast<u32>(taskbar_index) || taskbar_index == -1)
-				g_emu_callbacks.handle_taskbar_progress(1, static_cast<s32>(value));
+			if (report)
+				g_emu_callbacks.handle_taskbar_progress(1, taskbar_value(value));
 
 			return CELL_OK;
 		}
@@ -462,10 +481,14 @@ namespace rsx
 			if (index >= num_progress_bars)
 				return CELL_MSGDIALOG_ERROR_PARAM;
 
-			::at32(progress_bars, index).set_value(value);
+			const bool report = with_progress([&]
+			{
+				::at32(progress_bars, index).set_value(value);
+				return index == static_cast<u32>(taskbar_index) || taskbar_index == -1;
+			});
 
-			if (index == static_cast<u32>(taskbar_index) || taskbar_index == -1)
-				g_emu_callbacks.handle_taskbar_progress(3, static_cast<s32>(value));
+			if (report)
+				g_emu_callbacks.handle_taskbar_progress(3, taskbar_value(value));
 
 			return CELL_OK;
 		}
@@ -475,7 +498,7 @@ namespace rsx
 			if (index >= num_progress_bars)
 				return CELL_MSGDIALOG_ERROR_PARAM;
 
-			::at32(progress_bars, index).set_value(0.f);
+			with_progress([&] { ::at32(progress_bars, index).set_value(0.f); });
 
 			g_emu_callbacks.handle_taskbar_progress(0, 0);
 
@@ -487,17 +510,27 @@ namespace rsx
 			if (index >= num_progress_bars)
 				return CELL_MSGDIALOG_ERROR_PARAM;
 
-			::at32(progress_bars, index).set_limit(static_cast<f32>(limit));
+			const auto report = with_progress([&]() -> std::optional<s32>
+			{
+				::at32(progress_bars, index).set_limit(static_cast<f32>(limit));
+				if (index == static_cast<u32>(taskbar_index))
+				{
+					taskbar_limit = limit;
+				}
+				else if (taskbar_index == -1)
+				{
+					taskbar_limit += limit;
+				}
+				else
+				{
+					return std::nullopt;
+				}
+				return taskbar_limit;
+			});
 
-			if (index == static_cast<u32>(taskbar_index))
+			if (report)
 			{
-				taskbar_limit = limit;
-				g_emu_callbacks.handle_taskbar_progress(2, taskbar_limit);
-			}
-			else if (taskbar_index == -1)
-			{
-				taskbar_limit += limit;
-				g_emu_callbacks.handle_taskbar_progress(2, taskbar_limit);
+				g_emu_callbacks.handle_taskbar_progress(2, *report);
 			}
 
 			return CELL_OK;

@@ -16,6 +16,16 @@ namespace rsx
 			f32 m_value = 0.f;
 
 		public:
+#ifdef RPCS3_PLATFORM_PS5
+			struct reading
+			{
+				f32 value;
+				f32 limit;
+			};
+
+			reading snapshot() const { return {m_value, m_limit}; }
+			font* caption_font() const { return text_view.get_font(); }
+#endif
 			progress_bar();
 			void inc(f32 value);
 			void dec(f32 value);

@@ -25,6 +25,19 @@ namespace rsx
 			s32 taskbar_index = 0;
 			s32 taskbar_limit = 0;
 
+#ifdef RPCS3_PLATFORM_PS5
+			std::mutex m_progress_mutex;
+#endif
+			// Keep taskbar callbacks and rendering outside the snapshot lock.
+			template <typename F>
+			auto with_progress(F operation)
+			{
+#ifdef RPCS3_PLATFORM_PS5
+				std::lock_guard lock(m_progress_mutex);
+#endif
+				return operation();
+			}
+
 			bool interactive = false;
 			bool ok_only = false;
 			bool cancel_only = false;
