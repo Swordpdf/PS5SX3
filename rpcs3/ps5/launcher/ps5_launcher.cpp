@@ -5723,6 +5723,10 @@ namespace ps5::launcher
 			apply_trophy_settings(app, session.language);
 			apply_hud_setting(app);
 			ps5::loading::configure(app.state.setting("loading_screen", "detailed") == "simple", session.language);
+			struct reset_loading
+			{
+				~reset_loading() { ps5::loading::configure(false, shelf::lang::en); }
+			} loading_guard;
 			apply_frame_generation(app, h, disp->refresh_hz(), game);
 			apply_dedicated_ppu_core(app, h, game); // PS5SX3 TB19
 			apply_multithreaded_rsx(app, game); // PS5SX3 TB19

@@ -28,27 +28,77 @@ namespace ps5::loading
 		s_settings.store({simple, language});
 	}
 
-	bool draw_startup(rsx::overlays::compiled_resource& out, msg_dialog_source source, bool has_artwork)
+	static void draw_notice(rsx::overlays::compiled_resource& out, rsx::overlays::xmb::canvas& c, shelf::lang language)
+	{
+		using namespace rsx::overlays::xmb;
+		constexpr std::string_view notice = "Do not turn off your PS5 or close PS5SX3.";
+		const auto translated = shelf::translate(language, notice);
+		const auto text = translated.empty() ? notice : translated;
+		// Never accept canvas::wrap's shortened last line for a safety message.
+		auto lines = c.wrap(face::medium, 20, text, 900, text.size());
+		std::string full;
+		for (const auto& line : lines)
+		{
+			if (!full.empty())
+			{
+				full += ' ';
+			}
+			full += line;
+		}
+		if (full != text || lines.empty() || lines.size() > 4)
+		{
+			lines = {std::string(notice)};
+		}
+
+		f32 width = 0;
+		for (const auto& line : lines)
+		{
+			width = std::max(width, c.measure(face::medium, 20, line));
+		}
+
+		const f32 left = 640.f - (width + 38.f) / 2.f;
+		const f32 top = 448.f - 13.f * static_cast<f32>(lines.size());
+		c.fill(left - 20, top - 12, width + 78, 2 * (448 - top) + 24, 12, hex(0x0d1016, 0.65f));
+
+		// A 24-unit ring and diagonal without an extra symbol font.
+		const f32 cx = left + 12.f;
+		c.ring(cx, 448, 24, 2, k_ink);
+		auto& slash = out.draw_commands.emplace_back();
+		slash.config.color = {k_ink.r, k_ink.g, k_ink.b, k_ink.a};
+		slash.config.disable_vertex_snap = true;
+		slash.verts.resize(4);
+		slash.verts[0].vec4(cx - 8.5f, 441, 0, 0);
+		slash.verts[1].vec4(cx - 7, 439.5f, 0, 0);
+		slash.verts[2].vec4(cx + 7, 456.5f, 0, 0);
+		slash.verts[3].vec4(cx + 8.5f, 455, 0, 0);
+
+		f32 baseline = top + 20;
+		for (const auto& line : lines)
+		{
+			c.text(face::medium, 20, line, left + 38 + width / 2, baseline, k_ink, align::center);
+			baseline += 26;
+		}
+	}
+
+	presentation draw_progress(rsx::overlays::compiled_resource& out, msg_dialog_source source, unsigned bars, bool has_artwork)
 	{
 		const auto [simple, language] = s_settings.load();
-		if (!simple || (source != msg_dialog_source::sys_progress && source != msg_dialog_source::shader_loading) || g_system_progress_stopping)
+		if (!simple || (source != msg_dialog_source::sys_progress && source != msg_dialog_source::shader_loading))
 		{
-			return false;
+			return presentation::legacy;
 		}
 
+		// The terminal view can reuse a compile dialog, even in a game loaded from a state.
+		// Only this accepted stop reason means saving. It has no byte total or animation.
+		const auto stop = g_system_progress_stopping.load();
+		const bool saving = stop == stop_state_continuous_savestate && source == msg_dialog_source::sys_progress && bars == 1;
 		const auto* renderer = rsx::get_current_renderer();
-		if (!renderer || renderer->int_flip_index)
+		if (!renderer || (!saving && (stop != stop_state_disabled || renderer->int_flip_index)))
 		{
-			return false;
+			return presentation::legacy;
 		}
 
-		// A file's size is counted before it finishes compiling. Skipped files may only count toward the file total.
-		const u64 bytes = g_progr_ftotal_bits.load();
-		const bool scanned = g_progr_ftotal.load() == g_progr_fdone.load() || (bytes && bytes == g_progr_fknown_bits.load());
-		const u32 total = g_progr_ptotal.load();
-		const u32 done = g_progr_pdone.load();
-		const bool known = source == msg_dialog_source::sys_progress && scanned && total && done <= total && total == g_progr_ptotal.load();
-		const std::string_view status = renderer->serialized ? "Loading save state…" :
+		const std::string_view status = saving ? "Saving game state…" : renderer->serialized ? "Loading save state…" :
 			(source == msg_dialog_source::sys_progress ? "Preparing game…" : "Starting…");
 		const std::string_view translated = shelf::translate(language, status);
 
@@ -60,6 +110,19 @@ namespace ps5::loading
 		c.text(face::semibold, 29, c.fit(face::semibold, 29, Emu.GetTitle(), 1152), 64, 81, k_ink);
 		c.text(face::semibold, 20, translated.empty() ? status : translated, x, y - 18, k_ink);
 		c.fill(x, y, width, height, 1.5f, hex(0xffffff, 0.22f));
+
+		if (saving)
+		{
+			draw_notice(out, c, language);
+			return presentation::saving;
+		}
+
+		// A file's size is counted before it finishes compiling. Skipped files may only count toward the file total.
+		const u64 bytes = g_progr_ftotal_bits.load();
+		const bool scanned = g_progr_ftotal.load() == g_progr_fdone.load() || (bytes && bytes == g_progr_fknown_bits.load());
+		const u32 total = g_progr_ptotal.load();
+		const u32 done = g_progr_pdone.load();
+		const bool known = source == msg_dialog_source::sys_progress && scanned && total && done <= total && total == g_progr_ptotal.load();
 
 		f32 tip;
 		if (known)
@@ -85,6 +148,6 @@ namespace ps5::loading
 			c.fill(tip - highlight, y, highlight, height, 1.5f, k_ink);
 		}
 
-		return true;
+		return presentation::startup;
 	}
 }

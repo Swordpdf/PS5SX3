@@ -102,10 +102,14 @@ namespace rsx
 			}
 
 #ifdef RPCS3_PLATFORM_PS5
-			if (!interactive && num_progress_bars && ps5::loading::draw_startup(result, m_source, has_artwork))
+			if (!interactive && num_progress_bars)
 			{
-				fade_animation.apply(result);
-				return result;
+				const auto screen = ps5::loading::draw_progress(result, m_source, num_progress_bars, has_artwork);
+				if (screen != ps5::loading::presentation::legacy)
+				{
+					fade_animation.apply(result);
+					return result;
+				}
 			}
 #endif
 			result.add(background.get_compiled());

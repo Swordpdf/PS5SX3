@@ -10,5 +10,13 @@ namespace rsx::overlays { struct compiled_resource; }
 namespace ps5::loading
 {
 	void configure(bool simple, shelf::lang language);
-	bool draw_startup(rsx::overlays::compiled_resource& out, msg_dialog_source source, bool has_artwork);
+
+	enum class presentation
+	{
+		legacy,
+		startup,
+		saving,
+	};
+
+	presentation draw_progress(rsx::overlays::compiled_resource& out, msg_dialog_source source, unsigned bars, bool has_artwork);
 }

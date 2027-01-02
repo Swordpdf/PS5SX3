@@ -436,7 +436,7 @@ namespace shelf
 				{"wave", "Wave", "The line that drifts across the background. Still keeps it where it is, and the categories change without sliding.", false,
 					{{"Animated", "on"}, {"Still", "still"}}},
 				{"game_bg", "Game backgrounds", "A game's own picture behind the menu while it is focused, as the PS3 showed it.", false, {{"Off", "off"}, {"On", "on"}}},
-				{"loading_screen", "Loading screen", "Simple shows one progress bar. Detailed also shows what the emulator is loading.", false,
+				{"loading_screen", "Loading screen", "Simple shows a loading bar and a warning while saving. Detailed includes emulator information.", false,
 					{{"Detailed", "detailed"}, {"Simple", "simple"}}},
 				// PS5SX3 TB10 (AI-assisted): Settings > System Update, as the PS3's first Settings item: whether PS5SX3 looks for a newer test build
 				// when it starts (the launcher reads the setting), and the look itself, which offers to install one (ps5/platform/ps5_selfupdate.h).
